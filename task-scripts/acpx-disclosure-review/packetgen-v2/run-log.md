@@ -99,3 +99,27 @@ Both packets describe the whole change; they differ in where the section header 
 ### Implementer prompts (dry-rendered, not sent)
 
 `packet-tasks.py` renders a packet unchanged, with `PACKET` naming it and `ANSWERS` naming the answers file. Dry renders are in `impl_dry/`.
+
+## Neon implementer calls and integration (2026-11-28, 12:25 to 12:50 PST)
+
+Sab's go: "Yes with your four answered" (preview table), then "Yes" to sending the other two.
+
+| Edit list | Time | Tokens in / out | Lines | Edits | OLD matches |
+|---|---|---|---|---|---|
+| `preview-step-table` | 205.6 s | 27,827 / see usage.json | 1,750 | 7 | 7 of 7 once |
+| `agent-turn-colour` | 127.9 s | 26,896 / 17,586 | 674 | 7 | 7 of 7 once |
+| `runs-sections` (whole packet, 900 s timeout) | 310.0 s | 37,828 / 46,969 | 2,553 | 10 | 10 of 10 once |
+
+Zero tool calls in each. The 24 OLD blocks do not overlap across the three lists; `apply_edits.py` applied them in one pass.
+
+Coordinator changes after applying:
+
+- Three compile errors in Neon's new tests, one character each: a key passed by value (`runs-sections`), and `&&str == &str` twice (`preview-step-table`).
+- `record_ids: Vec::new()` added to 26 existing `RowExtra` literals that list every field.
+- Grouped order selected in 22 existing tests (20 in `ledger.rs`, 2 in `acpx_modal.rs`). The two packets' lists named ten and nine. Two tests build a second state; the sort-key test gained one press and a check of the new order; one modal test needed Home after the sort key.
+
+Test runs (`cargo test --release -p xai-grok-pager acpx`, logs `test-cycle-1..5.log`): compile errors; 238 pass 22 fail; 255 pass 5 fail; 259 pass 1 fail; 260 pass. Every new test Neon wrote passed from the first run that compiled.
+
+Source commit `ef18bbdf`. Install log: `install.log`.
+
+A watcher that matched `error: ` fired early on the Runs-list call, because the streamed code contained that text. The call was not touched. Watch the process or the `^  PASS|FAIL` line only.
