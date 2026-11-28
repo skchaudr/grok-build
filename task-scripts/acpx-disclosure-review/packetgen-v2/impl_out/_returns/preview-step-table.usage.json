@@ -1,0 +1,59 @@
+{
+  "slice": "preview-step-table",
+  "ok": true,
+  "error": null,
+  "requested": {
+    "model": "gemini-4-neon",
+    "thought_level": "medium",
+    "agent": "agy acp --sandbox"
+  },
+  "effective": {
+    "model": "gemini-4-neon",
+    "thought_level": "medium",
+    "legacyCurrentModelId": "gemini-4-neon-high",
+    "tier": "Google AI Pro"
+  },
+  "timeToFirstCodeSeconds": 97.94,
+  "totalSeconds": 205.63,
+  "toolCallCount": 0,
+  "toolCalls": [],
+  "returnedBytes": 65698,
+  "returnedLines": 1750,
+  "quota": {
+    "group": "GEMINI MODELS",
+    "beforeAt": "2026-11-28T19:38:35+00:00",
+    "afterAt": "2026-11-28T19:42:10+00:00",
+    "before": {
+      "weekly": 90.22,
+      "weeklyNote": "Refreshes in 6d 3h 5m",
+      "fiveHour": 91.48,
+      "fiveHourNote": "Refreshes in 4h 37m"
+    },
+    "after": {
+      "weekly": 89.22,
+      "weeklyNote": "Refreshes in 6d 3h 1m",
+      "fiveHour": 89.85,
+      "fiveHourNote": "Refreshes in 4h 33m"
+    },
+    "used": {
+      "weekly": 1.0,
+      "fiveHour": 1.63
+    }
+  },
+  "quotaMissing": null,
+  "quotaBefore": null,
+  "stopReason": "end_turn",
+  "usage": {
+    "inputTokens": 27827,
+    "outputTokens": 32729,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 14037,
+    "totalTokens": 60556
+  },
+  "stagedFiles": [
+    "/Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/impl_out/grok-build/task-scripts/acpx-disclosure-returns/preview-step-table.edits.md"
+  ],
+  "rawEventsPath": "/Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/impl_out/_returns/preview-step-table.events.jsonl",
+  "rawReturnPath": "/Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/impl_out/_returns/preview-step-table.md"
+}

@@ -38,6 +38,22 @@ Gaps:
 
 `coordinator-answers.md` holds four lines that answer the writer's question and close gaps 1 to 3. With `ANSWERS=1` the tasks file appends them after the writer's text: 46.3 KB.
 
+## Implementer result
+
+Sab, 11:38: "Yes with your four answered". Sent 11:38:25 with `ANSWERS=1` (46.3 KB, 13 excerpts). `gemini-4-neon`, `thought_level=medium`, zero tool calls, PASS.
+
+| | |
+|---|---|
+| Total / first code | 205.6 s / 97.9 s |
+| Input / output / thought tokens | 27,827 / 32,729 / 14,037 |
+| Returned | 1,750 lines, 65,698 bytes, 7 edits, no coordinator follow-ups |
+
+- `check_edits.py` on the working tree (no source change since base `04f8c309`): 7 of 7 OLD blocks match exactly once.
+- Read, not compiled: the builder pads each column to its widest cell, header included; the header row is Muted; the agent column appears only when a step recorded an agent; trailing spaces are trimmed.
+- Answer 2 is followed: the narrow pane uses `wrap_display_line` only for a line containing two spaces, and the `kappa` assertion is kept.
+- Answer 4 is followed: both updated tests assert whole rows (`"2  cargo_check  ✗ failed  3m59s"`).
+- No `unwrap`, `expect`, `unsafe` or `panic!` in the non-test edits.
+
 ## Not run
 
-No implementer call. No build or test.
+No build or test. The edit list is not applied.
