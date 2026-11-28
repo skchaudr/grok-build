@@ -1352,6 +1352,25 @@ pub fn flow_path(run_dir: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn session_record_ids(run_dir: &Path) -> Vec<String> {
+    let live = read_json_file(&run_dir.join("projections").join("live.json"));
+    let run_proj = read_json_file(&run_dir.join("projections").join("run.json"));
+    let mut ids = Vec::new();
+    for source in [run_proj.as_ref(), live.as_ref()].into_iter().flatten() {
+        if let Some(bindings) = source.get("sessionBindings").and_then(Value::as_object) {
+            for bval in bindings.values() {
+                if let Some(rec_id) = str_field(bval, "acpxRecordId")
+                    .or_else(|| str_field(bval, "acpx_record_id"))
+                    && !ids.iter().any(|id| id == rec_id)
+                {
+                    ids.push(rec_id.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
 /// A waiting run's gate choices: the waiting checkpoint step's output `next` object (`{ "<label>": "<flow file>" }`),
 /// as (label, flow file) in key order. Empty when the run is not waiting or the checkpoint declares none.
 pub fn gate_choices(run: &Run) -> Vec<(String, String)> {

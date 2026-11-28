@@ -62,10 +62,12 @@ pub struct RowExtra {
     pub question: Option<String>,
     pub answers: Option<GateAnswer>,
     pub flow_path: Option<PathBuf>,
+    pub record_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlowOrder {
+    Sections,
     Grouped,
     Recent,
     Name,
@@ -74,6 +76,7 @@ enum FlowOrder {
 impl FlowOrder {
     fn label(self) -> &'static str {
         match self {
+            Self::Sections => "sections",
             Self::Grouped => "grouped",
             Self::Recent => "recent",
             Self::Name => "name",
@@ -82,9 +85,10 @@ impl FlowOrder {
 
     fn next(self) -> Self {
         match self {
+            Self::Sections => Self::Grouped,
             Self::Grouped => Self::Recent,
             Self::Recent => Self::Name,
-            Self::Name => Self::Grouped,
+            Self::Name => Self::Sections,
         }
     }
 }
@@ -202,10 +206,19 @@ impl VisibleFlowItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SectionValueStyle {
+    Primary,
+    Warning,
+    Error,
+    Muted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContinuationStyle {
     Warning,
     Muted,
     Preview { cursor: bool, selected: bool },
+    SectionField(SectionValueStyle),
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +295,7 @@ impl LedgerState {
 
             flow_filter: String::new(),
             flow_active_only: false,
-            flow_order: FlowOrder::Grouped,
+            flow_order: FlowOrder::Sections,
             flow_selection: None,
             flow_scroll: 0,
             flow_expanded_groups: HashSet::new(),
@@ -593,7 +606,13 @@ impl LedgerState {
             if !self.matches_flow_filter(run) {
                 continue;
             }
-            if self.flow_order == FlowOrder::Grouped
+            if self.flow_order == FlowOrder::Sections {
+                entries.push(FlowGroupEntry {
+                    rep_idx: i,
+                    members: vec![i],
+                    kind: FlowGroupKind::Single,
+                });
+            } else if self.flow_order == FlowOrder::Grouped
                 && let Some(key) = self.waiting_group_key(run)
             {
                 waiting_grouped.entry(key).or_default().push(i);
@@ -649,6 +668,16 @@ impl LedgerState {
         }
 
         match self.flow_order {
+            FlowOrder::Sections => {
+                entries.sort_by(|a, b| {
+                    let ra = &self.runs[a.rep_idx];
+                    let rb = &self.runs[b.rep_idx];
+                    rb.started_ms
+                        .cmp(&ra.started_ms)
+                        .then_with(|| rb.updated_ms.cmp(&ra.updated_ms))
+                        .then_with(|| ra.run_id.cmp(&rb.run_id))
+                });
+            }
             FlowOrder::Grouped => {
                 entries.sort_by(|a, b| {
                     let ra = &self.runs[a.rep_idx];
@@ -1004,6 +1033,8 @@ impl LedgerState {
             };
             let wrapped = if line.text.trim().is_empty() {
                 vec![String::new()]
+            } else if line.text.contains("  ") {
+                super::wrap_display_line(&line.text, wrap_w)
             } else {
                 wrap_words(&line.text, wrap_w)
             };
@@ -1052,6 +1083,16 @@ impl LedgerState {
             self.flow_selection,
             Some(FlowSelection::Run(ref id)) if id == &run.run_id
         );
+        if self.flow_order == FlowOrder::Sections {
+            let mut out = self.section_continuation_lines(run);
+            if is_selected
+                && self.last_render_width < 120
+                && let Some(ref preview_lines) = self.inline_preview
+            {
+                out.extend(self.preview_continuation_lines(4, preview_lines));
+            }
+            return out;
+        }
         if !is_selected {
             return Vec::new();
         }
@@ -1081,6 +1122,152 @@ impl LedgerState {
                 }
             }
         }
+        out
+    }
+
+    fn section_continuation_lines(
+        &self,
+        run: &RunSummary,
+    ) -> Vec<(usize, &'static str, String, ContinuationStyle)> {
+        let extra = self.extras.get(&run.run_id);
+        let answered = self.is_answered(run);
+        let mut out: Vec<(usize, &'static str, String, ContinuationStyle)> = Vec::new();
+
+        // 1. asks / error / answered
+        if run.status == RunStatus::Waiting {
+            if let Some(choice) = self.answered.get(&run.run_id) {
+                if !choice.is_empty() {
+                    out.push((
+                        4,
+                        "answered",
+                        choice.clone(),
+                        ContinuationStyle::SectionField(SectionValueStyle::Muted),
+                    ));
+                }
+            } else if let Some(q) = extra
+                .and_then(|e| e.question.as_deref())
+                .filter(|s| !s.is_empty())
+                .or_else(|| run.waiting_on.as_deref().filter(|s| !s.is_empty()))
+            {
+                out.push((
+                    4,
+                    "asks",
+                    q.to_string(),
+                    ContinuationStyle::SectionField(SectionValueStyle::Warning),
+                ));
+            }
+        } else if matches!(run.status, RunStatus::Failed | RunStatus::TimedOut)
+            && let Some(err) = run
+                .error
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| run.status_detail.as_deref().filter(|s| !s.is_empty()))
+        {
+            out.push((
+                4,
+                "error",
+                err.to_string(),
+                ContinuationStyle::SectionField(SectionValueStyle::Error),
+            ));
+        }
+
+        // 2. title (only when different from flow_name)
+        if !run.title.is_empty() && run.title != run.flow_name {
+            out.push((
+                4,
+                "title",
+                run.title.clone(),
+                ContinuationStyle::SectionField(SectionValueStyle::Primary),
+            ));
+        }
+
+        // 3. at (waiting or current node, plus step counts from rail)
+        let node = run
+            .waiting_on
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| run.current_node.as_deref().filter(|s| !s.is_empty()));
+        let steps = extra.filter(|e| !e.rail.is_empty()).map(|e| {
+            let total = e.rail.len();
+            let ran = e
+                .rail
+                .iter()
+                .filter(|&&ns| {
+                    matches!(ns, NodeState::Done(_)) || (answered && ns == NodeState::Waiting)
+                })
+                .count();
+            format!("{ran} of {total} steps run")
+        });
+        let at_value = match (node, steps) {
+            (Some(n), Some(s)) => Some(format!("{n} · {s}")),
+            (Some(n), None) => Some(n.to_string()),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
+        };
+        if let Some(at_val) = at_value {
+            out.push((
+                4,
+                "at",
+                at_val,
+                ContinuationStyle::SectionField(SectionValueStyle::Muted),
+            ));
+        }
+
+        // 4. agent
+        if let Some(agents) = extra
+            .map(|e| e.agents.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            out.push((
+                4,
+                "agent",
+                agents.to_string(),
+                ContinuationStyle::SectionField(SectionValueStyle::Muted),
+            ));
+        }
+
+        // 5. started
+        let start_time = fmt_started(run.started_ms);
+        if !start_time.is_empty() {
+            let dur_ms = run
+                .finished_ms
+                .unwrap_or(run.updated_ms)
+                .saturating_sub(run.started_ms)
+                .max(0) as u64;
+            out.push((
+                4,
+                "started",
+                format!("{start_time} · ran {}", fmt_duration(dur_ms)),
+                ContinuationStyle::SectionField(SectionValueStyle::Muted),
+            ));
+        }
+
+        // 6. flow
+        if let Some(flow_file) = extra
+            .and_then(|e| e.flow_path.as_deref())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            out.push((
+                4,
+                "flow",
+                flow_file.to_string(),
+                ContinuationStyle::SectionField(SectionValueStyle::Muted),
+            ));
+        }
+
+        // 7. run
+        if !run.run_id.is_empty() {
+            out.push((
+                4,
+                "run",
+                run.run_id.clone(),
+                ContinuationStyle::SectionField(SectionValueStyle::Muted),
+            ));
+        }
+
+        out.truncate(7);
         out
     }
 
@@ -1648,7 +1835,6 @@ impl LedgerState {
             return;
         }
 
-        let flow_count = self.runs.len();
         let sess_count = self.sessions.len();
 
         let flows_style = if self.tab == LedgerTab::Flows {
@@ -1667,7 +1853,7 @@ impl LedgerState {
         };
         let sep_style = Style::default().fg(theme.gray_dim);
 
-        let left_flows = format!(" Flows {flow_count} ");
+        let left_flows = " Runs ";
         let left_sep = "│";
         let left_sess = format!(" Agent Turns {sess_count} ");
         let left_width = left_flows.width() + left_sep.width() + left_sess.width();
@@ -1682,7 +1868,12 @@ impl LedgerState {
         // Build right-aligned components:
         // Summary, Filter/active, [order], overflow_counter
         // Drop order when overlapping tabs: [order], then filter text, then summary.
-        let summary_spans = self.build_summary_spans(theme);
+        let summary_spans =
+            if self.tab == LedgerTab::Flows && self.flow_order == FlowOrder::Sections {
+                Vec::new()
+            } else {
+                self.build_summary_spans(theme)
+            };
         let filter_spans = self.build_filter_spans(theme);
         let order_label = match self.tab {
             LedgerTab::Flows => self.flow_order.label(),
@@ -1925,7 +2116,9 @@ impl LedgerState {
                     text,
                     style,
                 } => {
-                    buf.set_style(row_rect, Style::default().bg(theme.bg_highlight));
+                    if !matches!(style, ContinuationStyle::SectionField(_)) {
+                        buf.set_style(row_rect, Style::default().bg(theme.bg_highlight));
+                    }
                     match style {
                         ContinuationStyle::Warning => {
                             let content = format!("{}{}", " ".repeat(*indent), text);
@@ -1992,6 +2185,30 @@ impl LedgerState {
                                 Span::raw(pad_str),
                                 Span::styled(prefix_cut, prefix_style),
                                 Span::styled(text_cut, text_style),
+                            ]);
+                            buf.set_line(row_rect.x, row_rect.y, &line, row_rect.width);
+                        }
+                        ContinuationStyle::SectionField(val_style) => {
+                            let w = row_rect.width as usize;
+                            let pad_str = " ".repeat((*indent).min(w));
+                            let label_col = format!("{} ", pad_right(prefix, 8));
+                            let rem_after_pad = w.saturating_sub(pad_str.width());
+                            let label_cut = truncate_str(&label_col, rem_after_pad);
+                            let rem_after_label =
+                                rem_after_pad.saturating_sub(label_cut.width());
+                            let val_cut = truncate_with_ellipsis(text, rem_after_label);
+
+                            let val_color = match val_style {
+                                SectionValueStyle::Primary => theme.text_primary,
+                                SectionValueStyle::Warning => theme.warning,
+                                SectionValueStyle::Error => theme.accent_error,
+                                SectionValueStyle::Muted => theme.gray,
+                            };
+
+                            let line = Line::from(vec![
+                                Span::raw(pad_str),
+                                Span::styled(label_cut, Style::default().fg(theme.gray_dim)),
+                                Span::styled(val_cut, Style::default().fg(val_color)),
                             ]);
                             buf.set_line(row_rect.x, row_rect.y, &line, row_rect.width);
                         }
@@ -2161,6 +2378,22 @@ impl LedgerState {
             };
             (run.status.glyph(), c)
         };
+
+        if self.flow_order == FlowOrder::Sections {
+            self.render_section_flow_header(
+                buf,
+                row,
+                run,
+                glyph,
+                glyph_color,
+                stalled,
+                answered,
+                base_mod,
+                theme,
+                now_ms,
+            );
+            return;
+        }
 
         // Optional right/middle columns dropped by width thresholds:
         // path & agents below 120, duration below 96, step count below 80, age below 64, rail below 48.
@@ -2451,6 +2684,80 @@ impl LedgerState {
             spans.push(Span::raw(" ".repeat(w - left_w - right_w)));
         }
         spans.extend(right_spans);
+
+        let line = Line::from(spans);
+        buf.set_line(row.x, row.y, &line, row.width);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_section_flow_header(
+        &self,
+        buf: &mut Buffer,
+        row: Rect,
+        run: &RunSummary,
+        glyph: &str,
+        glyph_color: Color,
+        stalled: bool,
+        answered: bool,
+        base_mod: Modifier,
+        theme: &Theme,
+        now_ms: i64,
+    ) {
+        let w = row.width as usize;
+        let (state_word, state_color) = if stalled {
+            ("stalled", theme.gray)
+        } else if answered {
+            ("answered", theme.gray)
+        } else {
+            match run.status {
+                RunStatus::Waiting => ("waiting", theme.warning),
+                RunStatus::Running => ("running", theme.accent_running),
+                RunStatus::Completed => ("done", theme.gray),
+                RunStatus::Failed => ("failed", theme.accent_error),
+                RunStatus::TimedOut => ("timed out", theme.accent_error),
+                RunStatus::Unknown => ("unknown", theme.gray_dim),
+            }
+        };
+
+        let age_str = fmt_age(now_ms.saturating_sub(run.updated_ms));
+        let glyph_prefix = format!("{glyph} ");
+        let glyph_w = glyph_prefix.width();
+        let right_w = state_word.width() + 1 + age_str.width();
+
+        let mut spans: Vec<Span<'static>> = vec![Span::styled(
+            glyph_prefix,
+            Style::default().fg(glyph_color).add_modifier(base_mod),
+        )];
+
+        if w > glyph_w + 1 + right_w {
+            let name_max = w - glyph_w - 1 - right_w;
+            let name_cut = truncate_with_ellipsis(&run.flow_name, name_max);
+            let gap = w - glyph_w - name_cut.width() - right_w;
+            spans.push(Span::styled(
+                name_cut,
+                Style::default()
+                    .fg(theme.text_primary)
+                    .add_modifier(base_mod),
+            ));
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(
+                state_word,
+                Style::default().fg(state_color).add_modifier(base_mod),
+            ));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(
+                age_str,
+                Style::default().fg(theme.gray).add_modifier(base_mod),
+            ));
+        } else {
+            let name_cut = truncate_with_ellipsis(&run.flow_name, w.saturating_sub(glyph_w));
+            spans.push(Span::styled(
+                name_cut,
+                Style::default()
+                    .fg(theme.text_primary)
+                    .add_modifier(base_mod),
+            ));
+        }
 
         let line = Line::from(spans);
         buf.set_line(row.x, row.y, &line, row.width);
@@ -2776,6 +3083,10 @@ impl LedgerState {
         } else {
             ("●", theme.accent_running)
         };
+        let title_color = self
+            .workflow_for_session(&sess.record_id)
+            .map(|flow| Self::workflow_color(flow, theme))
+            .unwrap_or(theme.text_primary);
 
         let cwd_last = last_path_component(&sess.cwd);
         let msgs = sess.messages.to_string();
@@ -2790,6 +3101,7 @@ impl LedgerState {
             glyph,
             glyph_color,
             &sess.title,
+            title_color,
             &sess.agent,
             cwd_last,
             &msgs,
@@ -2801,6 +3113,34 @@ impl LedgerState {
         );
         let line = Line::from(spans);
         buf.set_line(row.x, row.y, &line, row.width);
+    }
+
+    fn workflow_for_session(&self, record_id: &str) -> Option<&str> {
+        self.runs
+            .iter()
+            .filter(|r| {
+                self.extras
+                    .get(&r.run_id)
+                    .is_some_and(|extra| extra.record_ids.iter().any(|id| id == record_id))
+            })
+            .max_by_key(|r| r.started_ms)
+            .map(|r| r.flow_name.as_str())
+    }
+
+    fn workflow_color(name: &str, theme: &Theme) -> Color {
+        let palette = [
+            theme.path,
+            theme.running,
+            theme.accent_model,
+            theme.accent_plan,
+            theme.accent_skill,
+            theme.accent_remember,
+        ];
+        let mut hash: u64 = 0;
+        for &b in name.as_bytes() {
+            hash = hash.wrapping_mul(31).wrapping_add(b as u64);
+        }
+        palette[(hash as usize) % palette.len()]
     }
 }
 
@@ -2913,6 +3253,7 @@ impl SessionColumns {
         glyph: &str,
         glyph_color: Color,
         title: &str,
+        title_color: Color,
         agent: &str,
         cwd: &str,
         msgs: &str,
@@ -2930,9 +3271,7 @@ impl SessionColumns {
         ));
         spans.push(Span::styled(
             pad_right(&truncate_str(title, tw), tw),
-            Style::default()
-                .fg(theme.text_primary)
-                .add_modifier(base_mod),
+            Style::default().fg(title_color).add_modifier(base_mod),
         ));
         let sec_style = Style::default().fg(theme.gray).add_modifier(base_mod);
         if self.show_agent {
@@ -3034,6 +3373,42 @@ fn pad_right(s: &str, width: usize) -> String {
     } else {
         format!("{s}{}", " ".repeat(width - w))
     }
+}
+
+fn fmt_started(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%b %d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if s.width() <= max_width {
+        return s.to_string();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+    let limit = max_width - 1;
+    let mut out = String::new();
+    let mut used = 0;
+    let mut buf = [0u8; 4];
+    for ch in s.chars() {
+        let cw = ch.encode_utf8(&mut buf).width();
+        if used + cw > limit {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push('…');
+    out
 }
 
 fn pad_left(s: &str, width: usize) -> String {
@@ -3185,6 +3560,7 @@ mod tests {
     #[test]
     fn probe_title_state_age_render_at_live_width() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         let mut wait = make_run("r-wait", "ship: slugify", RunStatus::Waiting, 10_000);
         wait.waiting_on = Some("accept".to_string());
         let done = make_run("r-done", "mixed-talk", RunStatus::Completed, 9_000);
@@ -3211,6 +3587,7 @@ mod tests {
                 question: Some("tests and review are in: land it, or send it back?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -3227,6 +3604,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         // A workflow with hundreds of nodes (the monitor run: 262) must not
@@ -3252,6 +3630,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -3296,6 +3675,7 @@ mod tests {
     #[test]
     fn grouped_order_and_navigation_skips_headers_and_clamps() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-done", "Done Run", RunStatus::Completed, 3000),
             make_run("r-wait", "Waiting Run", RunStatus::Waiting, 1000),
@@ -3363,6 +3743,7 @@ mod tests {
     #[test]
     fn stalled_running_run_is_placed_under_finished_with_stalled_at() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         let mut stalled_run = make_run("r-stalled", "Stalled Run", RunStatus::Running, 5000);
         stalled_run.current_node = Some("deploy_step".to_string());
         let done_run = make_run("r-done", "Older Done", RunStatus::Completed, 2000);
@@ -3379,6 +3760,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -3519,6 +3901,7 @@ mod tests {
     #[test]
     fn order_cycling_on_flows_and_sessions() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-wait", "Zeta Waiting", RunStatus::Waiting, 1000),
             make_run("r-done", "Alpha Done", RunStatus::Completed, 3000),
@@ -3543,6 +3926,14 @@ mod tests {
         );
 
         // Cycle to Name: Alpha Done first
+        state.handle_key(&key(KeyCode::Char('s')));
+        state.handle_key(&key(KeyCode::Home));
+        assert_eq!(
+            state.selected_run().map(|r| r.run_id.as_str()),
+            Some("r-done")
+        );
+
+        // Cycle to Sections: newest started first, so r-done
         state.handle_key(&key(KeyCode::Char('s')));
         state.handle_key(&key(KeyCode::Home));
         assert_eq!(
@@ -3623,6 +4014,7 @@ mod tests {
     #[test]
     fn render_at_120x14_shows_tabs_needs_you_question_rail_and_count() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-wait", "Release pipeline", RunStatus::Waiting, 9_000),
             make_run("r-run", "Nightly bench", RunStatus::Running, 8_000),
@@ -3651,6 +4043,7 @@ mod tests {
                 question: Some("Ship to prod?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -3661,7 +4054,7 @@ mod tests {
         state.render(&mut buf, area_, &theme, 10_000);
 
         let r0 = row_text(&buf, 0);
-        assert!(r0.contains("Flows 3"));
+        assert!(r0.contains("Runs"));
         assert!(r0.contains("Agent Turns 0"));
         assert!(r0.contains("1 needs you · 1 running"));
         assert!(r0.contains("[grouped]"));
@@ -3672,6 +4065,301 @@ mod tests {
         assert!(full.contains("✓✓✓✗◐○ 4 steps ran"));
         assert!(full.contains("Ship to prod?"));
         assert!(full.contains("grok-build · grok-4"));
+    }
+
+    #[test]
+    fn runs_sections_renders_mock_layout_at_66_columns() {
+        let day_ms: i64 = 86_400_000;
+        let now_ms: i64 = 1_795_846_612_000;
+        let land_started = now_ms - 6 * day_ms;
+        let wait_started = land_started - 78_000;
+        let wait_updated = wait_started + 60_000;
+        let fail_started = land_started - 27_000_000;
+        let fail_finished = fail_started + 50_000;
+
+        let land = RunSummary {
+            run_id: "2026-11-22T061652552Z-land-f352a9f0".to_string(),
+            dir: PathBuf::from("/tmp/runs/land"),
+            flow_name: "land".to_string(),
+            title: "land: slugify".to_string(),
+            status: RunStatus::Completed,
+            started_ms: land_started,
+            updated_ms: land_started,
+            finished_ms: Some(land_started),
+            current_node: None,
+            waiting_on: None,
+            status_detail: None,
+            error: None,
+        };
+        let ship_wait = RunSummary {
+            run_id: "2026-11-22T061534918Z-ship-17ee39a2".to_string(),
+            dir: PathBuf::from("/tmp/runs/ship-wait"),
+            flow_name: "ship".to_string(),
+            title: "ship: slugify".to_string(),
+            status: RunStatus::Waiting,
+            started_ms: wait_started,
+            updated_ms: wait_updated,
+            finished_ms: None,
+            current_node: Some("accept".to_string()),
+            waiting_on: Some("accept".to_string()),
+            status_detail: None,
+            error: None,
+        };
+        let ship_fail = RunSummary {
+            run_id: "2026-11-21T224844905Z-ship-aecf1ec5".to_string(),
+            dir: PathBuf::from("/tmp/runs/ship-fail"),
+            flow_name: "ship".to_string(),
+            title: "ship: slugify".to_string(),
+            status: RunStatus::Failed,
+            started_ms: fail_started,
+            updated_ms: fail_finished,
+            finished_ms: Some(fail_finished),
+            current_node: Some("review".to_string()),
+            waiting_on: None,
+            status_detail: None,
+            error: Some("Failed in review: Interrupted".to_string()),
+        };
+
+        let mut extras = HashMap::new();
+        extras.insert(
+            land.run_id.clone(),
+            RowExtra {
+                rail: vec![NodeState::Done(Outcome::Ok), NodeState::Done(Outcome::Ok)],
+                executed: None,
+                agents: String::new(),
+                stalled: false,
+                question: None,
+                answers: None,
+                flow_path: Some(PathBuf::from("/repo/.pi/flows/land.flow.ts")),
+                record_ids: Vec::new(),
+            },
+        );
+        extras.insert(
+            ship_wait.run_id.clone(),
+            RowExtra {
+                rail: vec![
+                    NodeState::Done(Outcome::Ok),
+                    NodeState::Done(Outcome::Ok),
+                    NodeState::Done(Outcome::Ok),
+                    NodeState::Done(Outcome::Ok),
+                    NodeState::Waiting,
+                    NodeState::NotRun,
+                ],
+                executed: None,
+                agents: "grok-build".to_string(),
+                stalled: false,
+                question: Some("accept".to_string()),
+                answers: None,
+                flow_path: Some(PathBuf::from("/repo/.pi/flows/ship.flow.ts")),
+                record_ids: Vec::new(),
+            },
+        );
+        extras.insert(
+            ship_fail.run_id.clone(),
+            RowExtra {
+                rail: vec![
+                    NodeState::Done(Outcome::Ok),
+                    NodeState::Done(Outcome::Failed),
+                    NodeState::NotRun,
+                    NodeState::NotRun,
+                    NodeState::NotRun,
+                    NodeState::NotRun,
+                ],
+                executed: None,
+                agents: "grok-build".to_string(),
+                stalled: false,
+                question: None,
+                answers: None,
+                flow_path: Some(PathBuf::from("/repo/.pi/flows/ship.flow.ts")),
+                record_ids: Vec::new(),
+            },
+        );
+
+        let mut state = LedgerState::new();
+        // Deliberately pass out of started_ms order to verify newest-started-first sorting.
+        state.set_runs(vec![ship_fail.clone(), land.clone(), ship_wait.clone()]);
+        state.set_extras(extras);
+
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 66, 30));
+        let area_ = buf.area;
+        state.render(&mut buf, area_, &theme, now_ms);
+
+        assert_eq!(
+            row_text(&buf, 0),
+            " Runs │ Agent Turns 0                                   [sections]"
+        );
+
+        // First section: land (newest started)
+        let land_age = fmt_age(now_ms.saturating_sub(land.updated_ms));
+        let land_gap = " ".repeat(66 - "✓ land".width() - "done ".width() - land_age.width());
+        assert_eq!(row_text(&buf, 1), format!("✓ land{land_gap}done {land_age}"));
+        assert_eq!(row_text(&buf, 2), "    title    land: slugify");
+        assert_eq!(row_text(&buf, 3), "    at       2 of 2 steps run");
+        assert_eq!(
+            row_text(&buf, 4),
+            format!(
+                "    started  {} · ran {}",
+                fmt_started(land_started),
+                fmt_duration(0)
+            )
+        );
+        assert_eq!(row_text(&buf, 5), "    flow     land.flow.ts");
+        assert_eq!(
+            row_text(&buf, 6),
+            "    run      2026-11-22T061652552Z-land-f352a9f0"
+        );
+
+        // Second section: ship (waiting)
+        let wait_age = fmt_age(now_ms.saturating_sub(ship_wait.updated_ms));
+        let wait_gap = " ".repeat(66 - "◐ ship".width() - "waiting ".width() - wait_age.width());
+        assert_eq!(
+            row_text(&buf, 7),
+            format!("◐ ship{wait_gap}waiting {wait_age}")
+        );
+        assert_eq!(row_text(&buf, 8), "    asks     accept");
+        assert_eq!(row_text(&buf, 9), "    title    ship: slugify");
+        assert_eq!(row_text(&buf, 10), "    at       accept · 4 of 6 steps run");
+        assert_eq!(row_text(&buf, 11), "    agent    grok-build");
+        assert_eq!(
+            row_text(&buf, 12),
+            format!(
+                "    started  {} · ran {}",
+                fmt_started(wait_started),
+                fmt_duration((wait_updated - wait_started) as u64)
+            )
+        );
+        assert_eq!(row_text(&buf, 13), "    flow     ship.flow.ts");
+        assert_eq!(
+            row_text(&buf, 14),
+            "    run      2026-11-22T061534918Z-ship-17ee39a2"
+        );
+
+        // Third section: ship (failed)
+        let fail_age = fmt_age(now_ms.saturating_sub(ship_fail.updated_ms));
+        let fail_gap = " ".repeat(66 - "✗ ship".width() - "failed ".width() - fail_age.width());
+        assert_eq!(
+            row_text(&buf, 15),
+            format!("✗ ship{fail_gap}failed {fail_age}")
+        );
+        assert_eq!(
+            row_text(&buf, 16),
+            "    error    Failed in review: Interrupted"
+        );
+    }
+
+    #[test]
+    fn runs_sections_omits_title_when_matching_flow_name_and_omits_empty_fields() {
+        let now_ms: i64 = 1_795_846_612_000;
+        let started = now_ms - 12_000;
+        let run = RunSummary {
+            run_id: "r-deploy-1".to_string(),
+            dir: PathBuf::from("/tmp/runs/r-deploy-1"),
+            flow_name: "deploy".to_string(),
+            title: "deploy".to_string(),
+            status: RunStatus::Completed,
+            started_ms: started,
+            updated_ms: now_ms,
+            finished_ms: Some(now_ms),
+            current_node: None,
+            waiting_on: None,
+            status_detail: None,
+            error: None,
+        };
+
+        let mut state = LedgerState::new();
+        state.set_runs(vec![run.clone()]);
+
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 66, 12));
+        let area_ = buf.area;
+        state.render(&mut buf, area_, &theme, now_ms);
+
+        let age = fmt_age(0);
+        let gap = " ".repeat(66 - "✓ deploy".width() - "done ".width() - age.width());
+        assert_eq!(row_text(&buf, 1), format!("✓ deploy{gap}done {age}"));
+        assert_eq!(
+            row_text(&buf, 2),
+            format!(
+                "    started  {} · ran {}",
+                fmt_started(started),
+                fmt_duration((now_ms - started) as u64)
+            )
+        );
+        assert_eq!(row_text(&buf, 3), "    run      r-deploy-1");
+        assert_eq!(row_text(&buf, 4), "");
+
+        let full = all_text(&buf);
+        assert!(!full.contains("title"));
+        assert!(!full.contains("agent"));
+        assert!(!full.contains("error"));
+        assert!(!full.contains("asks"));
+        assert!(!full.contains("flow"));
+    }
+
+    #[test]
+    fn runs_sections_truncates_long_value_with_ellipsis() {
+        let now_ms: i64 = 1_795_846_612_000;
+        let started = now_ms - 5_000;
+        let long_err = "Failed in review step because the downstream verification suite exceeded its allotted budget and aborted cleanly";
+        let run = RunSummary {
+            run_id: "r-long-err".to_string(),
+            dir: PathBuf::from("/tmp/runs/r-long-err"),
+            flow_name: "ship".to_string(),
+            title: "ship: long".to_string(),
+            status: RunStatus::Failed,
+            started_ms: started,
+            updated_ms: now_ms,
+            finished_ms: Some(now_ms),
+            current_node: None,
+            waiting_on: None,
+            status_detail: None,
+            error: Some(long_err.to_string()),
+        };
+
+        let mut state = LedgerState::new();
+        state.set_runs(vec![run]);
+
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 66, 12));
+        let area_ = buf.area;
+        state.render(&mut buf, area_, &theme, now_ms);
+
+        let err_row = row_text(&buf, 2);
+        assert!(err_row.starts_with("    error    "));
+        assert!(err_row.ends_with('…'));
+        assert_eq!(err_row.width(), 66);
+        // Next line must be `title`, proving the long error did not wrap.
+        assert_eq!(row_text(&buf, 3), "    title    ship: long");
+    }
+
+    #[test]
+    fn runs_sections_sort_key_toggles_to_grouped_order() {
+        let now_ms: i64 = 1_795_846_612_000;
+        let mut state = LedgerState::new();
+        state.set_runs(vec![
+            make_run("r-wait", "Release pipeline", RunStatus::Waiting, now_ms - 1_000),
+            make_run("r-done", "Unit suite", RunStatus::Completed, now_ms - 2_000),
+        ]);
+
+        assert_eq!(state.flow_order, FlowOrder::Sections);
+        let theme = Theme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 14));
+        let area_ = buf.area;
+        state.render(&mut buf, area_, &theme, now_ms);
+        let sections_view = all_text(&buf);
+        assert!(!sections_view.contains("Waiting for input"));
+        assert!(!sections_view.contains("Recent outcomes"));
+
+        state.handle_key(&key(KeyCode::Char('s')));
+        assert_eq!(state.flow_order, FlowOrder::Grouped);
+
+        let mut buf_grouped = Buffer::empty(Rect::new(0, 0, 80, 14));
+        let area_grouped = buf_grouped.area;
+        state.render(&mut buf_grouped, area_grouped, &theme, now_ms);
+        let grouped_view = all_text(&buf_grouped);
+        assert!(grouped_view.contains("Waiting for input 1"));
+        assert!(grouped_view.contains("Recent outcomes 1"));
     }
 
     #[test]
@@ -3686,6 +4374,7 @@ mod tests {
         ];
         let render = |answered: bool| {
             let mut state = LedgerState::new();
+            state.flow_order = FlowOrder::Grouped;
             state.set_runs(vec![
                 make_run("r-wait", "Ship flow", RunStatus::Waiting, 9_000),
                 make_run("r-next", "Fix flow", RunStatus::Completed, 8_000),
@@ -3705,6 +4394,7 @@ mod tests {
                     question: Some("Ship it?".to_string()),
                     answers: None,
                     flow_path: None,
+                    record_ids: Vec::new(),
                 },
             );
             if answered {
@@ -3721,6 +4411,7 @@ mod tests {
                             choice: "Accept".to_string(),
                         }),
                         flow_path: None,
+                        record_ids: Vec::new(),
                     },
                 );
             }
@@ -3765,6 +4456,7 @@ mod tests {
                 question: Some("Approve?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -3799,6 +4491,7 @@ mod tests {
     #[test]
     fn answered_gate_counts_only_unanswered_and_moves_answered_to_finished() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-old-wait", "Old Gate", RunStatus::Waiting, 1_000),
             make_run("r-new-wait", "New Gate", RunStatus::Waiting, 2_000),
@@ -3815,6 +4508,7 @@ mod tests {
                 question: Some("Continue old?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -3827,6 +4521,7 @@ mod tests {
                 question: Some("Continue new?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -3842,6 +4537,7 @@ mod tests {
                     choice: "Approve".to_string(),
                 }),
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -3876,6 +4572,7 @@ mod tests {
     #[test]
     fn finished_group_folds_expands_navigates_and_keeps_pending_individual() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_named_run("r1", "deploy", "Deploy 1", RunStatus::Completed, 1_000, 1_500),
             make_named_run("r2", "deploy", "Deploy 2", RunStatus::Failed, 2_000, 2_500),
@@ -3948,6 +4645,7 @@ mod tests {
     #[test]
     fn finished_group_tie_breaks_representative_and_order_by_run_id() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_named_run("2026-01-01-a", "ci", "CI A", RunStatus::Completed, 5_000, 5_500),
             make_named_run("2026-01-01-c", "ci", "CI C", RunStatus::Completed, 5_000, 5_100),
@@ -3980,6 +4678,7 @@ mod tests {
     #[test]
     fn finished_group_search_matches_older_id_and_refresh_preserves_selection() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         let r1 = make_named_run("run-001", "deploy", "Deploy", RunStatus::Completed, 1_000, 1_500);
         let r2 = make_named_run("run-002", "deploy", "Deploy", RunStatus::Completed, 2_000, 2_500);
         let r3 = make_named_run("run-003", "deploy", "Deploy", RunStatus::Completed, 3_000, 3_500);
@@ -4013,6 +4712,7 @@ mod tests {
     #[test]
     fn stalled_running_and_answered_waiting_same_flow_name_stay_individual() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         let r1 = make_named_run("r1", "deploy", "Deploy 1", RunStatus::Completed, 1_000, 1_500);
         let r2 = make_named_run("r2", "deploy", "Deploy 2", RunStatus::Completed, 2_000, 2_500);
         let stalled =
@@ -4032,6 +4732,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -4047,6 +4748,7 @@ mod tests {
                     choice: "Ship".to_string(),
                 }),
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         // Extras first so the initial selection sees r-ans as already answered.
@@ -4087,6 +4789,7 @@ mod tests {
     #[test]
     fn finished_group_works_under_recent_and_name_orders() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_named_run("r1", "deploy", "Alpha", RunStatus::Completed, 1_000, 1_500),
             make_named_run("r2", "deploy", "Alpha", RunStatus::Completed, 2_000, 2_500),
@@ -4127,6 +4830,7 @@ mod tests {
     #[test]
     fn executed_count_and_path_with_retry_unknown_empty_and_unrun_rail() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-retry", "Retry build", RunStatus::Completed, 3_000),
             make_run("r-unknown", "Unknown steps", RunStatus::Completed, 2_000),
@@ -4152,6 +4856,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -4164,6 +4869,7 @@ mod tests {
                 question: None,
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         // r-unknown intentionally has no RowExtra entry.
@@ -4207,6 +4913,7 @@ mod tests {
     #[test]
     fn narrow_width_wraps_full_path_only_for_selected_run() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-sel", "Selected run", RunStatus::Completed, 2_000),
             make_run("r-unsel", "Unselected run", RunStatus::Completed, 1_000),
@@ -4230,6 +4937,7 @@ mod tests {
                     question: None,
                     answers: None,
                     flow_path: None,
+                    record_ids: Vec::new(),
                 },
             );
         }
@@ -4295,8 +5003,114 @@ mod tests {
     }
 
     #[test]
+    fn session_row_title_coloured_by_workflow_from_extras() {
+        let mut r1 = make_run("r1", "Deploy Run", RunStatus::Completed, 1_000);
+        r1.flow_name = "deploy".to_string();
+        let mut r2 = make_run("r2", "Ship Run", RunStatus::Completed, 1_000);
+        r2.flow_name = "ship".to_string();
+
+        let extras = HashMap::from([
+            (
+                "r1".to_string(),
+                RowExtra {
+                    record_ids: vec!["rec-1".to_string()],
+                    ..RowExtra::default()
+                },
+            ),
+            (
+                "r2".to_string(),
+                RowExtra {
+                    record_ids: vec!["rec-2".to_string()],
+                    ..RowExtra::default()
+                },
+            ),
+        ]);
+
+        let s1 = make_session("rec-1", "Deploy Turn", false, 1_000);
+        let s2 = make_session("rec-2", "Ship Turn", false, 1_000);
+        let s3 = make_session("rec-3", "Unbound Turn", false, 1_000);
+
+        let mut state = LedgerState::new();
+        state.set_runs(vec![r1, r2]);
+        state.set_extras(extras);
+        state.set_sessions(vec![s1, s2, s3]);
+        state.handle_key(&key(KeyCode::Tab));
+
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 120, 10);
+        let mut buf = Buffer::empty(area);
+        state.render_sessions(&mut buf, area, &theme, 2_000);
+
+        let title_fg = |title: &str| -> Color {
+            for y in 0..buf.area.height {
+                let text = row_text(&buf, y);
+                if let Some(byte_idx) = text.find(title) {
+                    let x = text[..byte_idx].chars().count() as u16;
+                    return buf[(x, y)].fg;
+                }
+            }
+            panic!("title {title:?} not found in buffer:\n{}", all_text(&buf));
+        };
+
+        assert_eq!(title_fg("Deploy Turn"), theme.accent_remember);
+        assert_eq!(title_fg("Ship Turn"), theme.accent_skill);
+        assert_eq!(title_fg("Unbound Turn"), theme.text_primary);
+    }
+
+    #[test]
+    fn session_row_workflow_conflict_latest_started_wins() {
+        let mut r_old = make_run("r-old", "Deploy Run", RunStatus::Completed, 6_000);
+        r_old.started_ms = 1_000;
+        r_old.flow_name = "deploy".to_string();
+
+        let mut r_new = make_run("r-new", "Ship Run", RunStatus::Completed, 7_000);
+        r_new.started_ms = 2_000;
+        r_new.flow_name = "ship".to_string();
+
+        let extras = HashMap::from([
+            (
+                "r-old".to_string(),
+                RowExtra {
+                    record_ids: vec!["rec-shared".to_string()],
+                    ..RowExtra::default()
+                },
+            ),
+            (
+                "r-new".to_string(),
+                RowExtra {
+                    record_ids: vec!["rec-shared".to_string()],
+                    ..RowExtra::default()
+                },
+            ),
+        ]);
+
+        let mut state = LedgerState::new();
+        state.set_runs(vec![r_old, r_new]);
+        state.set_extras(extras);
+        state.set_sessions(vec![make_session("rec-shared", "Shared Turn", false, 7_000)]);
+        state.handle_key(&key(KeyCode::Tab));
+
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 120, 10);
+        let mut buf = Buffer::empty(area);
+        state.render_sessions(&mut buf, area, &theme, 8_000);
+
+        let mut fg = None;
+        for y in 0..buf.area.height {
+            let text = row_text(&buf, y);
+            if let Some(byte_idx) = text.find("Shared Turn") {
+                let x = text[..byte_idx].chars().count() as u16;
+                fg = Some(buf[(x, y)].fg);
+                break;
+            }
+        }
+        assert_eq!(fg, Some(theme.accent_skill));
+    }
+
+    #[test]
     fn unanswered_waiting_run_remains_in_needs_you_and_reverts_when_answer_removed() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-wait", "Gate Run", RunStatus::Waiting, 1_000),
             make_run("r-ans", "Answering Run", RunStatus::Failed, 2_000),
@@ -4312,6 +5126,7 @@ mod tests {
                 question: Some("Proceed?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras_unanswered.clone());
@@ -4338,6 +5153,7 @@ mod tests {
                     choice: "Yes".to_string(),
                 }),
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras_answered);
@@ -4372,6 +5188,7 @@ mod tests {
                 question: Some("Which?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -4387,6 +5204,7 @@ mod tests {
                     choice: "OldChoice".to_string(),
                 }),
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -4402,14 +5220,17 @@ mod tests {
                     choice: "NewChoice".to_string(),
                 }),
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
 
         let mut s1 = LedgerState::new();
+        s1.flow_order = FlowOrder::Grouped;
         s1.set_extras(extras.clone());
         s1.set_runs(runs.clone());
 
         let mut s2 = LedgerState::new();
+        s2.flow_order = FlowOrder::Grouped;
         s2.set_runs(runs);
         s2.set_extras(extras);
 
@@ -4437,6 +5258,7 @@ mod tests {
         assert_eq!(question.len(), 203);
 
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(vec![
             make_run("r-wait-1", "First Gate", RunStatus::Waiting, 2_000),
             make_run("r-wait-2", "Second Gate", RunStatus::Waiting, 1_000),
@@ -4452,6 +5274,7 @@ mod tests {
                 question: Some(question.clone()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         extras.insert(
@@ -4464,6 +5287,7 @@ mod tests {
                 question: Some("Short?".to_string()),
                 answers: None,
                 flow_path: None,
+                record_ids: Vec::new(),
             },
         );
         state.set_extras(extras);
@@ -4507,6 +5331,7 @@ mod tests {
         ];
 
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_runs(runs.clone());
 
         // Top selection is the newest waiting group; no run is selected, no copy on group header.
@@ -4608,6 +5433,7 @@ mod tests {
         }
 
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_extras(extras);
         state.set_runs(vec![
             r_proj_a1,
@@ -4694,6 +5520,7 @@ mod tests {
         }
 
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         state.set_extras(extras);
         state.set_runs(runs);
 
@@ -4717,6 +5544,7 @@ mod tests {
     #[test]
     fn inline_preview_replaces_question_and_path_renders_cursor_wrapping_and_scrolls() {
         let mut state = LedgerState::new();
+        state.flow_order = FlowOrder::Grouped;
         let wait = make_named_run("r-wait", "ship", "Ship Gate", RunStatus::Waiting, 1_000, 2_000);
         let mut extras = HashMap::new();
         extras.insert(
@@ -4793,6 +5621,7 @@ mod tests {
         // Inline preview supplied for a selected waiting group renders below the group row
         // without resolving a member.
         let mut g_state = LedgerState::new();
+        g_state.flow_order = FlowOrder::Grouped;
         g_state.set_runs(vec![
             make_named_run("g1", "ship", "Ship 1", RunStatus::Waiting, 1_000, 1_000),
             make_named_run("g2", "ship", "Ship 2", RunStatus::Waiting, 2_000, 2_000),
@@ -4810,5 +5639,37 @@ mod tests {
         assert_eq!(g_state.selected_waiting_group(), Some(("ship", 2)));
         assert!(g_text.contains("2 waiting"), "{g_text}");
         assert!(g_text.contains("▸ 2 separate gates; Space reveals them"), "{g_text}");
+    }
+
+    #[test]
+    fn inline_preview_preserves_table_column_alignment() {
+        let mut state = LedgerState::new();
+        let run = make_named_run("r-table", "ship", "Ship Table", RunStatus::Completed, 1_000, 2_000);
+        state.set_runs(vec![run]);
+        state.set_inline_preview(Some(vec![
+            InlinePreviewLine {
+                text: "#  step            result    duration  agent".to_string(),
+                cursor: false,
+                selected: false,
+            },
+            InlinePreviewLine {
+                text: "1  cargo_check     ✗ failed  12ms".to_string(),
+                cursor: false,
+                selected: false,
+            },
+            InlinePreviewLine {
+                text: "2  repair_compile  ✓         4.2s      coder".to_string(),
+                cursor: true,
+                selected: false,
+            },
+        ]));
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 72, 10));
+        let area = buf.area;
+        state.render(&mut buf, area, &Theme::default(), 10_000);
+        let text = all_text(&buf);
+        assert!(text.contains("#  step            result    duration  agent"), "{text}");
+        assert!(text.contains("1  cargo_check     ✗ failed  12ms"), "{text}");
+        assert!(text.contains("▸ 2  repair_compile  ✓         4.2s      coder"), "{text}");
     }
 }

@@ -1031,6 +1031,7 @@ fn row_extra(summary: &RunSummary) -> RowExtra {
         question: (run.summary.status == bundle::RunStatus::Waiting).then(|| run.summary.status_detail.clone()).flatten(),
         answers: parse_gate_answer(&run.input),
         flow_path: bundle::flow_path(&summary.dir),
+        record_ids: bundle::session_record_ids(&summary.dir),
     }
 }
 
@@ -1629,7 +1630,7 @@ impl LedgerPreviewState {
     }
 }
 
-fn wrap_display_line(text: &str, max_width: usize) -> Vec<String> {
+pub(super) fn wrap_display_line(text: &str, max_width: usize) -> Vec<String> {
     if max_width == 0 || text.is_empty() {
         return vec![String::new()];
     }
@@ -1866,13 +1867,13 @@ fn build_run_preview_lines(
     }
 
     lines.push(PreviewLine::new(PreviewLineKind::Section, "Executed path"));
-    if let Some(path) = executed_path_line(run) {
-        lines.push(PreviewLine::new(PreviewLineKind::Body, path));
-    } else {
+    if run.steps.is_empty() {
         lines.push(PreviewLine::new(
             PreviewLineKind::Muted,
             "No steps executed yet",
         ));
+    } else {
+        lines.extend(build_executed_step_table_lines(run));
     }
 
     lines
@@ -2163,20 +2164,109 @@ fn non_empty_trimmed_lines(text: &str, max_lines: usize) -> Vec<String> {
         .collect()
 }
 
-fn executed_path_line(run: &Run) -> Option<String> {
-    if run.steps.is_empty() {
-        return None;
+fn step_result_label(outcome: bundle::Outcome) -> String {
+    let glyph = bundle::NodeState::Done(outcome).glyph();
+    match outcome {
+        bundle::Outcome::Ok => glyph.to_string(),
+        bundle::Outcome::Failed => format!("{glyph} failed"),
+        bundle::Outcome::TimedOut => format!("{glyph} timed_out"),
+        bundle::Outcome::Cancelled => format!("{glyph} cancelled"),
+        bundle::Outcome::Unknown => format!("{glyph} unknown"),
     }
-    let parts: Vec<String> = run
+}
+
+fn pad_table_cell(text: &str, width: usize) -> String {
+    let pad = width.saturating_sub(text.width());
+    if pad == 0 {
+        text.to_string()
+    } else {
+        format!("{text}{}", " ".repeat(pad))
+    }
+}
+
+fn format_step_table_row(
+    num: &str,
+    step: &str,
+    result: &str,
+    duration: &str,
+    agent: Option<&str>,
+    widths: (usize, usize, usize, usize),
+) -> String {
+    let (num_w, step_w, result_w, duration_w) = widths;
+    let mut row = format!(
+        "{}  {}  {}  {}",
+        pad_table_cell(num, num_w),
+        pad_table_cell(step, step_w),
+        pad_table_cell(result, result_w),
+        pad_table_cell(duration, duration_w),
+    );
+    if let Some(agent_name) = agent.filter(|s| !s.is_empty()) {
+        row.push_str("  ");
+        row.push_str(agent_name);
+    }
+    row.trim_end().to_string()
+}
+
+fn build_executed_step_table_lines(run: &Run) -> Vec<PreviewLine> {
+    if run.steps.is_empty() {
+        return Vec::new();
+    }
+    let has_agent = run.steps.iter().any(|step| step.agent_name.is_some());
+    let rows: Vec<(String, &str, String, String, Option<&str>)> = run
         .steps
         .iter()
-        .map(|step| {
+        .enumerate()
+        .map(|(idx, step)| {
+            let num = (idx + 1).to_string();
             let outcome = crate::acpx::step_digest::effective_outcome(step);
-            let glyph = bundle::NodeState::Done(outcome).glyph();
-            format!("{glyph} {}", step.node_id)
+            let result = step_result_label(outcome);
+            let duration = bundle::fmt_duration(step.duration_ms());
+            let agent = step.agent_name.as_deref();
+            (num, step.node_id.as_str(), result, duration, agent)
         })
         .collect();
-    Some(parts.join(" → "))
+
+    let num_w = rows
+        .iter()
+        .map(|(num, ..)| num.width())
+        .fold("#".width(), usize::max);
+    let step_w = rows
+        .iter()
+        .map(|(_, step, ..)| step.width())
+        .fold("step".width(), usize::max);
+    let result_w = rows
+        .iter()
+        .map(|(_, _, result, ..)| result.width())
+        .fold("result".width(), usize::max);
+    let duration_w = rows
+        .iter()
+        .map(|(_, _, _, duration, _)| duration.width())
+        .fold("duration".width(), usize::max);
+    let widths = (num_w, step_w, result_w, duration_w);
+
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    let header = format_step_table_row(
+        "#",
+        "step",
+        "result",
+        "duration",
+        has_agent.then_some("agent"),
+        widths,
+    );
+    lines.push(PreviewLine::new(PreviewLineKind::Muted, header));
+
+    for (num, step, result, duration, agent) in rows {
+        let row_text = format_step_table_row(
+            &num,
+            step,
+            &result,
+            &duration,
+            if has_agent { agent } else { None },
+            widths,
+        );
+        lines.push(PreviewLine::new(PreviewLineKind::Body, row_text));
+    }
+    lines
 }
 
 const LEDGER_KEYS: &[(&str, &str)] = &[
@@ -3036,7 +3126,9 @@ mod tests {
             AcpxOutcome::Copy(all) => {
                 assert!(all.contains(exact_err));
                 assert!(all.contains(exact_loc));
-                assert!(all.contains("✓ prepare → ✗ cargo_check"));
+                assert!(all.contains("#  step         result    duration"));
+                assert!(all.contains("1  prepare      ✓         1m00s"));
+                assert!(all.contains("2  cargo_check  ✗ failed  3m59s"));
                 assert!(!all.contains("never_ran"));
             }
             other => panic!("expected Copy, got {other:?}"),
@@ -3151,6 +3243,9 @@ mod tests {
         );
 
         let mut state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
+        // These cases cover the grouped order; the sort key selects it and Home returns to its first item.
+        state.handle_key(&key(KeyCode::Char('s')));
+        state.handle_key(&key(KeyCode::Home));
 
         // First selected item is the folded waiting group of 2 (answered wait excluded).
         let group_lines = state.ledger_preview.lines_text().join("\n");
@@ -3362,6 +3457,8 @@ mod tests {
         );
 
         let mut state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
+        // These cases cover the grouped order; one press of the sort key selects it.
+        state.handle_key(&key(KeyCode::Char('s')));
 
         // 1. Running run first
         assert_eq!(
@@ -3381,7 +3478,10 @@ mod tests {
         assert!(fin_text.contains("Latest run in finished group"));
         assert!(fin_text.contains("passed: true"));
         assert!(!fin_text.contains('{'));
-        assert!(fin_text.contains("✗ check → ✓ check → ✓ ship"));
+        assert!(fin_text.contains("#  step   result    duration"));
+        assert!(fin_text.contains("1  check  ✗ failed  10.0s"));
+        assert!(fin_text.contains("2  check  ✓         9.0s"));
+        assert!(fin_text.contains("3  ship   ✓         39.0s"));
         assert!(!fin_text.contains("unrun"));
 
         // 3. Cancelled run stays cancelled
@@ -3394,6 +3494,146 @@ mod tests {
         state.handle_key(&key(KeyCode::Char('j')));
         let nodata_text = state.ledger_preview.lines_text().join("\n");
         assert!(nodata_text.contains("no saved diagnostic recorded"));
+    }
+
+    #[test]
+    fn executed_step_table_formatting_and_alignment() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runs_base = tmp.path().join("runs");
+        let sessions_base = tmp.path().join("sessions");
+        fs::create_dir_all(&sessions_base).expect("sessions dir");
+
+        let flow_json = r#"{
+            "name": "repair-flow",
+            "startAt": "cargo_check",
+            "nodes": {
+                "cargo_check": { "nodeType": "action" },
+                "repair_compile": { "nodeType": "acp" },
+                "verify": { "nodeType": "acp" }
+            },
+            "edges": [
+                { "from": "cargo_check", "to": "repair_compile" },
+                { "from": "repair_compile", "to": "verify" }
+            ]
+        }"#;
+        let steps_json = r#"[
+            {
+                "attemptId": "cargo_check#1",
+                "nodeId": "cargo_check",
+                "nodeType": "action",
+                "outcome": "failed",
+                "startedAt": "2025-03-01T10:00:00Z",
+                "finishedAt": "2025-03-01T10:00:00Z",
+                "output": {}
+            },
+            {
+                "attemptId": "repair_compile#1",
+                "nodeId": "repair_compile",
+                "nodeType": "acp",
+                "outcome": "ok",
+                "startedAt": "2025-03-01T10:00:01Z",
+                "finishedAt": "2025-03-01T10:00:05Z",
+                "agent": { "agentName": "coder" },
+                "output": "fixed"
+            },
+            {
+                "attemptId": "verify#1",
+                "nodeId": "verify",
+                "nodeType": "acp",
+                "outcome": "timed_out",
+                "startedAt": "2025-03-01T10:00:06Z",
+                "finishedAt": "2025-03-01T10:01:06Z",
+                "agent": { "agentName": "qa" },
+                "output": {}
+            },
+            {
+                "attemptId": "cargo_check#2",
+                "nodeId": "cargo_check",
+                "nodeType": "action",
+                "outcome": "ok",
+                "startedAt": "2025-03-01T10:01:07Z",
+                "finishedAt": "2025-03-01T10:01:08Z",
+                "output": "ok"
+            }
+        ]"#;
+        write_custom_run(
+            &runs_base,
+            "run-table",
+            r#"{
+                "runId": "run-table",
+                "flowName": "repair-flow",
+                "runTitle": "Repair Flow",
+                "status": "completed",
+                "startedAt": "2025-03-01T10:00:00Z",
+                "updatedAt": "2025-03-01T10:01:08Z",
+                "finishedAt": "2025-03-01T10:01:08Z"
+            }"#,
+            flow_json,
+            steps_json,
+            None,
+        );
+
+        let state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
+        let lines = state.ledger_preview.lines_text();
+        let path_idx = lines
+            .iter()
+            .position(|line| *line == "Executed path")
+            .expect("Executed path heading");
+        let table_lines = &lines[path_idx + 1..];
+
+        assert_eq!(
+            table_lines,
+            &[
+                "#  step            result       duration  agent",
+                "1  cargo_check     ✗ failed     0ms",
+                "2  repair_compile  ✓            4.0s      coder",
+                "3  verify          ✗ timed_out  1m00s     qa",
+                "4  cargo_check     ✓            1.0s",
+            ]
+        );
+        for row in table_lines {
+            assert!(!row.ends_with(' '), "trailing whitespace in row: {row:?}");
+        }
+    }
+
+    #[test]
+    fn executed_step_table_empty_run_shows_no_steps_yet() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let runs_base = tmp.path().join("runs");
+        let sessions_base = tmp.path().join("sessions");
+        fs::create_dir_all(&sessions_base).expect("sessions dir");
+
+        let flow_json = r#"{
+            "name": "empty-flow",
+            "startAt": "init",
+            "nodes": {
+                "init": { "nodeType": "action" }
+            },
+            "edges": []
+        }"#;
+        write_custom_run(
+            &runs_base,
+            "run-empty",
+            r#"{
+                "runId": "run-empty",
+                "flowName": "empty-flow",
+                "runTitle": "Empty Run",
+                "status": "running",
+                "startedAt": "2025-03-01T10:00:00Z",
+                "updatedAt": "2025-03-01T10:00:05Z"
+            }"#,
+            flow_json,
+            r#"[]"#,
+            None,
+        );
+
+        let state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
+        let lines = state.ledger_preview.lines_text();
+        let path_idx = lines
+            .iter()
+            .position(|line| *line == "Executed path")
+            .expect("Executed path heading");
+        assert_eq!(&lines[path_idx + 1..], &["No steps executed yet"]);
     }
 
     /// One run on disk, opened in the ledger with its preview built.
@@ -3769,6 +4009,36 @@ mod tests {
         let summary = runs.first().expect("one run");
         let extra = row_extra(summary);
         assert_eq!(extra.flow_path, Some(PathBuf::from(missing_path)));
+    }
+
+    #[test]
+    fn row_extra_reads_session_record_ids_from_live_projections() {
+        let fx = write_fixture("completed");
+        fs::write(
+            fx.run_dir.join("projections").join("live.json"),
+            r#"{
+                "runId": "run-001",
+                "flowName": "deploy-flow",
+                "runTitle": "Deploy Run",
+                "status": "completed",
+                "startedAt": "2025-03-02T10:00:00Z",
+                "updatedAt": "2025-03-02T10:00:00Z",
+                "sessionBindings": {
+                    "b1": {
+                        "bundleId": "bundle-alpha",
+                        "agentName": "agent-one",
+                        "acpxRecordId": "rec-100",
+                        "acpSessionId": "session-1"
+                    }
+                }
+            }"#,
+        )
+        .expect("write live.json");
+
+        let runs = bundle::list_runs(&fx.runs_base);
+        let summary = runs.first().expect("one run");
+        let extra = row_extra(summary);
+        assert_eq!(extra.record_ids, vec!["rec-100".to_string()]);
     }
 }
 
