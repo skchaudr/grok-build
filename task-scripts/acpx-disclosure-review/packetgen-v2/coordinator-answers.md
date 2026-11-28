@@ -1,0 +1,5 @@
+Coordinator answers (these settle the writer's question and three points its packet left open):
+- Column header: yes. The first line under "Executed path" is one header row, `PreviewLine::new(PreviewLineKind::Muted, ...)`, with the cells `#`, `step`, `result`, `duration`, and `agent` when the agent column is present, padded with the same widths as the attempt rows (each column is as wide as its widest cell, header included). The empty case has no header row.
+- Narrow-pane wrapping: in `preview_continuation_lines`, only a preview line whose text contains two consecutive spaces is wrapped with `super::wrap_display_line`; every other preview line keeps `wrap_words`. The existing assertions in `inline_preview_replaces_question_and_path_renders_cursor_wrapping_and_scrolls` must pass unchanged.
+- Test fixtures: in `steps.json` a step records its agent as `"agent": {"agentName": "<name>"}`.
+- The two updated tests assert the complete text of each table row their fixture produces (number, step, result, duration), not separate `contains` checks for a name and a glyph.

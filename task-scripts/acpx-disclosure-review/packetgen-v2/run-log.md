@@ -1,0 +1,43 @@
+# Packet writer, second use: the preview step table
+
+Task: in the /acpx opening preview, the "Executed path" line becomes a table of executed attempts. Source: Sab's four-paragraph ask of 2026-11-28 (quoted in `_bundle/objective.md`); this packet covers the third paragraph only. Base `04f8c309`.
+
+## Prep
+
+- Sab's request 11:11. Bundle build started 11:14:23. Writer call sent 11:15:24.
+- Bundle: objective (Sab's words, the table he was shown, six code facts, four coordinator picks, two rules from the first pilot), a generated map of every item in `acpx_modal.rs` and `ledger.rs` with tests, every line that mentions the path, the wrap helpers or the inline preview, 13 source ranges, two landed packets as examples. 18 excerpts, 79.9 KB.
+- The code fact that mattered: the narrow pane draws preview lines through `wrap_words`, which collapses runs of spaces, so a padded table would lose its columns there. It is stated in the objective.
+
+## Writer result
+
+`gemini-3.8-flash`, `thought_level=high`, zero tool calls, PASS.
+
+| | |
+|---|---|
+| Total / first code | 228.0 s / 212.9 s |
+| Input / output / thought tokens | 40,167 / 48,655 / 45,031 |
+| Returned | 130 lines, 11,669 bytes |
+| Quota used | 1.22% weekly, 1.89% of 5 hours |
+
+The returned packet is `preview-step-table.packet.md`, unedited. `preview-step-table-tasks.py` renders it through the existing helper: 13 excerpts, 45.3 KB (dry run, nothing sent).
+
+## Review of the returned packet
+
+Holds:
+- All 13 ranges sit on item boundaries from the map.
+- The outcome words and glyphs match `bundle.rs` (`✗ failed`, `✗ timed_out`, `⊘ cancelled`, `? unknown`).
+- Both tests that assert the arrow-joined path are attached whole, with the fixture helper; so is the ledger's inline-preview test.
+- The narrow-pane fix is named: `preview_continuation_lines` calls `wrap_display_line` in place of `wrap_words`.
+- It asked one question under QUESTIONS (a column header row) and wrote no "X or Y" in the behaviour contract.
+
+Gaps:
+1. Swapping the wrap for every preview line makes questions and diagnostics break mid-word in the narrow pane. The attached inline-preview test asserts `kappa` on a wrapped 71-character line and may fail.
+2. The two updated tests are specified as separate `contains` checks (a step name, a glyph), which pass without a table.
+3. The new test wants a step with an agent; how `steps.json` records one (`agent.agentName`) is in no attached range.
+4. A row wider than the pane is not covered.
+
+`coordinator-answers.md` holds four lines that answer the writer's question and close gaps 1 to 3. With `ANSWERS=1` the tasks file appends them after the writer's text: 46.3 KB.
+
+## Not run
+
+No implementer call. No build or test.
