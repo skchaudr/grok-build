@@ -315,7 +315,21 @@ impl LedgerState {
     }
 
     pub fn set_runs(&mut self, runs: Vec<RunSummary>) {
+        // Mirrored runs arrive after native ones. In the sections order a cursor resting on the
+        // newest run follows the newest run; a cursor the operator moved stays on its run.
+        let follows_newest = self.flow_order == FlowOrder::Sections
+            && self
+                .build_flow_entries()
+                .first()
+                .and_then(|entry| self.runs.get(entry.rep_idx))
+                .is_some_and(|run| {
+                    self.flow_selection == Some(FlowSelection::Run(run.run_id.clone()))
+                });
         self.runs = runs;
+        if follows_newest {
+            self.flow_selection = None;
+            self.flow_scroll = 0;
+        }
         self.rebuild_answered();
         self.reconcile_flow_selection();
     }
@@ -3987,6 +4001,35 @@ mod tests {
             state.handle_key(&key(KeyCode::Char('y'))),
             LedgerOutcome::Copy("s1".to_string())
         );
+    }
+
+    #[test]
+    fn sections_cursor_on_newest_follows_arriving_runs_and_a_moved_cursor_stays() {
+        let selected = |state: &LedgerState| state.selected_run().map(|r| r.run_id.clone());
+        let old = || make_run("r-old", "Old", RunStatus::Completed, 10_000);
+        let newer = || make_run("r-newer", "Newer", RunStatus::Completed, 20_000);
+        let newest = || make_run("r-newest", "Newest", RunStatus::Completed, 30_000);
+
+        let mut state = LedgerState::new();
+        state.set_runs(vec![old()]);
+        assert_eq!(selected(&state).as_deref(), Some("r-old"));
+
+        // A newer run arrives while the cursor rests on the newest run: the cursor follows.
+        state.set_runs(vec![old(), newer()]);
+        assert_eq!(selected(&state).as_deref(), Some("r-newer"));
+
+        // Once the operator moves the cursor, it stays on that run.
+        state.handle_key(&key(KeyCode::Down));
+        assert_eq!(selected(&state).as_deref(), Some("r-old"));
+        state.set_runs(vec![old(), newer(), newest()]);
+        assert_eq!(selected(&state).as_deref(), Some("r-old"));
+
+        // The other orders keep the selected run, as before.
+        let mut grouped = LedgerState::new();
+        grouped.flow_order = FlowOrder::Recent;
+        grouped.set_runs(vec![old()]);
+        grouped.set_runs(vec![old(), newer()]);
+        assert_eq!(selected(&grouped).as_deref(), Some("r-old"));
     }
 
     #[test]

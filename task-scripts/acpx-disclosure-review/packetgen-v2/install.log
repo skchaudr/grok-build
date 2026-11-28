@@ -1,0 +1,266 @@
+warning: function `find_project_grok_configs` is never used
+   --> crates/codegen/xai-grok-permission-rules/src/resolution.rs:214:4
+    |
+214 | fn find_project_grok_configs(cwd: &Path) -> Vec<PathBuf> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `xai-grok-permission-rules` (lib) generated 1 warning
+   Compiling xai-grok-traces v0.1.0 (/Volumes/Mini-SSD/offload/repos/grok-build/crates/codegen/xai-grok-traces)
+   Compiling xai-grok-pager-bin v1.0.45 (/Volumes/Mini-SSD/offload/repos/grok-build/crates/codegen/xai-grok-pager-bin)
+warning: methods `control_path` and `snapshot` are never used
+   --> crates/codegen/pi-grok-adapter/src/goal_host.rs:80:12
+    |
+ 68 | impl GoalHost {
+    | ------------- methods in this implementation
+...
+ 80 |     pub fn control_path(&self) -> &Path {
+    |            ^^^^^^^^^^^^
+...
+158 |     pub fn snapshot(&self) -> Option<&GoalControl> {
+    |            ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `parse_goal_set_args` is never used
+   --> crates/codegen/pi-grok-adapter/src/goal_host.rs:215:8
+    |
+215 | pub fn parse_goal_set_args(args: &str) -> (String, Option<i64>) {
+    |        ^^^^^^^^^^^^^^^^^^^
+
+warning: function `parse_entries` is never used
+    --> crates/codegen/pi-grok-adapter/src/model.rs:1325:8
+     |
+1325 | pub fn parse_entries(value: &Value) -> Vec<PiReplayEntry> {
+     |        ^^^^^^^^^^^^^
+
+warning: method `launch_inline` is never used
+  --> crates/codegen/pi-grok-adapter/src/workflow_host.rs:87:18
+   |
+28 | impl WorkflowHost {
+   | ----------------- method in this implementation
+...
+87 |     pub async fn launch_inline(
+   |                  ^^^^^^^^^^^^^
+
+warning: `pi-grok-adapter` (lib) generated 4 warnings
+   Compiling xai-grok-pager v1.0.45 (/Volumes/Mini-SSD/offload/repos/grok-build/crates/codegen/xai-grok-pager)
+warning: unnecessary parentheses around pattern
+   --> crates/codegen/xai-grok-pager/src/views/block_viewer/mod.rs:661:13
+    |
+661 | ...et (RenderBlock::ToolCall(ToolCallBlock::Other(b) | ToolCallBlock::Skill(b))) =
+    |       ^                                                                        ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+661 -         let (RenderBlock::ToolCall(ToolCallBlock::Other(b) | ToolCallBlock::Skill(b))) =
+661 +         let RenderBlock::ToolCall(ToolCallBlock::Other(b) | ToolCallBlock::Skill(b)) =
+    |
+
+warning: type `ViewSurface` is more private than the item `rail_width`
+  --> crates/codegen/xai-grok-pager/src/views/timeline.rs:54:1
+   |
+54 | / pub fn rail_width(
+55 | |     show_timeline: bool,
+56 | |     surface: ViewSurface,
+57 | |     area_width: u16,
+58 | |     marker_count: usize,
+59 | | ) -> u16 {
+   | |________^ function `rail_width` is reachable at visibility `pub`
+   |
+note: but type `ViewSurface` is only usable at visibility `pub(crate)`
+  --> crates/codegen/xai-grok-pager/src/app/agent_view/role.rs:58:1
+   |
+58 | pub(crate) enum ViewSurface {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `pContent_update` should have a snake case name
+   --> crates/codegen/xai-grok-pager/src/acp/acpx_feed.rs:122:4
+    |
+122 | fn pContent_update(params: &Value) -> Option<&Value> {
+    |    ^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `p_content_update`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: the `terminal:` in this pattern is redundant
+   --> crates/codegen/xai-grok-pager/src/app/mod.rs:848:9
+    |
+848 |         terminal: mut terminal,
+    |         ^^^^^^^^^^^^^^^^^^^^^^ help: use shorthand field pattern: `mut terminal`
+    |
+    = note: `#[warn(non_shorthand_field_patterns)]` on by default
+
+   Compiling xai-grok-pager-minimal v0.1.0 (/Volumes/Mini-SSD/offload/repos/grok-build/crates/codegen/xai-grok-pager-minimal)
+warning: `xai-grok-pager` (lib) generated 4 warnings (run `cargo fix --lib -p xai-grok-pager` to apply 2 suggestions)
+warning: variable does not need to be mutable
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/piw_server.rs:328:9
+    |
+328 |     let mut process = match process.spawn() {
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `LEGACY_GROK_DIRNAME` is never used
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/home.rs:15:18
+   |
+15 | pub(super) const LEGACY_GROK_DIRNAME: &str = ".grok";
+   |                  ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `MIGRATE_MARKER` is never used
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/home.rs:18:18
+   |
+18 | pub(super) const MIGRATE_MARKER: &str = ".migrated-from-legacy";
+   |                  ^^^^^^^^^^^^^^
+
+warning: function `legacy_grok_home` is never used
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/home.rs:30:15
+   |
+30 | pub(super) fn legacy_grok_home() -> PathBuf {
+   |               ^^^^^^^^^^^^^^^^
+
+warning: function `effective_grok_home` is never used
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/home.rs:66:15
+   |
+66 | pub(super) fn effective_grok_home() -> PathBuf {
+   |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `display_home` is never used
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/home.rs:74:15
+   |
+74 | pub(super) fn display_home(path: &Path) -> String {
+   |               ^^^^^^^^^^^^
+
+warning: function `host_terminal_size` is never used
+ --> crates/codegen/xai-grok-pager-bin/src/bin/grok_pi/runtime_config.rs:7:15
+  |
+7 | pub(super) fn host_terminal_size() -> Option<(u16, u16)> {
+  |               ^^^^^^^^^^^^^^^^^^
+
+warning: fields `attempt` and `question` are never read
+  --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:74:5
+   |
+70 | struct WaitingGate {
+   |        ----------- fields in this struct
+...
+74 |     attempt: String,
+   |     ^^^^^^^
+75 |     question: String,
+   |     ^^^^^^^^
+   |
+   = note: `WaitingGate` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: enum `GateAsk` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:144:6
+    |
+144 | enum GateAsk {
+    |      ^^^^^^^
+
+warning: enum `WaitingOutcome` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:158:6
+    |
+158 | enum WaitingOutcome {
+    |      ^^^^^^^^^^^^^^
+
+warning: function `classify_gate_response` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:177:4
+    |
+177 | fn classify_gate_response(outer: &Value, choices: &[GateChoice]) -> Gat...
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `handle_piw_waiting`, `piw_gate_withdrawn`, `remember_waiting_piw`, `ask_gate_question`, and `ask_piw_gate_question` are never used
+    --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:875:14
+     |
+ 273 | impl AcpxAgent {
+     | -------------- methods in this implementation
+...
+ 875 |     async fn handle_piw_waiting(
+     |              ^^^^^^^^^^^^^^^^^^
+...
+ 948 |     fn piw_gate_withdrawn(&self, session_id: &str) -> WaitingOutcome {
+     |        ^^^^^^^^^^^^^^^^^^
+...
+ 960 |     fn remember_waiting_piw(&self, session_id: &str, gate: Option<PiwG...
+     |        ^^^^^^^^^^^^^^^^^^^^
+...
+1127 |     async fn ask_gate_question(&self, session_id: &str, gate: &Waiting...
+     |              ^^^^^^^^^^^^^^^^^
+...
+1169 |     async fn ask_piw_gate_question(
+     |              ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `piw_typed_answer` is never used
+    --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:2410:4
+     |
+2410 | fn piw_typed_answer(choices: &[GateChoice], label: &str, notes: Option...
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `extract_gate_answer_notes` is never used
+    --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:2423:4
+     |
+2423 | fn extract_gate_answer_notes(outer: &Value) -> Option<String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `parked_gate_hint` is never used
+    --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:2457:4
+     |
+2457 | fn parked_gate_hint(node: &str, choices: &[GateChoice]) -> String {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `gate_tool_call_id` is never used
+    --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs:2603:4
+     |
+2603 | fn gate_tool_call_id(run_id: &str, attempt: &str) -> String {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: methods `child_session_id` and `final_message` are never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/project.rs:622:12
+    |
+ 61 | impl Projector {
+    | -------------- methods in this implementation
+...
+622 |     pub fn child_session_id(&self, attempt: &str) -> Option<String> {
+    |            ^^^^^^^^^^^^^^^^
+...
+629 |     pub fn final_message(&self, attempt: &str) -> Option<String> {
+    |            ^^^^^^^^^^^^^
+
+warning: function `mermaid` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/project.rs:765:8
+    |
+765 | pub fn mermaid(flow: &FlowSketch, states: &HashMap<String, char>) -> St...
+    |        ^^^^^^^
+
+warning: function `sanitize_mermaid_id` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/project.rs:790:4
+    |
+790 | fn sanitize_mermaid_id(id: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `is_mermaid_keyword` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/project.rs:808:4
+    |
+808 | fn is_mermaid_keyword(s: &str) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `escape_mermaid_text` is never used
+   --> crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/project.rs:815:4
+    |
+815 | fn escape_mermaid_text(s: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: `xai-grok-pager-bin` (bin "grok-acpx-acp") generated 15 warnings (run `cargo fix --bin "grok-acpx-acp" -p xai-grok-pager-bin` to apply 1 suggestion)
+warning: `xai-grok-pager-bin` (bin "grok-pi-acp") generated 6 warnings
+    Finished `release` profile [optimized] target(s) in 2m 32s
+grok-fork d057b836db34 matches here and on sab-mini@sab-air
+grok-traces 9d76a3d8ee22 matches here and on sab-mini@sab-air
+grok-acpx-acp 9224b2a25ff4 matches here and on sab-mini@sab-air
+grok-pi-acp be78d396cdc8 matches here and on sab-mini@sab-air
+EXIT=0

@@ -1,0 +1,24 @@
+  ┌─ runs ───────────────────────────────────────────────────────────── [✗] ─┐
+  │  Runs │ Agent Turns 30                      10 needs you  [recent]  1/30 │
+  │   SESSION                                    AGENT        CWD            │
+  │ ● Review slug.py slugify truncation rules    grok         acpx-demo      │
+  │ ● Write slug.py slugify with hyphen truncat… grok         acpx-demo      │
+  │ ● Review slug.py slugify hyphen-boundary tr… grok         acpx-demo      │
+  │ ● ship-builder-5e93be43-aecf1ec5             grok         acpx-demo      │
+  │ ● slug.py slugify review against spec        grok         acpx-demo      │
+  │ ● Write slug.py slugify function implementa… grok         acpx-demo      │
+  │ ● Review slug.py slugify hyphen truncation   grok         acpx-demo      │
+  │ ● Write slugify with hyphen-boundary trunca… grok         acpx-demo      │
+  │ ● Review slug.py against slugify spec        grok         acpx-demo      │
+  │ ● Implement slug.py slugify with hyphen-bou… grok         acpx-demo      │
+  │ ● Review slug.py against slugify spec        grok         acpx-demo      │
+  │ ● Write slug.py slugify with hyphen truncat… grok         acpx-demo      │
+  │ ● Review slug.py against slugify spec        grok         acpx-demo      │
+  │ ● Implement slugify with accents and max_len grok         acpx-demo      │
+  │ ● Review slug.py against slugify spec        grok         acpx-demo      │
+  │ ● ship-builder-5e93be43-5161fbf5             grok         acpx-demo      │
+  │ ● Review slug.py hyphen-boundary slugify     grok         acpx-demo      │
+  │ ● Implement slugify with hyphen-boundary tr… grok         acpx-demo      │
+  │      Enter open  |  Tab switch  |  / filter  |  a active  |  s sort      │
+  │               y copy  |  R rescan  |  Esc close  |  ? keys               │
+  └──────────────────────────────────────────────────────────────────────────┘
