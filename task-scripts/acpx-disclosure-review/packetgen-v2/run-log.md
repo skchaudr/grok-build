@@ -17,7 +17,7 @@ Task: in the /acpx opening preview, the "Executed path" line becomes a table of 
 | Total / first code | 228.0 s / 212.9 s |
 | Input / output / thought tokens | 40,167 / 48,655 / 45,031 |
 | Returned | 130 lines, 11,669 bytes |
-| Quota used | 1.22% weekly, 1.89% of 5 hours |
+| Account quota change during the call | 1.22% weekly, 1.89% of 5 hours. Not the writer's cost: Sab was using Antigravity on another laptop at the same time, and the runner reads the account's quota before and after |
 
 The returned packet is `preview-step-table.packet.md`, unedited. `preview-step-table-tasks.py` renders it through the existing helper: 13 excerpts, 45.3 KB (dry run, nothing sent).
 
