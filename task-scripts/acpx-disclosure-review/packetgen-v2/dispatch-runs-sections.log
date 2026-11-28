@@ -1,0 +1,6 @@
+━━ ACP SLICE · packet-writer-runs-sections ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  target   task-scripts/acpx-disclosure-review/packetgen-v2/runs-sections.packet.md
+  model    gemini-3.8-flash · thought_level=high · agent=agy acp --sandbox
+  packet   33.0k est tokens (128.8 KB · 30 excerpts, 121.6 KB)
+  workdir  /Users/sab-mini/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/_scratch/slices-acp-packet-writer-runs-sections-31qbq5e1/work (empty scratch)
+

@@ -1,0 +1,29 @@
+ Runs │ Agent Turns                                               
+✓ land                                                     done 6d
+    title    land: slugify
+    at       2 of 2 steps run
+    started  Nov 21 22:16 · ran 0s
+    flow     land.flow.ts
+    run      2026-11-22T061652552Z-land-f352a9f0
+◐ ship                                                  waiting 6d
+    asks     accept
+    title    ship: slugify
+    at       accept · 4 of 6 steps run
+    agent    grok-build
+    started  Nov 21 22:15 · ran 1m
+    flow     ship.flow.ts
+    run      2026-11-22T061534918Z-ship-17ee39a2
+✗ ship                                                   failed 6d
+    error    Failed in review: Interrupted
+    title    ship: slugify
+    at       review · 2 of 6 steps run
+    agent    grok-build
+    started  Nov 21 14:48 · ran 50s
+    flow     ship.flow.ts
+    run      2026-11-21T224844905Z-ship-aecf1ec5
+✓ land                                                     done 7d
+    title    land: slugify
+    at       2 of 2 steps run
+    started  Nov 21 05:28 · ran 0s
+    flow     land.flow.ts
+    run      2026-11-21T132837577Z-land-47f85e39

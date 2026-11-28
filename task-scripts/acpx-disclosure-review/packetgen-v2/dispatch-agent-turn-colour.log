@@ -1,0 +1,6 @@
+━━ ACP SLICE · packet-writer-agent-turn-colour ━━━━━━━━━━━━━━━━━━━━━━━━━
+  target   task-scripts/acpx-disclosure-review/packetgen-v2/agent-turn-colour.packet.md
+  model    gemini-3.8-flash · thought_level=high · agent=agy acp --sandbox
+  packet   23.1k est tokens (90.0 KB · 23 excerpts, 84.1 KB)
+  workdir  /Users/sab-mini/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/_scratch/slices-acp-packet-writer-agent-turn-colour-t05bdz2c/work (empty scratch)
+
