@@ -45,7 +45,7 @@ mock.txt is the list as it must read in his 66-column pane, generated from real 
 
 ## Fit the packet to one worker
 
-A worker returns at most about 1,500 lines, and every OLD block it replaces is quoted in full. This change does not fit one packet if it rewrites `render_flow_row` and the tests together. Write the packet for the first slice that can land on its own with the whole test module passing, and list the slices that remain. Two rules keep the first slice small:
+Two earlier workers on this same file returned edit lists of 3,095 and 4,974 lines (494 s and 553 s), and both landed. Every OLD block a worker replaces is quoted in full, so replacing a function costs its length twice. Write one packet for the whole change when its edit list stays under about 4,000 lines. Only if it cannot, write the first slice that can land on its own with the whole test module passing, and list the slices that remain. Two rules keep the edit list small:
 
 - A test that fails only because the default order changed is fixed by one line selecting the grouped order at its start. List those tests by name in the task text as a coordinator follow-up; the coordinator makes that edit. Do not attach them.
 - A test that asserts text this slice removes in every order is attached whole and edited by the worker.
