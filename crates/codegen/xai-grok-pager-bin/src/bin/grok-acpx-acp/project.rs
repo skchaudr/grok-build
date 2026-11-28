@@ -5,6 +5,7 @@ use agent_client_protocol as acp;
 use serde_json::{Value, json};
 
 use crate::driver::{DriverEvent, FlowSketch, SketchNode, StepKind, fmt_duration};
+use crate::run_path::{AttemptOutcome, ExecutedPath};
 
 /// One thing to send to the pager. The agent adds `_meta` (timing, promptId, isReplay, eventId) when it sends.
 #[derive(Debug, Clone)]
@@ -49,7 +50,7 @@ pub struct Projector {
     started_at_ms: i64,
     flow: Option<FlowSketch>,
     plan_states: HashMap<String, PlanNodeState>,
-    exit_codes: HashMap<String, i64>,
+    executed_path: ExecutedPath,
     last_failure: Option<crate::run_path::PrecedingFailure>,
     attempts: HashMap<String, AttemptState>,
     shell_attempts: HashMap<String, ShellAttemptState>,
@@ -67,7 +68,7 @@ impl Projector {
             started_at_ms: 0,
             flow: None,
             plan_states: HashMap::new(),
-            exit_codes: HashMap::new(),
+            executed_path: ExecutedPath::default(),
             last_failure: None,
             attempts: HashMap::new(),
             shell_attempts: HashMap::new(),
@@ -83,6 +84,9 @@ impl Projector {
     /// Map one driver event to the updates that show it. Deterministic: same events -> same Outs (ids derive from
     /// run id + attempt id, never from clocks or randomness).
     pub fn on_event(&mut self, ev: &DriverEvent) -> Vec<Out> {
+        if let DriverEvent::StepStarted { node, attempt, .. } = ev {
+            self.executed_path.record(node, attempt, AttemptOutcome::Running, None);
+        }
         match ev {
             DriverEvent::RunStarted {
                 run_id,
@@ -97,6 +101,7 @@ impl Projector {
                 self.started_at_ms = *at_ms;
                 self.flow = Some(flow.clone());
                 self.plan_states.clear();
+                self.executed_path = ExecutedPath::default();
                 for node in &flow.nodes {
                     self.plan_states
                         .insert(node.id.clone(), PlanNodeState::Pending);
@@ -310,9 +315,13 @@ impl Projector {
                 let code = (*exit_code).or(output_code);
                 let ok_false = output.get("ok").and_then(Value::as_bool) == Some(false);
                 let is_ok = outcome == "ok" && !code.is_some_and(|c| c != 0) && !ok_false;
-                if let Some(code) = code {
-                    self.exit_codes.insert(node.clone(), code);
-                }
+                let path_outcome = match outcome.as_str() {
+                    "timed_out" => AttemptOutcome::TimedOut,
+                    "cancelled" => AttemptOutcome::Cancelled,
+                    _ if is_ok => AttemptOutcome::Done,
+                    _ => AttemptOutcome::Failed,
+                };
+                self.executed_path.record(node, attempt, path_outcome, code);
                 if !is_ok {
                     let output_tail = if output.is_null() {
                         None
@@ -515,7 +524,7 @@ impl Projector {
                         let text = format!(
                             "{}\n\n{}\n\n**{glyph} {node}** · answered: {answer}\n",
                             self.mermaid_fence(),
-                            self.taken_path()
+                            self.executed_path.markdown(false)
                         );
                         outs.push(self.parent_message(&text));
                         self.parent_after_block = true;
@@ -536,10 +545,12 @@ impl Projector {
 
             DriverEvent::Waiting {
                 node,
+                attempt,
                 question,
                 choices,
                 ..
             } => {
+                self.executed_path.record(node, attempt, AttemptOutcome::Waiting, None);
                 let state_changed = self.set_node_state(node, PlanNodeState::InProgress);
                 // Inline card (Issue 11): no auto-pop-up. Include the preceding
                 // failure tail so the gate shows why it is waiting.
@@ -553,7 +564,7 @@ impl Projector {
                 let text = format!(
                     "{}\n\n{}\n\n{card}\n\n",
                     self.mermaid_fence(),
-                    self.taken_path()
+                    self.executed_path.markdown(false)
                 );
                 let mut outs = vec![self.parent_message(&text)];
                 if state_changed
@@ -573,24 +584,22 @@ impl Projector {
                     return Vec::new();
                 }
                 let fence = self.mermaid_fence();
+                let path = self.executed_path.markdown(true);
                 let text = if status == "completed" {
                     let dur_ms = (*at_ms - self.started_at_ms).max(0) as u64;
                     let dur = fmt_duration(dur_ms);
                     format!(
-                        "{fence}\n\n{}\n\n✓ **{}** finished in {dur}\n",
-                        self.taken_path(),
+                        "{fence}\n\n{path}\n✓ **{}** finished in {dur}\n",
                         self.title
                     )
                 } else if status == "cancelled" {
-                    // A cancelled run was stopped on purpose: it is not a
-                    // failure, and the transcript must say cancelled.
+                    // Report the engine's final state separately from the outcomes of the attempts.
                     let detail = match error.as_deref().filter(|s| !s.is_empty()) {
                         Some(err) => format!(" ({err})"),
                         None => String::new(),
                     };
                     format!(
-                        "{fence}\n\n{}\n\n✗ **{}** cancelled{detail}\n",
-                        self.taken_path(),
+                        "{fence}\n\n{path}\n✗ **{}** cancelled{detail}\n",
                         self.title
                     )
                 } else {
@@ -600,8 +609,7 @@ impl Projector {
                         None => status.clone(),
                     };
                     format!(
-                        "{fence}\n\n{}\n\n✗ **{}** failed: {detail}\n",
-                        self.taken_path(),
+                        "{fence}\n\n{path}\n✗ **{}** failed: {detail}\n",
                         self.title
                     )
                 };
@@ -639,14 +647,6 @@ impl Projector {
             },
         );
         child_sid
-    }
-
-    /// The steps that ran so far, in flow order: "✓ implement → ✓ test → ◐ accept".
-    fn taken_path(&self) -> String {
-        let Some(flow) = self.flow.as_ref() else {
-            return String::new();
-        };
-        crate::run_path::compact_path_line(flow, &self.glyph_states(), &self.exit_codes)
     }
 
     fn glyph_states(&self) -> HashMap<String, char> {
@@ -1576,7 +1576,7 @@ mod tests {
             "answered-gate message: {answered_msg:?}"
         );
         assert!(
-            answered_msg.contains("✓ human_gate"),
+            answered_msg.contains("1. ` human_gate ` · Done"),
             "the path in the answered-gate message must show the gate done: {answered_msg:?}"
         );
 
@@ -1616,11 +1616,73 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(
-            text.contains("✓ human_gate"),
+            text.contains("1. ` human_gate ` · Done"),
             "the finished path must show the answered gate as done: {text}"
         );
         assert!(text.contains("```mermaid"));
         assert!(text.contains("human_gate[\"✓ human_gate\"]"));
+    }
+
+    #[test]
+    fn chat_path_keeps_observed_order_and_retries_when_run_is_cancelled() {
+        let mut proj = Projector::new("parent-1");
+        proj.on_event(&DriverEvent::RunStarted {
+            run_id: "r1".to_string(),
+            run_dir: PathBuf::from("fixture/r1"),
+            title: "T".to_string(),
+            flow_path: "f.json".to_string(),
+            flow: sample_flow(),
+            at_ms: 0,
+        });
+        for (node, attempt, outcome, exit_code) in [
+            ("route", "a1", "ok", None),
+            ("extract", "a2", "failed", Some(101)),
+            ("extract", "a3", "ok", Some(0)),
+        ] {
+            proj.on_event(&DriverEvent::StepFinished {
+                node: node.to_string(),
+                attempt: attempt.to_string(),
+                kind: StepKind::Shell,
+                outcome: outcome.to_string(),
+                duration_ms: 1,
+                error: None,
+                output: Value::Null,
+                stdout: None,
+                stderr: None,
+                exit_code,
+                at_ms: 1,
+            });
+        }
+
+        let message = |outs: Vec<Out>| {
+            outs.iter()
+                .find_map(|out| match out {
+                    Out::Update { update, .. } => chunk_text(update),
+                    _ => None,
+                })
+                .expect("chat message")
+        };
+        let waiting = message(proj.on_event(&DriverEvent::Waiting {
+            node: "human_gate".to_string(),
+            attempt: "a4".to_string(),
+            question: "Approve?".to_string(),
+            choices: Vec::new(),
+            at_ms: 2,
+        }));
+        assert!(waiting.contains(concat!(
+            "1. ` route ` · Done\n",
+            "2. ` extract ` · Failed · exit 101\n",
+            "3. ` extract ` · Done\n",
+            "4. ` human_gate ` · Waiting for input\n",
+        )));
+        let cancelled = message(proj.on_event(&DriverEvent::RunFinished {
+            status: "cancelled".to_string(),
+            error: None,
+            at_ms: 3,
+        }));
+        assert!(cancelled.contains("2. ` extract ` · Failed · exit 101"));
+        assert!(cancelled.contains("4. ` human_gate ` · No recorded outcome"));
+        assert!(cancelled.contains("**T** cancelled"));
     }
 
     #[test]

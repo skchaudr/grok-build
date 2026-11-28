@@ -740,9 +740,10 @@ impl PiwTailer {
             gate.question.clone()
         };
 
+        let attempt = self.resolve_attempt_id(&gate.node_id, &gate.attempt_id);
         vec![DriverEvent::Waiting {
             node: gate.node_id.clone(),
-            attempt: gate.attempt_id.clone(),
+            attempt,
             question,
             choices,
             at_ms: self.fallback_at_ms(),
@@ -2612,6 +2613,20 @@ mod tests {
         assert!(t.on_gate(Some(&gate)).is_empty());
         // Gate clears after answer.
         assert!(t.on_gate(None).is_empty());
+
+        // A gate that was first observed running without a real attempt ID
+        // must use the same row for Waiting and its later StepFinished.
+        t.synthetic_active = Some(("approve_deploy".to_string(), "synthetic-2".to_string()));
+        let next_gate = PiwGate {
+            request_id: "req-2".to_string(),
+            attempt_id: "gate-2".to_string(),
+            ..gate
+        };
+        assert!(matches!(
+            t.on_gate(Some(&next_gate)).as_slice(),
+            [DriverEvent::Waiting { attempt, .. }] if attempt == "synthetic-2"
+        ));
+        assert_eq!(t.resolve_attempt_id("approve_deploy", "gate-2"), "synthetic-2");
 
         // Run continues and finishes.
         let c3 = step_compact(

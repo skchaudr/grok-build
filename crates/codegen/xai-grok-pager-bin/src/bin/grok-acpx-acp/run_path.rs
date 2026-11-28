@@ -125,28 +125,91 @@ pub fn active_mermaid(flow: &FlowSketch, states: &HashMap<String, char>) -> Stri
     lines.join("\n")
 }
 
-/// Single-line taken-path progress breadcrumb for steps that have run or are running.
-pub fn compact_path_line(
-    flow: &FlowSketch,
-    states: &HashMap<String, char>,
-    exit_codes: &HashMap<String, i64>,
-) -> String {
-    flow.nodes
-        .iter()
-        .filter_map(|node| {
-            let glyph = states.get(&node.id).copied()?;
-            if glyph == '○' {
-                return None;
+#[derive(Clone, Copy)]
+pub enum AttemptOutcome {
+    Running,
+    Waiting,
+    Done,
+    Failed,
+    TimedOut,
+    Cancelled,
+}
+
+impl AttemptOutcome {
+    fn label(self, run_finished: bool) -> &'static str {
+        match self {
+            Self::Running | Self::Waiting if run_finished => "No recorded outcome",
+            Self::Running => "Running",
+            Self::Waiting => "Waiting for input",
+            Self::Done => "Done",
+            Self::Failed => "Failed",
+            Self::TimedOut => "Timed out",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ExecutedPath {
+    attempts: Vec<PathAttempt>,
+}
+
+struct PathAttempt {
+    node: String,
+    id: String,
+    outcome: AttemptOutcome,
+    exit_code: Option<i64>,
+}
+
+impl ExecutedPath {
+    pub fn record(
+        &mut self,
+        node: &str,
+        id: &str,
+        outcome: AttemptOutcome,
+        exit_code: Option<i64>,
+    ) {
+        if let Some(attempt) = self.attempts.iter_mut().find(|a| a.node == node && a.id == id) {
+            // A start can arrive after the waiting card during replay. Only the
+            // waiting or finish event should change an existing attempt's status.
+            if !matches!(outcome, AttemptOutcome::Running) {
+                attempt.outcome = outcome;
+                attempt.exit_code = exit_code;
             }
-            let name = format_compact_node_name(&node.id);
-            let exit_suffix = match exit_codes.get(&node.id).copied() {
-                Some(code) if code != 0 => format!(" (exit {code})"),
+        } else {
+            self.attempts.push(PathAttempt {
+                node: node.to_owned(),
+                id: id.to_owned(),
+                outcome,
+                exit_code,
+            });
+        }
+    }
+
+    /// One Markdown row per observed attempt, in first-observed order.
+    pub fn markdown(&self, run_finished: bool) -> String {
+        use std::fmt::Write as _;
+
+        if self.attempts.is_empty() {
+            return String::new();
+        }
+        let mut text = String::from("**Executed path**\n\n");
+        for (idx, attempt) in self.attempts.iter().enumerate() {
+            let name = format_compact_node_name(&attempt.node).replace(char::is_control, " ");
+            let fence = "`".repeat(1 + name.split(|c| c != '`').map(str::len).max().unwrap_or(0));
+            let exit = match attempt.exit_code {
+                Some(code) if code != 0 => format!(" · exit {code}"),
                 _ => String::new(),
             };
-            Some(format!("{glyph} {name}{exit_suffix}"))
-        })
-        .collect::<Vec<_>>()
-        .join(" → ")
+            let _ = writeln!(
+                text,
+                "{}. {fence} {name} {fence} · {}{exit}",
+                idx + 1,
+                attempt.outcome.label(run_finished)
+            );
+        }
+        text
+    }
 }
 
 /// Render an inline waiting-gate transcript card with optional preceding failure context
@@ -683,31 +746,25 @@ mod tests {
     }
 
     #[test]
-    fn compact_path_line_formats_exit_codes_and_scoped_exits() {
-        let flow = FlowSketch {
-            name: "ci".to_string(),
-            start_at: "cargo_check".to_string(),
-            nodes: vec![
-                node("cargo_check", StepKind::Shell),
-                node("verify/__piw_exit_passed", StepKind::Other),
-                node("unreached", StepKind::Acp),
-            ],
-            edges: vec![
-                edge("cargo_check", "verify/__piw_exit_passed", None),
-                edge("verify/__piw_exit_passed", "unreached", None),
-            ],
-        };
-        let mut states = HashMap::new();
-        states.insert("cargo_check".to_string(), '✗');
-        states.insert("verify/__piw_exit_passed".to_string(), '✓');
-        states.insert("unreached".to_string(), '○');
+    fn executed_path_keeps_retries_and_exit_codes_in_observed_order() {
+        use AttemptOutcome::*;
 
-        let mut exit_codes = HashMap::new();
-        exit_codes.insert("cargo_check".to_string(), 101);
-        exit_codes.insert("verify/__piw_exit_passed".to_string(), 0);
-
-        let line = compact_path_line(&flow, &states, &exit_codes);
-        assert_eq!(line, "✗ cargo_check (exit 101) → ✓ verify↳exit:passed");
+        let mut path = ExecutedPath::default();
+        assert!(path.markdown(false).is_empty());
+        path.record("cargo_check", "one", Running, None);
+        path.record("cargo_check", "one", Failed, Some(101));
+        path.record("cargo_check", "two", Done, Some(0));
+        path.record("verify/__piw_exit_passed", "three", Done, None);
+        path.record("cargo_check", "one", Running, None);
+        assert_eq!(
+            path.markdown(false),
+            concat!(
+                "**Executed path**\n\n",
+                "1. ` cargo_check ` · Failed · exit 101\n",
+                "2. ` cargo_check ` · Done\n",
+                "3. ` verify↳exit:passed ` · Done\n",
+            )
+        );
     }
 
     #[test]
