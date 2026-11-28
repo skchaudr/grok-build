@@ -57,3 +57,45 @@ Sab, 11:38: "Yes with your four answered". Sent 11:38:25 with `ANSWERS=1` (46.3 
 ## Not run
 
 No build or test. The edit list is not applied.
+
+## Agent Turns colour and Runs list (2026-11-28, 11:41 to 12:05 PST)
+
+Sab's go for the remaining parts: "Why not/" then "Continue". A section is taken to be one run (the coordinator's reading of "all the metadata for that workflow run").
+
+### Writer calls (`gemini-3.8-flash`, `thought_level=high`, zero tool calls each)
+
+| Call | Sent | Result | Time | Tokens in / out | Lines |
+|---|---|---|---|---|---|
+| Agent Turns, attempt 1 | 11:47:32 | timed out at 360 s, still reasoning | 360 s | not recorded | 0 |
+| Agent Turns, attempt 2 (720 s timeout) | 11:53 | pass | 272.1 s | see `gen_out/_returns` | 251 |
+| Runs list, told to split | 11:47:32 | pass | 299.1 s | 54,501 / 40,079 | 152 |
+| Runs list, whole change | 11:52 | pass | 338.9 s | 54,536 / 41,304 | 172 |
+
+### The size limit was a guess
+
+The first Runs objective said a worker returns at most about 1,500 lines. That was not checked. The 18 recorded Neon runs all passed; the largest returned 4,974, 3,095, 2,808 and 2,337 lines (553 s, 494 s, 389 s, 340 s), and the two largest edit `ledger.rs`. The limit is the timeout: at about 6 to 9 lines a second, 360 s caps a return near 2,300 lines. The objective was corrected and the writer resent. Both returns are kept: `runs-sections.split.packet.md` and `runs-sections.whole.packet.md`.
+
+### Review: Runs list
+
+Both packets describe the whole change; they differ in where the section header is drawn (split: in `render_flows`, leaving `render_flow_row` alone; whole: a branch in `render_flow_row`).
+
+- Both add `FlowOrder::Sections` as the default and keep the grouped order under the sort key.
+- Whole names the source of each value and the stalled glyph, attaches `flow_question_lines`, and lists four new tests. Split lists one new test, with exact `assert_eq!` rows.
+- Their follow-up lists of existing tests differ (ten and nine names, seven shared). Neither is verified; the failing set is known only after a test run. Neither mentions tests in `views/acpx_modal.rs`.
+- Both removed the "needs you" summary in every order while attaching only one of the five tests that assert it.
+- Both took the `started` date from the mock as a literal; nothing in the ledger formats a local time, and a literal date fails in another time zone.
+- Both asked about the mock's first row, which left out the Agent Turns count and the order label by mistake.
+
+`runs-sections.answers.md` settles these: the label and the count stay, the summary leaves the tab row only in the new order, a `fmt_started` helper, exact rows in the first test, and existing tests left to the coordinator.
+
+### Review: Agent Turns colour
+
+- The hash, its worked example (`ship` 4, `deploy` 5), the helper names in `bundle.rs` and the join through `RowExtra` check out.
+- The palette does not: in the shipped themes `accent_user` equals `accent_system`, `accent_thinking` equals `gray_dim`, and `accent_verify` equals `accent_running`. The writer saw the `Theme` struct, not its values. This is the gap a read allowance would have closed.
+- Its question is answered by a count: 18 existing `RowExtra` literals in `ledger.rs` tests list every field.
+
+`agent-turn-colour.answers.md` replaces the palette (`path`, `running`, `accent_model`, `accent_plan`, `accent_skill`, `accent_remember`), leaves the 18 literals to the coordinator, and says how a test reads the title cell.
+
+### Implementer prompts (dry-rendered, not sent)
+
+`packet-tasks.py` renders a packet unchanged, with `PACKET` naming it and `ANSWERS` naming the answers file. Dry renders are in `impl_dry/`.
