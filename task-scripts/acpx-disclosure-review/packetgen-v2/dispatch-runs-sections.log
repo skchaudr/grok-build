@@ -179,3 +179,8 @@ runs-grouped-tests-fixup: updates existing grouped-order test cases in `views/ac
 runs-preview-table: replaces executed path preview with a long structured execution table in `views/acpx_modal.rs` preview builders and tests; depends on runs-sections.
 runs-agent-turns-colors: adds workflow color-coding to agent turns rows in `views/acpx_modal/ledger.rs` `render_session_row`; depends on runs-sections.
 ```
+────────────────────────────────────────────────────────────────────────
+  PASS  packet-writer-runs-sections · gemini-3.8-flash (thought_level=high)
+  first code: 267.3s · total: 299.1s · tool calls: 0 · size: 12,669 bytes (152 lines) · quota: week 89.22→89.06% (used 0.16) · 5h 89.85→89.21% (used 0.64)
+  staged: /Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/gen_out/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/runs-sections.packet.md
+  events: /Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/gen_out/_returns/packet-writer-runs-sections.events.jsonl

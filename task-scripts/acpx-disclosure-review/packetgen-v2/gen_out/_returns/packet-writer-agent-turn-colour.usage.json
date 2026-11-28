@@ -1,0 +1,50 @@
+{
+  "slice": "packet-writer-agent-turn-colour",
+  "ok": false,
+  "error": "acpx exited with code 3; ACP error: Timed out after 360000ms; missing expected file block(s) ['task-scripts/acpx-disclosure-review/packetgen-v2/agent-turn-colour.packet.md']",
+  "requested": {
+    "model": "gemini-3.8-flash",
+    "thought_level": "high",
+    "agent": "agy acp --sandbox"
+  },
+  "effective": {
+    "model": "gemini-3.8-flash",
+    "thought_level": "high",
+    "legacyCurrentModelId": "gemini-4-neon-high",
+    "tier": "Google AI Pro"
+  },
+  "timeToFirstCodeSeconds": null,
+  "totalSeconds": 361.78,
+  "toolCallCount": 0,
+  "toolCalls": [],
+  "returnedBytes": 0,
+  "returnedLines": 0,
+  "quota": {
+    "group": "GEMINI MODELS",
+    "beforeAt": "2026-11-28T19:47:42+00:00",
+    "afterAt": "2026-11-28T19:53:53+00:00",
+    "before": {
+      "weekly": 89.44,
+      "weeklyNote": "Refreshes in 6d 2h 55m",
+      "fiveHour": 89.35,
+      "fiveHourNote": "Refreshes in 4h 28m"
+    },
+    "after": {
+      "weekly": 89.44,
+      "weeklyNote": "Refreshes in 6d 2h 49m",
+      "fiveHour": 88.35,
+      "fiveHourNote": "Refreshes in 4h 21m"
+    },
+    "used": {
+      "weekly": 0.0,
+      "fiveHour": 1.0
+    }
+  },
+  "quotaMissing": null,
+  "quotaBefore": null,
+  "stopReason": null,
+  "usage": {},
+  "stagedFiles": [],
+  "rawEventsPath": "/Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/gen_out/_returns/packet-writer-agent-turn-colour.events.jsonl",
+  "rawReturnPath": "/Volumes/Mini-SSD/offload/repos/grok-build/task-scripts/acpx-disclosure-review/packetgen-v2/gen_out/_returns/packet-writer-agent-turn-colour.md"
+}
