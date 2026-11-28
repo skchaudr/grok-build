@@ -699,10 +699,21 @@ impl AcpxModalState {
             self.mode = Mode::Ledger;
             return AcpxOutcome::Changed;
         };
+        if key.kind == crossterm::event::KeyEventKind::Release {
+            return AcpxOutcome::Unchanged;
+        }
         let captures = rv.captures_keys();
         let has_detail = rv.detail_area().is_some();
 
+        if !captures && matches!(key.code, KeyCode::Char('M' | 'Z')) {
+            rv.handle_key(key);
+            self.detail.set_focused(rv.detail_zoomed());
+            return AcpxOutcome::Changed;
+        }
         if !captures && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            if rv.detail_zoomed() {
+                return AcpxOutcome::Unchanged;
+            }
             if has_detail {
                 self.detail.set_focused(!self.detail.is_focused());
                 return AcpxOutcome::Changed;
@@ -762,11 +773,13 @@ impl AcpxModalState {
                     };
                 }
                 KeyCode::Esc => {
-                    if self.detail.handle_esc() {
+                    let had_range = self.detail.is_visual();
+                    self.detail.handle_esc();
+                    if had_range || !rv.detail_zoomed() {
                         return AcpxOutcome::Changed;
                     }
                 }
-                _ => {}
+                _ => return AcpxOutcome::Unchanged,
             }
         }
 
@@ -971,9 +984,11 @@ impl AcpxModalState {
                 if self.detail.is_focused() && !captures {
                     vec!["j/k line", "v range", "y copy", "Y all", "Esc tree"]
                 } else {
-                    self.run_view
-                        .as_ref()
-                        .map_or_else(Vec::new, |rv| rv.shortcuts())
+                    let mut labels = self.run_view.as_ref().map_or_else(Vec::new, |rv| rv.shortcuts());
+                    if !captures && self.detail_rect.is_some() {
+                        labels.insert(1, "Tab line copy");
+                    }
+                    labels
                 }
             }
             Mode::Step => self
@@ -2189,11 +2204,12 @@ const LEDGER_KEYS: &[(&str, &str)] = &[
 const RUN_KEYS: &[(&str, &str)] = &[
     ("j / k / ↑ / ↓", "Move through stages and their substeps"),
     ("[ / ]", "Previous / next stage"),
-    ("Tab / Shift+Tab", "Switch focus between stages and the detail panel"),
+    ("Tab / Shift+Tab", "Switch between stages and linewise detail copy"),
+    ("M / Z", "Zoom the detail panel and focus its line cursor"),
     ("J / K, D / U", "Scroll the detail panel by a few rows / by a page"),
     ("Detail: j / k, PgUp / PgDn", "Move the detail cursor by a row / a page"),
     ("Detail: v, y / Y", "Select line range; copy line/range or whole panel"),
-    ("Enter", "Inspect the selected stage; on a gate row, answer it"),
+    ("Enter", "Open the linewise step inspector; on a gate row, confirm a choice"),
     ("1-9", "Answer the gate with that choice (asks first)"),
     ("F5", "Jump to the gate"),
     ("Space, h / l, E", "Fold or unfold a stage; E folds all"),
@@ -2687,6 +2703,28 @@ mod tests {
         assert_eq!(state.handle_key(&key(KeyCode::BackTab)), AcpxOutcome::Changed);
         assert!(!state.detail.is_focused());
         assert!(!state.active_shortcut_labels().contains(&"Esc tree"));
+    }
+
+    #[test]
+    fn narrow_run_detail_zoom_focuses_copy_without_leaving_the_run() {
+        let fx = write_fixture("completed");
+        let mut state = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
+        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
+        let area = Rect::new(0, 0, 90, 30);
+        let mut buf = Buffer::empty(area);
+        render_acpx_modal(&mut buf, area, &mut state, false);
+        assert!(state.detail_rect.is_none());
+
+        assert_eq!(state.handle_key(&key(KeyCode::Char('M'))), AcpxOutcome::Changed);
+        assert!(state.detail.is_focused());
+        render_acpx_modal(&mut buf, area, &mut state, false);
+        assert!(state.detail_rect.is_some());
+        assert!(matches!(state.handle_key(&key(KeyCode::Char('y'))), AcpxOutcome::Copy(line) if !line.contains('\n')));
+        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Unchanged);
+        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
+        assert_eq!(state.mode(), Mode::Run);
+        assert!(!state.detail.is_focused());
+        assert!(!state.run_view.as_ref().unwrap().detail_zoomed());
     }
 
     #[test]

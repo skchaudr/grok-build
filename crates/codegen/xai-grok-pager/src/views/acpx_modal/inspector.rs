@@ -179,13 +179,29 @@ impl InspectorState {
             });
         }
 
-        // 6. Error
-        if let Some(err) = &step.error
-            && !err.is_empty()
-        {
+        // Mirrored shell attempts may store the diagnostic in the output object
+        // with no stderr artifact. Keep its original lines in the inspector.
+        let is_failed = matches!(
+            crate::acpx::step_digest::effective_outcome(&step),
+            Outcome::Failed | Outcome::TimedOut
+        );
+        let error = step.error.as_deref().filter(|text| !text.trim().is_empty());
+        let inline_diagnostic = if is_failed {
+            ["stderr", "outputTail", "output_tail"]
+                .into_iter()
+                .filter_map(|key| step.output.get(key).and_then(serde_json::Value::as_str))
+                .find(|text| !text.trim().is_empty())
+        } else {
+            None
+        };
+        let diagnostic = error
+            .filter(|s| s.lines().count() > 1)
+            .or(inline_diagnostic)
+            .or(error);
+        if let Some(text) = diagnostic {
             tabs.push(TabEntry {
                 kind: TabKind::Error,
-                text: err.clone(),
+                text: text.to_owned(),
                 is_empty_artifact: false,
                 scroll_y: 0,
                 cursor: 0,
@@ -206,16 +222,16 @@ impl InspectorState {
             copy: None,
         });
 
-        let is_failed = matches!(step.outcome, Outcome::Failed | Outcome::TimedOut);
-        let preferred = if is_failed {
-            TabKind::Error
+        let diagnostic_tab = if is_failed {
+            tabs.iter()
+                .position(|t| {
+                    t.kind == TabKind::Stderr && !t.is_empty_artifact && !t.text.trim().is_empty()
+                })
+                .or_else(|| tabs.iter().position(|t| t.kind == TabKind::Error))
         } else {
-            TabKind::Output
+            None
         };
-
-        let active_tab = tabs
-            .iter()
-            .position(|t| t.kind == preferred)
+        let active_tab = diagnostic_tab
             .or_else(|| tabs.iter().position(|t| t.kind == TabKind::Output))
             .unwrap_or(0);
 
@@ -756,11 +772,7 @@ impl InspectorState {
         let (x_off, y_off) = centre_offset(gutter_width + widest_text, total_visual, width, height);
 
         let gutter_style = Style::default().fg(theme.gray_dim);
-        let text_style = if tab_snapshot.kind == TabKind::Error {
-            Style::default().fg(theme.accent_error)
-        } else {
-            Style::default().fg(theme.text_primary)
-        };
+        let text_style = Style::default().fg(theme.text_primary);
         let (sel_start, sel_end) = self.selection_range(&tab_snapshot);
 
         for row_idx in 0..height {
@@ -1181,6 +1193,31 @@ mod tests {
 
         let state = InspectorState::new(dir.path(), step, None, (1, 1));
         assert_eq!(state.tabs[state.active_tab].kind, TabKind::Error);
+    }
+
+    #[test]
+    fn mirrored_failure_opens_on_exact_linewise_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut step = sample_acp_step();
+        step.outcome = Outcome::Ok;
+        step.error = Some("exit status 101".to_string());
+        step.output = serde_json::json!({
+            "exitCode": 101,
+            "outputTail": "error: duplicate key  \n    --> Cargo.toml:38:1\t\n"
+        });
+        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
+        assert_eq!(state.tabs[state.active_tab].kind, TabKind::Error);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            state.handle_key(&key(KeyCode::Char('y'))),
+            InspectorOutcome::Copy("error: duplicate key  ".to_string())
+        );
+        state.handle_key(&key(KeyCode::Char('v')));
+        state.handle_key(&key(KeyCode::Down));
+        assert_eq!(
+            state.handle_key(&key(KeyCode::Char('y'))),
+            InspectorOutcome::Copy("error: duplicate key  \n    --> Cargo.toml:38:1\t".to_string())
+        );
     }
 
     #[test]

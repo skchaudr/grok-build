@@ -410,7 +410,7 @@ impl DetailPanel {
                 run,
                 target,
                 self.answered.as_deref(),
-                (area.width as usize).saturating_sub(2),
+                (area.width as usize).saturating_sub(3),
                 theme,
                 now_ms,
             );
@@ -439,20 +439,28 @@ impl DetailPanel {
         let height = area.height as usize;
         let total = self.lines.len();
         let needs_scrollbar = total > height;
-        let text_width = area.width;
+        let text_width = area.width.saturating_sub(3);
         let highlight = self.selected_range();
 
         for row in 0..height {
             let line_idx = self.scroll + row;
             let y = area.y + row as u16;
             if let Some(line) = self.lines.get(line_idx) {
-                buf.set_line(area.x, y, line, text_width);
+                buf.set_line(area.x + 2, y, line, text_width);
             }
             if highlight.is_some_and(|(s, e)| line_idx >= s && line_idx <= e) {
                 let hl_style = Style::default().bg(theme.bg_highlight);
                 for x in area.x..area.x + area.width {
                     buf[(x, y)].set_style(hl_style);
                 }
+                let mark = if line_idx == self.cursor { "▸" } else { "│" };
+                buf.set_stringn(
+                    area.x,
+                    y,
+                    mark,
+                    1,
+                    Style::default().fg(theme.text_primary).bg(theme.bg_highlight),
+                );
             }
         }
 
@@ -613,7 +621,7 @@ fn build_run_lines(
                     &mut out,
                     err,
                     width,
-                    Style::default().fg(theme.accent_error),
+                    Style::default().fg(theme.text_secondary),
                 );
             }
         }
@@ -1081,7 +1089,6 @@ fn build_step_lines_at(
         }
     }
     facts.push(format!("attempt {}", attempt_budget.attempt));
-    facts.push(step.attempt_id.clone());
     if let Some(code) = recorded_exit_code {
         facts.push(format!("exit {code}"));
     }
@@ -1091,24 +1098,17 @@ fn build_step_lines_at(
         Style::default().fg(theme.gray),
     )));
 
-    // Bounded failure tail comes before command/cwd for failed attempts.
-    if let Some(failure_tail) = failure_tail_for_step(run, step) {
+    // Keep the failure prominent through its heading and position, without
+    // colouring every line of past output as an active warning.
+    let failure_tail = failure_tail_for_step(run, step);
+    if let Some(diagnostic) = failure_tail.as_deref().or(step.error.as_deref()).filter(|s| !s.is_empty()) {
         push_section_rule(&mut out, "Failure", width, theme);
         push_wrapped(
             &mut out,
-            &failure_tail,
+            diagnostic,
             width,
-            Style::default().fg(theme.accent_error),
+            Style::default().fg(theme.text_secondary),
         );
-    } else if let Some(err) = &step.error {
-        if !err.is_empty() {
-            push_wrapped(
-                &mut out,
-                err,
-                width,
-                Style::default().fg(theme.accent_error),
-            );
-        }
     }
 
     if is_gate {
@@ -3613,11 +3613,11 @@ mod tests {
 
         let lr_idx = rows
             .iter()
-            .position(|r| r.starts_with("── Last result"))
+            .position(|r| r.trim_start().starts_with("── Last result"))
             .expect("Last result rule");
         let inp_idx = rows
             .iter()
-            .position(|r| r.starts_with("── Input"))
+            .position(|r| r.trim_start().starts_with("── Input"))
             .expect("Input rule");
         let section = &rows[lr_idx + 1..inp_idx];
         assert!(section.iter().any(|r| r.contains("summary") && r.contains("all good")));

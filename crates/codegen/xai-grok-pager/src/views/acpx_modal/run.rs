@@ -204,6 +204,10 @@ impl RunViewState {
         self.detail_rect
     }
 
+    pub fn detail_zoomed(&self) -> bool {
+        self.zoom == ModalZoom::Detail
+    }
+
     pub fn captures_keys(&self) -> bool {
         self.gate_confirm.is_some()
     }
@@ -301,7 +305,7 @@ impl RunViewState {
             "m/z zoom",
             "M/Z detail",
             "n noise",
-            "y copy",
+            "y stage output",
             "Esc back",
             "? keys",
         ]);
@@ -1709,9 +1713,9 @@ impl RunViewState {
         let pad = width.saturating_sub(used_left + dur_w);
 
         let mut spans = vec![
-            Span::styled(prefix, mk_style(theme.text_primary, true)),
-            Span::styled(glyph_part, mk_style(glyph_col, true)),
-            Span::styled(id_cut, mk_style(theme.text_primary, true)),
+            Span::styled(prefix, mk_style(theme.gray, false)),
+            Span::styled(glyph_part, mk_style(glyph_col, false)),
+            Span::styled(id_cut, mk_style(theme.text_primary, false)),
         ];
         if !lbl_cut.is_empty() {
             spans.push(Span::styled(lbl_cut, mk_style(theme.gray, false)));
