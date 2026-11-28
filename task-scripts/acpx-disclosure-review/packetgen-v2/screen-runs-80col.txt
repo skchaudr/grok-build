@@ -1,24 +1,24 @@
   ┌─ runs ───────────────────────────────────────────────────────────── [✗] ─┐
-  │  Runs │ Agent Turns 30                                 [sections]  25/75 │
-  │ ✓ mixed-demo                                                     done 6d │
-  │     at       5 of 6 steps run                                            │
-  │     agent    claude                                                      │
-  │     started  Nov 21 22:19 · ran 46.5s                                    │
-  │     flow     mixed-demo.workflow.ts                                      │
-  │     run      20261122T061921355Z-mixed-demo-9f66fa65                     │
-  │ ✓ land                                                           done 6d │
-  │     title    land: slugify                                               │
-  │     at       2 of 2 steps run                                            │
-  │     started  Nov 21 22:16 · ran 102ms                                    │
-  │     flow     land.flow.ts                                                │
-  │     run      2026-11-22T061652552Z-land-f352a9f0                         │
-  │       land: slugify · Completed                                          │
+  │  Runs │ Agent Turns 30                                  [sections]  1/75 │
+  │ ✓ monitor                                                        done 4d │
+  │     at       10 of 262 steps run                                         │
+  │     started  Nov 23 22:43 · ran 1h04m                                    │
+  │     flow     builtin:monitor                                             │
+  │     run      20261124T064326952Z-monitor-cd63bbf0                        │
+  │       monitor · Completed                                                │
   │       Result                                                             │
-  │       route: pass                                                        │
+  │       checks: 17                                                         │
+  │       goalState: complete                                                │
+  │       observation: Mini run 20261124T063602457Z-beta8-merge-8814563d     │
+  │       completed step resolve_group4_acp_session (34/34 Group 4 conflicts │
+  │       resolved and pi_session.rs wired by Claude Sonnet 5.5 via ACPX in  │
+  │       under 5 minutes) and is now parked at human decision gate          │
+  │       wait_for_air_gate. All 107 Mini conflicts (35/35 in Group 2, 38/38 │
+  │       in Group 3, 34/34 in Group 4) and all 45 Air conflicts in Group 1  │
+  │       are resolved and verified on disk.                                 │
   │       Executed path                                                      │
-  │       #  step    result  duration                                        │
-  │       1  copy    ✓       23ms                                            │
-  │       2  verify  ✓       61ms                                            │
+  │       #   step              result  duration                             │
+  │       1   prepare           ✓       12ms                                 │
   │   Enter open  |  Space group  |  Tab preview  |  h/l tabs  |  / filter   │
   │   a active  |  s sort  |  y copy  |  R rescan  |  Esc close  |  ? keys   │
   └──────────────────────────────────────────────────────────────────────────┘

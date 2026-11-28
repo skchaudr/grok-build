@@ -123,3 +123,15 @@ Test runs (`cargo test --release -p xai-grok-pager acpx`, logs `test-cycle-1..5.
 Source commit `ef18bbdf`. Install log: `install.log`.
 
 A watcher that matched `error: ` fired early on the Runs-list call, because the streamed code contained that text. The call was not touched. Watch the process or the `^  PASS|FAIL` line only.
+
+## Installed and checked on the real screen (2026-11-28, 12:50 to 13:00 PST)
+
+`scripts/install-fork.sh` at `ef18bbdf`, checksums match on both Macs (`install.log`). `/acpx` in a fresh `grok-fork` process on the Mini, 80 columns:
+
+- Runs: tab reads `Runs`, `[sections]`, one section per run with indented fields, preview table under the selected section.
+- Agent Turns: `ship` turns blue, `fix` turns gold, `live` turn orange (read from an HTML capture). Most of the 30 turns are `ship`.
+- Defect: the list opened at 25 of 75. At one second it held 28 runs with the cursor on the newest; mirrored runs then loaded above it and the cursor stayed on its run.
+
+Fix `e64e25ca` (coordinator, not from a packet): in the sections order a cursor resting on the newest run follows the newest run in `set_runs`; a moved cursor stays. One new test; 261 pass (`test-cycle-6.log`). Reinstalled (`install-2.log`); a fresh process opens at 1 of 75 (`screen-runs-80col.txt`).
+
+Seen on that screen and not changed: the footer still offers `Space group` in the sections order, where nothing folds; a selected run with a long result fills the pane with its preview, so one run is visible.
