@@ -73,7 +73,7 @@ Sab's go for the remaining parts: "Why not/" then "Continue". A section is taken
 
 ### The size limit was a guess
 
-The first Runs objective said a worker returns at most about 1,500 lines. That was not checked. The 18 recorded Neon runs all passed; the largest returned 4,974, 3,095, 2,808 and 2,337 lines (553 s, 494 s, 389 s, 340 s), and the two largest edit `ledger.rs`. The limit is the timeout: at about 6 to 9 lines a second, 360 s caps a return near 2,300 lines. The objective was corrected and the writer resent. Both returns are kept: `runs-sections.split.packet.md` and `runs-sections.whole.packet.md`.
+The first Runs objective said a worker returns at most about 1,500 lines. That was not checked. The 18 recorded Neon runs all passed; the largest returned 4,974, 3,095, 2,808 and 2,337 lines (553 s, 494 s, 389 s, 340 s), and the two largest edit `ledger.rs`. Nothing in the record limits a return's size. The 360 s is the `--timeout` value the coordinator passed, not a property of the runner or the model; at about 6 to 9 lines a second a larger return needs a larger value, and the three largest past runs were sent with one. The objective was corrected and the writer resent. Both returns are kept: `runs-sections.split.packet.md` and `runs-sections.whole.packet.md`.
 
 ### Review: Runs list
 
