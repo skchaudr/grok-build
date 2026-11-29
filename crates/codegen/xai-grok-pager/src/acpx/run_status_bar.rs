@@ -969,7 +969,7 @@ mod tests {
             &beta8_run,
             "final_review_gate",
             Some("cargo_check failed with exit 101; choose accept or repair"),
-            2,
+            &[("accept".into(), String::new()), ("repair".into(), String::new())],
             120,
             &theme,
         );

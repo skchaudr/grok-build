@@ -621,7 +621,20 @@ impl RunViewState {
         }
     }
 
-    pub fn render(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme, now_ms: i64) {
+    #[cfg(test)]
+    fn render(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme, now_ms: i64) {
+        let facts = self.header_facts(now_ms);
+        self.render_body(buf, area, theme, now_ms, Some(&facts));
+    }
+
+    pub(super) fn render_body(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        theme: &Theme,
+        now_ms: i64,
+        overflow_facts: Option<&str>,
+    ) {
         self.detail_rect = None;
         if area.width == 0 || area.height == 0 {
             return;
@@ -630,20 +643,17 @@ impl RunViewState {
         let mut y = area.y;
         let max_y = area.y.saturating_add(area.height);
 
-        // 1. Header row
-        if y < max_y {
-            self.render_header(buf, Rect::new(area.x, y, area.width, 1), theme, now_ms);
+        let width = area.width as usize;
+        let banner = self.build_banner(width, theme, now_ms);
+        let facts = overflow_facts.into_iter().flat_map(|facts| {
+            wrap_banner(facts, width)
+                .into_iter()
+                .map(|line| Line::styled(line, Style::default().fg(theme.gray)))
+        });
+        let max_header = (max_y.saturating_sub(y) as usize).saturating_sub(1);
+        for line in facts.chain(banner).take(max_header) {
+            buf.set_line(area.x, y, &line, area.width);
             y = y.saturating_add(1);
-        }
-
-        // 2. Banner row (when needed)
-        if y < max_y {
-            let banner_lines = self.build_banner(area.width as usize, theme, now_ms);
-            let max_banner = (max_y.saturating_sub(y) as usize).saturating_sub(1);
-            for banner_line in banner_lines.into_iter().take(max_banner) {
-                buf.set_line(area.x, y, &banner_line, area.width);
-                y = y.saturating_add(1);
-            }
         }
 
         let want_graph = self.zoom == ModalZoom::Graph
@@ -1173,63 +1183,33 @@ impl RunViewState {
 
     // ---- Rendering helpers ----
 
-    fn render_header(&self, buf: &mut Buffer, area: Rect, theme: &Theme, now_ms: i64) {
-        let status = if self.run.summary.status == RunStatus::Waiting && self.answered.is_some() {
-            RunStatus::Completed
-        } else {
-            self.run.summary.status
-        };
-        let status_color = status_color(status, theme);
-        let bold = Style::default()
-            .fg(theme.text_primary)
-            .add_modifier(Modifier::BOLD);
-        let dim = Style::default().fg(theme.gray);
-        let sep = Style::default().fg(theme.gray_dim);
-
-        let mut spans = vec![
-            Span::styled(
-                format!("{} ", status.glyph()),
-                Style::default()
-                    .fg(status_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(self.run.summary.title.clone(), bold),
+    pub(super) fn header_facts(&self, now_ms: i64) -> String {
+        let summary = &self.run.summary;
+        let (visited, total) = self.run.progress();
+        let mut facts = vec![
+            format!("Steps visited {visited}/{total}"),
+            format!("Elapsed {}", fmt_duration(self.run.duration_ms(now_ms))),
         ];
-
-        let mut facts: Vec<String> = Vec::new();
-        if !self.run.summary.flow_name.is_empty()
-            && !self
-                .run
-                .summary
-                .title
-                .starts_with(&self.run.summary.flow_name)
-        {
-            facts.push(self.run.summary.flow_name.clone());
+        if matches!(summary.status, RunStatus::Completed | RunStatus::Unknown) {
+            facts.insert(0, summary.status.label().to_string());
         }
-        let (done, total) = self.run.progress();
-        facts.push(format!("{done}/{total} nodes"));
-        facts.push(fmt_duration(self.run.duration_ms(now_ms)));
-        if !status.is_live() {
-            let ref_ms = self
-                .run
-                .summary
+        if !summary.status.is_live() {
+            let (label, at) = summary
                 .finished_ms
-                .unwrap_or(self.run.summary.updated_ms);
-            if ref_ms > 0 && now_ms >= ref_ms {
-                facts.push(fmt_age(now_ms - ref_ms));
+                .map_or(("Updated", summary.updated_ms), |finished| ("Finished", finished));
+            if at > 0 && now_ms >= at {
+                let age = fmt_age(now_ms - at);
+                facts.push(if age == "now" {
+                    format!("{label} just now")
+                } else {
+                    format!("{label} {age} ago")
+                });
             }
         }
-
-        for fact in facts {
-            spans.push(Span::styled(" · ", sep));
-            spans.push(Span::styled(fact, dim));
-        }
         if let Some(badge) = self.zoom.header_badge() {
-            spans.push(Span::styled(" · ", sep));
-            spans.push(Span::styled(badge, Style::default().fg(theme.warning)));
+            facts.push(badge.to_string());
         }
-
-        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
+        facts.join(" · ")
     }
 
     fn build_banner(&self, width: usize, theme: &Theme, now_ms: i64) -> Vec<Line<'static>> {
@@ -1257,12 +1237,12 @@ impl RunViewState {
                         (msg, Style::default().fg(theme.gray))
                     } else {
                         let question = sum.status_detail.as_deref().filter(|q| !q.is_empty() && *q != node);
-                        let choice_count = bundle::gate_choices(&self.run).len();
+                        let choices = bundle::gate_choices(&self.run);
                         return build_waiting_gate_banner(
                             &self.run,
                             node,
                             question,
-                            choice_count,
+                            &choices,
                             width,
                             theme,
                         );
@@ -1890,16 +1870,6 @@ impl RunViewState {
                 Style::default().fg(theme.warning).bg(theme.bg_dark),
             );
         }
-    }
-}
-
-fn status_color(status: RunStatus, theme: &Theme) -> Color {
-    match status {
-        RunStatus::Running => theme.accent_running,
-        RunStatus::Waiting => theme.warning,
-        RunStatus::Completed => theme.accent_success,
-        RunStatus::Failed | RunStatus::TimedOut => theme.accent_error,
-        RunStatus::Unknown => theme.gray,
     }
 }
 
@@ -2546,18 +2516,15 @@ mod tests {
             let st = RunViewState::new(run);
             st.build_banner(120, &theme, 10_000)
                 .iter()
-                .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
-                .collect::<String>()
+                .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        assert!(banner(Some("land it, or send it back?"))
-            .contains("◐ WAITING FOR YOUR ANSWER at gate: land it, or send it back?"));
-        // acpx reports the node id when the checkpoint has no question: no repeat.
-        let repeated = banner(Some("gate"));
-        assert!(repeated.contains("◐ WAITING FOR YOUR ANSWER at gate"));
-        assert!(!repeated.contains("gate: gate"));
-        let none = banner(None);
-        assert!(none.contains("◐ WAITING FOR YOUR ANSWER at gate"));
-        assert!(!none.contains("waiting"));
+        let text = banner(Some("land it, or send it back?"));
+        assert!(text.contains("Waiting for input  This run is paused at gate until you respond.\nRequest  land it, or send it back?"));
+        assert!(text.contains("Choices  approve"));
+        assert!(!banner(Some("gate")).contains("Request"));
+        assert!(!banner(None).contains("Request"));
     }
 
     #[test]
@@ -2575,8 +2542,11 @@ mod tests {
         st.render(&mut buf, area, &theme, 10_000);
 
         let text = buf_text(&buf);
-        assert!(text.contains("PR #42 Review"));
-        assert!(text.contains("◐ WAITING FOR YOUR ANSWER at gate: awaiting human approval"));
+        assert!(!text.contains("PR #42 Review"), "the frame owns the run title");
+        assert!(text.contains("Elapsed"));
+        assert!(text.contains("Updated"));
+        assert!(text.contains("Waiting for input  This run is paused at gate until you respond."));
+        assert!(text.contains("Request  awaiting human approval"));
         assert!(text.contains("✓ plan"));
         assert!(text.contains("✗ test"));
         assert!(text.contains("◐ gate"));

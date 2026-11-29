@@ -1179,7 +1179,24 @@ pub fn render_acpx_modal(
     }
     .with_compact(compact);
 
-    let title = state.title_text();
+    let now = now_ms();
+    let mut title = state.title_text();
+    let facts = state
+        .run_view
+        .as_ref()
+        .filter(|_| state.mode == Mode::Run)
+        .map(|run| run.header_facts(now));
+    // Reserve cells for the border decoration and close button.
+    let title_width = usize::from(full_area.width.saturating_sub(11));
+    let overflow_facts = facts
+        .as_deref()
+        .filter(|facts| title.width() + 3 + facts.width() > title_width);
+    if let Some(facts) = facts.as_deref().filter(|_| overflow_facts.is_none()) {
+        title.push_str(" · ");
+        title.push_str(facts);
+    } else if state.mode == Mode::Run {
+        title = truncate_str(&title, title_width);
+    }
     let labels = state.active_shortcut_labels();
     let shortcuts: Vec<Shortcut<'_>> = labels
         .iter()
@@ -1212,8 +1229,6 @@ pub fn render_acpx_modal(
     if content.height < 4 || content.width < 20 {
         return;
     }
-
-    let now = now_ms();
 
     state.detail_rect = None;
     if state.help_open {
@@ -1256,7 +1271,7 @@ pub fn render_acpx_modal(
             }
             Mode::Run => {
                 if let Some(rv) = state.run_view.as_mut() {
-                    rv.render(buf, content, &theme, now);
+                    rv.render_body(buf, content, &theme, now, overflow_facts);
                     if let Some(area) = rv.detail_area() {
                         let area = area.intersection(content);
                         state.detail.set_answered(rv.answered());
@@ -2510,6 +2525,27 @@ mod tests {
         run_dir: PathBuf,
         events_path: PathBuf,
         session_stream_path: PathBuf,
+    }
+
+    #[test]
+    fn run_title_appears_once_and_labeled_times_survive_narrow_width() {
+        let fx = write_fixture("waiting");
+        let mut modal = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
+        assert!(modal.open_run(&fx.run_dir));
+
+        for width in [58, 145] {
+            let area = Rect::new(0, 0, width, 30);
+            let mut buf = Buffer::empty(area);
+            render_acpx_modal(&mut buf, area, &mut modal, false);
+            let lines: Vec<String> = (0..area.height)
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let text = lines.join("\n");
+            assert_eq!(text.matches("Deploy Production").count(), 1);
+            assert!(text.contains("Elapsed") && text.contains("Updated"), "{text}");
+            assert_eq!(lines[0].contains("Elapsed"), width == 145);
+            assert!(text.contains("Waiting for input"));
+        }
     }
 
     #[test]

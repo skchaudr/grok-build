@@ -293,7 +293,7 @@ pub fn build_waiting_gate_banner(
     run: &Run,
     node: &str,
     question: Option<&str>,
-    choice_count: usize,
+    choices: &[(String, String)],
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -301,30 +301,38 @@ pub fn build_waiting_gate_banner(
         return Vec::new();
     }
 
-    let mut waiting_msg = format!("◐ WAITING FOR YOUR ANSWER at {node}");
-    if let Some(q) = question.map(str::trim)
-        && !q.is_empty()
-        && q != node
-    {
-        waiting_msg.push_str(": ");
-        waiting_msg.push_str(q);
-    }
-    if choice_count > 0 {
-        let noun = if choice_count == 1 {
-            "choice"
-        } else {
-            "choices"
-        };
-        waiting_msg.push_str(&format!(" ({choice_count} {noun})"));
-    }
+    let label_style = Style::default().add_modifier(Modifier::BOLD);
+    let mut out = Vec::new();
+    let mut field = |label: &str, text: &str| {
+        let prefix = format!("{label}  ");
+        let prefix_width = prefix.width();
+        if prefix_width >= width {
+            out.push(Line::styled(truncate_str(label, width), label_style));
+            out.extend(wrap_text(text, width).into_iter().map(Line::raw));
+            return;
+        }
+        for (index, line) in wrap_text(text, width - prefix_width).into_iter().enumerate() {
+            if index == 0 {
+                out.push(Line::from(vec![Span::styled(prefix.clone(), label_style), Span::raw(line)]));
+            } else {
+                out.push(Line::raw(format!("{}{line}", " ".repeat(prefix_width))));
+            }
+        }
+    };
 
-    let warn_style = Style::default()
-        .fg(theme.warning)
-        .add_modifier(Modifier::BOLD);
-    let mut out: Vec<Line<'static>> = wrap_text(&waiting_msg, width)
-        .into_iter()
-        .map(|segment| Line::from(Span::styled(segment, warn_style)))
-        .collect();
+    let status = if node == "?" {
+        "This run is paused until you respond.".to_owned()
+    } else {
+        format!("This run is paused at {node} until you respond.")
+    };
+    field("Waiting for input", &status);
+    if let Some(prompt) = question.map(str::trim).filter(|q| !q.is_empty() && *q != node) {
+        field("Request", prompt);
+    }
+    if !choices.is_empty() {
+        let names = choices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+        field("Choices", &names.join(", "));
+    }
 
     if let Some((failed_node, exit_code, summary)) = latest_run_failure(run) {
         let compact_summary = compact_inline_summary(&summary);
@@ -791,17 +799,18 @@ mod tests {
             &run,
             "human_gate",
             Some("How should we proceed?"),
-            2,
+            &[("approve".into(), "land".into()), ("stop".into(), "end".into())],
             120,
             &theme,
         );
         let texts: Vec<String> = banner.iter().map(line_text).collect();
         let joined = texts.join("\n");
 
-        assert!(
-            joined.contains("WAITING FOR YOUR ANSWER"),
-            "missing waiting header: {joined}"
-        );
+        assert_eq!(texts[0], "Waiting for input  This run is paused at human_gate until you respond.");
+        assert_eq!(texts[1], "Request  How should we proceed?");
+        assert_eq!(texts[2], "Choices  approve, stop");
+        assert!(banner[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert!(!banner[0].spans[1].style.add_modifier.contains(Modifier::BOLD));
         assert!(
             joined.contains("✗ Preceding failure in cargo_check (exit 101):"),
             "missing preceding failure line: {joined}"
