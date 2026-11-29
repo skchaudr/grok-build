@@ -81,6 +81,8 @@ pub(crate) struct InlineMediaHitAreas {
     pub copy_image_buttons: Vec<(ratatui::layout::Rect, std::path::PathBuf)>,
     /// Filepath line rects: clicking copies the path to the clipboard.
     pub filepath_areas: Vec<(ratatui::layout::Rect, std::path::PathBuf)>,
+    /// Inline Mermaid diagrams in the pager, without an extra button row.
+    pub mermaid_art: Vec<crate::scrollback::render::DiagramAffordancePlacement>,
     /// Mermaid affordance-row button rects: `(rect, kind, source_idx)` where
     /// `source_idx` indexes [`mermaid_sources`](Self::mermaid_sources). `[Open]`/ `[Copy path]` render the source lazily on click; `[Copy source]` copies it. Indexing keeps each diagram's source cloned once per frame, not per button.
     pub mermaid_buttons: Vec<(

@@ -661,8 +661,7 @@ impl BlockOutput {
 /// A row whose `joiner` is `None` starts a new pre-wrap line; soft-wrap
 /// continuations (`Some(_)`) stay on the current one. The first row is always
 /// index 0. This is the single source of truth for the pre-wrap → post-wrap
-/// mapping used by Mermaid treatment-row insertion (fallback caption / affordance
-/// row) and the hyperlink overlay.
+/// mapping used by Mermaid hit areas and the hyperlink overlay.
 pub(crate) fn prewrap_index_per_row(lines: &[BlockLine]) -> Vec<usize> {
     let mut indices = Vec::with_capacity(lines.len());
     let mut prewrap = 0usize;

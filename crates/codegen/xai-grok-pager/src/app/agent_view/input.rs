@@ -1086,6 +1086,17 @@ impl AgentView {
         {
             return InputOutcome::Action(Action::AcceptWordSelectTip);
         }
+        // Hover the art and press plain Enter. Never steal Enter from a draft or a blocking card.
+        if let Event::Key(key) = ev
+            && key.kind == KeyEventKind::Press
+            && key!(Enter).matches(key)
+            && self.active_pane == AgentPane::Prompt
+            && self.prompt.text().is_empty()
+            && self.focused_card().is_none()
+            && self.open_hovered_mermaid_art()
+        {
+            return InputOutcome::Changed;
+        }
         let outcome = match ev {
             Event::Key(key) if key.kind != KeyEventKind::Release => match self.active_pane {
                 AgentPane::Prompt => self.handle_prompt_key(key, registry, prompt_paging),

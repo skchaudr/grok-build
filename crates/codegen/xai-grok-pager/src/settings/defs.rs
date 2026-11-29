@@ -1138,8 +1138,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
             category: SettingCategory::Appearance,
             owner: SettingOwner::Shell,
             label: "Render Mermaid diagrams",
-            description: "How ```mermaid code blocks are shown: auto/on add a clickable row to \
-                          open the rendered diagram; off shows the raw source.",
+            description: "Auto/on enable diagram interactions. In chat, click a diagram to copy \
+                          its source or hover and press Enter to open the image. Off leaves the inline diagram visible.",
             keywords: &[
                 "mermaid",
                 "diagram",

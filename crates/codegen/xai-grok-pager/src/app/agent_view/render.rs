@@ -4932,7 +4932,7 @@ impl AgentView {
             }
         }
         if !dropdown_active {
-            self.paint_diagram_affordances(buf, scrollback_diagram_affordances, &theme);
+            self.register_mermaid_art(scrollback_diagram_affordances);
         }
         if self.block_viewer_image_active && self.block_viewer.is_none() {
             // The block viewer's overlay image outlived the popup: drop the

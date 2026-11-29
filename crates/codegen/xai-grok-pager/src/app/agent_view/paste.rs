@@ -2025,6 +2025,24 @@ pub(super) mod paste_key_tests {
         assert!(agent.inline_media_ids.is_empty());
         assert!(!agent.terminal_size_stale, "draw re-measure ends staleness");
     }
+    #[test]
+    fn mermaid_art_click_and_enter_have_separate_actions() {
+        use crate::scrollback::render::DiagramAffordancePlacement;
+        use ratatui::layout::Rect;
+
+        let mut agent = make_agent();
+        agent.register_mermaid_art(vec![DiagramAffordancePlacement {
+            screen_rect: Rect::new(3, 4, 10, 2),
+            source: "flowchart TD\nA-->B\n".to_string(),
+        }]);
+        assert!(!agent.copy_mermaid_art_at(3, 6), "the line below is inert");
+        assert!(agent.copy_mermaid_art_at(4, 5));
+        assert!(!agent.mermaid_needs_tick(), "copying source needs no image");
+        assert!(agent.open_hovered_mermaid_art());
+        // No session dir in this fixture, so Open reaches the lazy PNG renderer and reports why it cannot proceed.
+        assert!(agent.toast.as_ref().is_some_and(|(text, _)| text.contains("not ready")));
+    }
+
     /// `[Copy source]` copies the diagram source with NO render dispatched (it needs no PNG), in every build.
     /// A click outside every hit-rect falls through.
     /// Lazy `[Open]`/`[Copy path]` routing is covered (engine-gated) by `mermaid_open_click_routes_to_lazy_render`.

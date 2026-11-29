@@ -823,6 +823,11 @@ impl AgentView {
                 }
                 if self.active_pane == AgentPane::Scrollback {
                     if let Some((click_col, click_row)) = self.pending_scrollback_click.take() {
+                        if self.copy_mermaid_art_at(click_col, click_row) {
+                            self.last_click = None;
+                            self.last_text_click = None;
+                            return InputOutcome::Changed;
+                        }
                         let now = Instant::now();
                         if is_text_selection_on_double_click() {
                             let exact_text_hit = self

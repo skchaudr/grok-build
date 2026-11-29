@@ -242,6 +242,46 @@ impl AgentView {
         Some(format!("{transmit_esc}{place_esc}"))
     }
 
+    /// Register the visible diagram itself as the pager's click target.
+    pub(super) fn register_mermaid_art(
+        &mut self,
+        placements: Vec<crate::scrollback::render::DiagramAffordancePlacement>,
+    ) {
+        self.inline_media_hits.mermaid_art = placements;
+    }
+
+    fn mermaid_art_source_at(&self, col: u16, row: u16) -> Option<String> {
+        self.inline_media_hits
+            .mermaid_art
+            .iter()
+            .find(|diagram| diagram.screen_rect.contains((col, row).into()))
+            .map(|diagram| diagram.source.clone())
+    }
+
+    pub(super) fn open_hovered_mermaid_art(&mut self) -> bool {
+        let (col, row) = self.last_mouse_pos;
+        if self.pos_occluded(col, row) {
+            return false;
+        }
+        let Some(source) = self.mermaid_art_source_at(col, row) else {
+            return false;
+        };
+        self.request_mermaid_render(source, crate::app::mermaid_worker::MermaidClickAction::Open);
+        true
+    }
+
+    pub(in crate::app) fn copy_mermaid_art_at(&mut self, col: u16, row: u16) -> bool {
+        let Some(source) = self.mermaid_art_source_at(col, row) else {
+            return false;
+        };
+        self.last_mouse_pos = (col, row);
+        self.on_mermaid_affordance_click(
+            crate::scrollback::blocks::mermaid_content::AffordanceKind::CopySource,
+            source,
+        );
+        true
+    }
+
     /// Paint each visible Mermaid affordance row (`◇ mermaid [Open Image] [Copy Image Path] [Copy Source]`) and register its click hit-rects.
     /// Every button is always clickable (`[Open]`/`[Copy path]` render lazily on click).
     /// The painted labels and the hit-rects therefore can't drift.

@@ -3596,9 +3596,8 @@ fn diagram_emits_affordance_placement_not_inline_image() {
     };
     assert_eq!(aff.source, "A-->B\n");
 
-    // Exact placement geometry: one row tall, anchored at the content-area x, a non-empty width that stays within the content column band
     let hlayout = HorizontalLayout::new(viewport, &appearance.scrollback.layout);
-    assert_eq!(aff.screen_rect.height, 1, "the affordance row is one row");
+    assert!(aff.screen_rect.height > 0);
     assert_eq!(
         aff.screen_rect.x, hlayout.content.x,
         "anchored at the content-area x",
@@ -3613,14 +3612,10 @@ fn diagram_emits_affordance_placement_not_inline_image() {
         "row is on-screen",
     );
 
-    // The reserved affordance row renders blank here (the draw loop paints the buttons), and the diagram source sits on a row above it
     assert!(
-        buffer_row_text(&buf, aff.screen_rect.y).trim().is_empty(),
-        "the placement points at the reserved blank row",
-    );
-    assert!(
-        (viewport.y..aff.screen_rect.y).any(|y| buffer_row_text(&buf, y).contains("A-->B")),
-        "the diagram source renders above the affordance row",
+        (aff.screen_rect.y..aff.screen_rect.bottom())
+            .any(|y| buffer_row_text(&buf, y).contains("A-->B")),
+        "the hit target covers the diagram itself",
     );
 }
 

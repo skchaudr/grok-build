@@ -1,16 +1,12 @@
-//! Mermaid diagram detection and the on-screen affordance row.
+//! Mermaid diagram detection and interactive placement.
 //!
 //! The markdown renderer draws ` ```mermaid ` blocks inline as Unicode box-drawing art.
 //! This module detects those blocks in an agent message via the generic [`CodeBlockSpan`](xai_grok_markdown::CodeBlockSpan) API.
 //! It exposes each diagram's clean source so a full-fidelity PNG can be rendered on demand.
-//! It never renders and tracks no per-diagram render state (rendering is lazy, driven by the affordance row on click).
-//! For `auto`/`on` a clickable affordance row (`◇ mermaid [Open Image] [Copy Image Path] [Copy Source]`) is placed beneath the inline art.
-//! For `off` only the inline art is shown.
-//! The rendered PNG is never drawn inline; it is reached only through the affordance row's actions.
+//! PNG rendering is lazy. The pager attaches interactions to the inline art; the plan viewer uses a separate control row.
 
 use std::ops::Range;
 
-use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 use xai_grok_markdown::MarkdownRenderView;
 
@@ -224,18 +220,16 @@ impl MermaidContent {
 
 /// How a detected Mermaid block's affordance row is presented.
 /// The diagram itself is always drawn inline as Unicode art by the markdown renderer.
-/// The rendered PNG is never inline (it is reached only through the affordance row).
+/// The rendered PNG opens externally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MermaidDisplay {
-    /// The inline diagram art alone, with no affordance row (`render_mermaid = off`).
+    /// The inline diagram art alone (`render_mermaid = off`).
     SourceOnly,
-    /// The inline diagram art plus the clickable affordance row (`◇ mermaid [Open Image] [Copy Image Path] [Copy Source]`): `auto`/`on`.
+    /// Interactive diagrams (`auto`/`on`).
     Affordances,
 }
 
-/// The render engine is always compiled in, so engine availability is not a factor. Terminal graphics capability is
-/// intentionally not consulted either: the affordance row is text plus mouse hit-rects, so it works everywhere.
-/// (The rendered PNG opens in the OS viewer, never inline.).
+/// The text diagrams and their hit areas do not require terminal graphics support.
 pub fn mermaid_display(setting: RenderMermaid) -> MermaidDisplay {
     match setting {
         RenderMermaid::Off => MermaidDisplay::SourceOnly,
@@ -243,9 +237,7 @@ pub fn mermaid_display(setting: RenderMermaid) -> MermaidDisplay {
     }
 }
 
-/// The clickable affordance row is painted by the interactive draw loop, which minimal never runs. It would commit
-/// as a blank reserved line and its buttons would be inert. Suppressing it keeps the inline diagram art (the source
-/// stays natively selectable) without the dead row.
+/// Static scrollback commits leave diagram art selectable without adding TUI interactions.
 pub fn mermaid_display_static(setting: RenderMermaid, static_commit: bool) -> MermaidDisplay {
     if static_commit {
         MermaidDisplay::SourceOnly
@@ -321,81 +313,36 @@ pub(crate) fn affordance_row(rendering: bool) -> AffordanceRow {
     }
 }
 
-/// A diagram's clickable affordance row, anchored within a block's output.
-/// Carries no raster, only the row position plus the diagram source the affordance buttons act on.
-/// Rendering is lazy, driven from the source on click, so no rendered path is tracked here.
+/// A diagram's clickable art, anchored to the block's post-wrap rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagramAffordance {
-    /// Post-wrap, block-relative row offset of the affordance row (its index in the block's `output()` lines).
-    pub row_offset: u16,
-    /// Diagram source (the fence body); the data every button acts on.
+    pub rows: Range<usize>,
+    pub width: u16,
     pub source: String,
 }
 
-/// Post-wrap end row of every pre-wrap line, indexed by pre-wrap line number. It can't drift from the media-row /
-/// hyperlink mappings.
-fn prewrap_end_rows(lines: &[BlockLine]) -> Vec<usize> {
-    let mut ends = Vec::new();
-    for (row, prewrap) in crate::scrollback::types::prewrap_index_per_row(lines)
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(slot) = ends.get_mut(prewrap) {
-            *slot = row + 1;
-        } else {
-            ends.push(row + 1);
-        }
-    }
-    ends
-}
-
-/// Row in `lines` at which a continuation row sits right after each non-empty pre-wrap range's last body row.
-/// Callers insert back-to-front without invalidating earlier positions.
-fn diagram_insert_rows(lines: &[BlockLine], ranges: &[Range<usize>]) -> Vec<(usize, usize)> {
-    let ends = prewrap_end_rows(lines);
-    ranges
-        .iter()
-        .enumerate()
-        .filter(|(_, range)| !range.is_empty())
-        .filter_map(|(idx, range)| ends.get(range.end - 1).map(|&insert_at| (insert_at, idx)))
-        .collect()
-}
-
-/// A non-selectable continuation row inserted beneath a diagram.
-/// `separator` means not selectable (excluded from copy).
-/// The empty joiner marks it a continuation of the diagram's last logical line, so the pre-wrap to post-wrap walk for hyperlinks is unaffected.
-fn continuation_row(line: Line<'static>) -> BlockLine {
-    BlockLine::separator(line).with_joiner(Some(String::new()))
-}
-
-/// Insert a blank, non-selectable affordance row beneath each detected diagram and return one [`DiagramAffordance`]
-/// per inserted row (document order). So it neither shifts pre-wrap line indices nor reaches the clipboard.
-pub(crate) fn apply_affordance_rows(
-    output: &mut BlockOutput,
+/// Map pre-wrap diagram ranges to visible art without reserving any extra rows.
+pub(crate) fn diagram_art(
+    output: &BlockOutput,
     prewrap_ranges: &[Range<usize>],
     mut source_for: impl FnMut(usize) -> String,
 ) -> Vec<DiagramAffordance> {
-    let inserts = diagram_insert_rows(&output.lines, prewrap_ranges);
-    let affordances: Vec<DiagramAffordance> = inserts
-        .iter()
-        .enumerate()
-        .map(|(k, &(insert_at, idx))| DiagramAffordance {
-            row_offset: (insert_at + k) as u16,
-            source: source_for(idx),
+    let prewrap = crate::scrollback::types::prewrap_index_per_row(&output.lines);
+    prewrap_ranges.iter().enumerate().filter_map(|(idx, range)| {
+        let start = prewrap.partition_point(|row| *row < range.start);
+        let end = prewrap.partition_point(|row| *row < range.end);
+        let width = output.lines.get(start..end)?.iter()
+            .map(|line| line.content.width()).max()?.min(u16::MAX as usize) as u16;
+        let source = source_for(idx);
+        (width > 0 && !source.is_empty()).then_some(DiagramAffordance {
+            rows: start..end, width, source,
         })
-        .collect();
-    for &(insert_at, _) in inserts.iter().rev() {
-        output
-            .lines
-            .insert(insert_at, continuation_row(Line::from(String::new())));
-    }
-    affordances
+    }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scrollback::types::Selectable;
     use crate::syntax::get_syntect;
     use crate::theme::md_style;
     use xai_grok_markdown::StreamingMarkdownRenderer;
@@ -727,26 +674,6 @@ mod tests {
         BlockOutput { lines }
     }
 
-    fn caption_text(line: &BlockLine) -> String {
-        line.content
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect()
-    }
-
-    /// One-element range slice (a bound value, so it sidesteps the `single_range_in_vec_init` lint that a `&[a..b]` literal trips).
-    fn one(range: Range<usize>) -> Vec<Range<usize>> {
-        vec![range]
-    }
-
-    #[test]
-    fn prewrap_end_rows_handles_wrapping() {
-        // pre0: 1 row, pre1: 2 rows, pre2: 1 row, so the rows are [0],[1,2],[3]
-        let out = output_with_wraps(&[1, 2, 1]);
-        assert_eq!(prewrap_end_rows(&out.lines), vec![1, 3, 4]);
-    }
-
     // -- theme mapping and cache filename -------------------------------------
 
     #[test]
@@ -818,60 +745,14 @@ mod tests {
     }
 
     #[test]
-    fn apply_affordance_rows_inserts_blank_rows_and_reports_source() {
-        // Two diagrams at pre-wrap 0..1 and 2..3 in a 4-line output; each affordance row carries its own diagram's source (document order)
-        let mut out = output_with_wraps(&[1, 1, 1, 1]);
-        let sources = ["A-->B\n", "C-->D\n"];
-        let mut iter = sources.into_iter();
-        let affs = apply_affordance_rows(&mut out, &[0..1, 2..3], |_| {
-            iter.next().unwrap().to_string()
-        });
-
-        // One blank, non-selectable continuation row inserted per diagram.
-        assert_eq!(out.lines.len(), 6);
-        let blanks: Vec<usize> = out
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| matches!(l.selectable, Selectable::None))
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(blanks, vec![1, 4], "affordance rows after each diagram");
-
-        // The reported offsets point at the inserted rows in the FINAL output.
-        assert_eq!(affs.len(), 2);
-        let [a0, a1] = affs.as_slice() else {
-            panic!("expected two affordances: {affs:?}");
-        };
-        assert_eq!(a0.row_offset, 1);
-        assert_eq!(a1.row_offset, 4);
-        assert!(matches!(
-            out.lines.get(1).map(|l| &l.selectable),
-            Some(&Selectable::None)
-        ));
-        assert!(matches!(
-            out.lines.get(4).map(|l| &l.selectable),
-            Some(&Selectable::None)
-        ));
-        assert_eq!(a0.source, "A-->B\n");
-        assert_eq!(a1.source, "C-->D\n");
-    }
-
-    #[test]
-    fn apply_affordance_rows_offset_follows_wrapped_body() {
-        // The diagram's single body pre-wrap line (index 1) wraps to two rows [1,2]; the affordance row must land after the LAST wrapped row (3)
-        let mut out = output_with_wraps(&[1, 2, 1]);
-        let affs = apply_affordance_rows(&mut out, &one(1..2), |_| "A-->B\n".to_string());
-        assert_eq!(affs.len(), 1);
-        assert_eq!(affs.first().map(|a| a.row_offset), Some(3));
-        assert!(matches!(
-            out.lines.get(3).map(|l| &l.selectable),
-            Some(&Selectable::None)
-        ));
-        // The trailing pre2 row is pushed down, not overwritten.
-        let Some(line) = out.lines.get(4) else {
-            panic!("expected trailing pre2 row: {out:?}");
-        };
-        assert_eq!(caption_text(line), "pre2-row0");
+    fn diagram_art_tracks_wrapped_rows_without_adding_a_caption() {
+        let out = output_with_wraps(&[1, 2, 1, 1]);
+        let art = diagram_art(&out, &[1..2, 3..4], |idx| ["A-->B\n", "C-->D\n"][idx].to_string());
+        assert_eq!(out.lines.len(), 5);
+        assert_eq!(art.len(), 2);
+        assert_eq!(art[0].rows, 1..3);
+        assert_eq!(art[0].source, "A-->B\n");
+        assert_eq!(art[1].rows, 4..5);
+        assert_eq!(art[1].source, "C-->D\n");
     }
 }

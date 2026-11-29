@@ -61,6 +61,14 @@ impl AgentView {
             self.highlighted_link_idx = None;
             return InputOutcome::Action(Action::OpenLink(target));
         }
+        if key.kind == crossterm::event::KeyEventKind::Press
+            && key!(Enter).matches(key)
+            && self.focused_card().is_none()
+            && self.persistent_text_selection.is_none()
+            && self.open_hovered_mermaid_art()
+        {
+            return InputOutcome::Changed;
+        }
         let action = registry.lookup_with_mode(key, When::ScrollbackFocused, self.vim_mode);
         if action == Some(ActionId::OpenBlockViewer) && self.try_open_child_from_selected_row() {
             return InputOutcome::Changed;

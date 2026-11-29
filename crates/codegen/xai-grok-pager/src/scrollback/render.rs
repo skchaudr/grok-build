@@ -757,15 +757,17 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
             entry.block.diagram_affordances(&ctx)
         };
         for aff in diagram_affordances {
-            let virtual_y = entry_start + aff.row_offset as usize;
-            let viewport_bottom = viewport_start + viewport.height as usize;
-            if virtual_y >= viewport_start && virtual_y < viewport_bottom {
+            let top = (entry_start + aff.rows.start).max(viewport_start);
+            let bottom = (entry_start + aff.rows.end)
+                .min(viewport_start + viewport.height as usize);
+            let width = aff.width.min(content_width);
+            if top < bottom && width > 0 {
                 result.diagram_affordances.push(DiagramAffordancePlacement {
                     screen_rect: ratatui::layout::Rect {
                         x: entry_row_layout.content.x,
-                        y: viewport.y + (virtual_y - viewport_start) as u16,
-                        width: content_width,
-                        height: 1,
+                        y: viewport.y + (top - viewport_start) as u16,
+                        width,
+                        height: (bottom - top) as u16,
                     },
                     source: aff.source,
                 });

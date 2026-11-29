@@ -107,74 +107,34 @@ impl AgentMessageBlock {
 }
 
 impl AgentMessageBlock {
-    /// Resolve the diagram display mode from the user setting without building `output()`; cheap enough to gate the per-frame affordance path.
+    /// Resolve Mermaid interactivity before computing any diagram hit targets.
     fn mermaid_display_mode(&self) -> mermaid_content::MermaidDisplay {
-        // Minimal mode commits static text with no draw loop to paint the clickable affordance row, so suppress it there
-        // The diagram art still renders; its source stays natively selectable
-        // The inline-overlay force-off flag is set iff minimal
+        // Minimal mode commits static text, so the diagram remains visible without hit targets.
         mermaid_content::mermaid_display_static(
             crate::appearance::cache::load_render_mermaid(),
             crate::terminal::image::scrollback_inline_overlay_forced_off(),
         )
     }
 
-    /// It is deterministic for a given `ctx`, so the two calls produce matching rows and offsets without a shared cache
-    /// that could drift. Only callers that have already confirmed there are diagrams and we are not in raw mode should
-    /// reach here. The common diagram-free path never pays this build.
-    fn rendered_output(
-        &self,
-        ctx: &BlockContext,
-    ) -> (BlockOutput, Vec<mermaid_content::DiagramAffordance>) {
-        let mut out = self.content.output(ctx.width as usize);
-        // Diagram pre-wrap ranges in document order
-        // The fence count and order are width-invariant, so range index `idx` pairs with the diagram's source (`self.mermaid.source(idx)`)
-        let ranges = self.content.mermaid_block_ranges();
-
-        match self.mermaid_display_mode() {
-            mermaid_content::MermaidDisplay::SourceOnly => (out, Vec::new()),
-            mermaid_content::MermaidDisplay::Affordances => {
-                let affordances =
-                    mermaid_content::apply_affordance_rows(&mut out, &ranges, |idx| {
-                        self.mermaid.source(idx).unwrap_or_default().to_string()
-                    });
-                (out, affordances)
-            }
-        }
-    }
 }
 
 impl BlockContent for AgentMessageBlock {
     fn output(&self, ctx: &BlockContext) -> BlockOutput {
-        // Common path: no diagrams (or raw mode) renders plain markdown, with no affordance machinery and no extra output rebuild
-        if ctx.raw || self.mermaid.is_empty() {
-            return self.content.output(ctx.width as usize);
-        }
-        self.rendered_output(ctx).0
+        self.content.output(ctx.width as usize)
     }
 
     fn diagram_affordances(&self, ctx: &BlockContext) -> Vec<mermaid_content::DiagramAffordance> {
-        // Affordance rows exist only under the affordance display with diagrams
-        // For every other (much more common) case, return without building output()
         if ctx.raw
             || self.mermaid.is_empty()
             || self.mermaid_display_mode() != mermaid_content::MermaidDisplay::Affordances
         {
             return Vec::new();
         }
-        self.rendered_output(ctx).1
-    }
-
-    fn estimate_extra_rows(&self) -> u16 {
-        // Each diagram inserts one treatment row (affordance row or fallback caption) into output() that the source-text estimate can't see
-        // Count one per diagram (a safe over-estimate if a range is empty) so the off-screen estimate never under-reserves
-        // Raw mode and the `off` setting add no such row
-        if self.mermaid.is_empty()
-            || self.content.is_raw()
-            || self.mermaid_display_mode() == mermaid_content::MermaidDisplay::SourceOnly
-        {
-            return 0;
-        }
-        self.mermaid.len() as u16
+        let out = self.content.output(ctx.width as usize);
+        let ranges = self.content.mermaid_block_ranges();
+        mermaid_content::diagram_art(&out, &ranges, |idx| {
+            self.mermaid.source(idx).unwrap_or_default().to_string()
+        })
     }
 
     fn accent(&self, _ctx: &BlockContext) -> Option<AccentStyle> {
@@ -269,39 +229,21 @@ mod tests {
     const MERMAID_MD: &str = "```mermaid\nflowchart TD\n  A --> B\n```\n";
 
     #[test]
-    fn mermaid_treatment_row_shown_in_auto_not_off_not_raw() {
-        let non_selectable = |o: &BlockOutput| {
-            o.lines
-                .iter()
-                .filter(|l| matches!(l.selectable, Selectable::None))
-                .count()
-        };
-        // off: plain code block, no extra row
+    fn mermaid_has_no_caption_in_interactive_scrollback() {
+        let block = AgentMessageBlock::new(MERMAID_MD);
         crate::appearance::cache::set_render_mermaid(RenderMermaid::Off);
-        let off = AgentMessageBlock::new(MERMAID_MD).output(&ctx(40, false));
-        assert_eq!(non_selectable(&off), 0, "off mode must not add a row");
+        let off = block.output(&ctx(40, false));
+        assert!(block.diagram_affordances(&ctx(40, false)).is_empty());
 
-        // auto: exactly one extra non-selectable row beneath the diagram (the affordance row)
-        // The row is blank in `output()`; the draw loop paints its `◇ mermaid [Open Image] [Copy Image Path] [Copy Source]` buttons
         crate::appearance::cache::set_render_mermaid(RenderMermaid::Auto);
-        let auto = AgentMessageBlock::new(MERMAID_MD).output(&ctx(40, false));
-        assert_eq!(
-            auto.lines.len(),
-            off.lines.len() + 1,
-            "auto mode adds one treatment row"
-        );
-        assert_eq!(non_selectable(&auto), 1);
-
-        // raw: verbatim source, no extra row even in auto
-        crate::appearance::cache::set_render_mermaid(RenderMermaid::Auto);
-        let raw = AgentMessageBlock::new(MERMAID_MD).output(&ctx(40, true));
-        assert_eq!(non_selectable(&raw), 0, "raw mode shows the fence verbatim");
+        let auto = block.output(&ctx(40, false));
+        assert_eq!(auto.lines.len(), off.lines.len());
+        assert_eq!(block.diagram_affordances(&ctx(40, false)).len(), 1);
+        assert!(block.diagram_affordances(&ctx(40, true)).is_empty());
     }
 
     #[test]
-    fn mermaid_treatment_row_preserves_hyperlink_line_mapping() {
-        // The inserted treatment row (caption or affordance) is a joiner-continuation line, so it must NOT add a logical (pre-wrap) line
-        // Otherwise the hyperlink overlay walk desyncs for the paragraph after the diagram
+    fn mermaid_hit_targets_preserve_hyperlink_line_mapping() {
         let md = "before\n\n```mermaid\nA-->B\n```\n\n[link](https://example.com) trailing\n";
         crate::appearance::cache::set_render_mermaid(RenderMermaid::Off);
         let off = AgentMessageBlock::new(md).output(&ctx(60, false));
@@ -313,12 +255,10 @@ mod tests {
         assert_eq!(
             logical(&auto),
             logical(&off),
-            "treatment row must not introduce a new logical line",
+            "Mermaid interactivity must not add a logical line",
         );
 
-        // The renderer's hyperlinks are pre-wrap and unchanged by the inserted row (it lives in the BlockOutput, not the renderer)
-        // Walk the output's joiners to recover each row's pre-wrap index
-        // The link's pre-wrap line must still map to its row; the inserted row did not shift it
+        // Verify that the following link still maps to its rendered row.
         let link_line = block
             .content()
             .with_hyperlinks(|hs| hs.iter().map(|h| h.line_index).min())
@@ -358,34 +298,27 @@ mod tests {
                 .collect()
         }
 
-        /// A detected diagram keeps its source code block on screen and exposes a single affordance row.
-        /// The row carries the diagram source, the data every lazy `[Open]`/`[Copy path]`/`[Copy source]` button acts on.
-        /// Rendering is lazy, so no path/state is tracked on the row.
+        /// The diagram's hit area carries the source without adding a transcript row.
         #[test]
         fn diagram_exposes_affordance_carrying_source_and_keeps_source_block() {
             crate::appearance::cache::set_render_mermaid(RenderMermaid::On);
             let block = AgentMessageBlock::new("intro\n\n```mermaid\nA-->B\n```\n\nbye\n");
 
             let affs = block.diagram_affordances(&ctx(60, false));
-            assert_eq!(affs.len(), 1, "one diagram → one affordance row");
+            assert_eq!(affs.len(), 1, "one diagram → one hit area");
             let Some(aff) = affs.first() else {
                 panic!("expected one affordance: {affs:?}");
             };
             assert_eq!(aff.source, "A-->B\n");
 
-            // The diagram is shown as its source code block (never an image)
-            // The affordance row sits at its reported (non-selectable) offset
+            // This fixture uses a bare expression, which renders as a source code block.
             let out = block.output(&ctx(60, false));
             assert!(
                 shown_text(&out).contains("A-->B"),
                 "the source code block stays on screen",
             );
-            assert!(matches!(
-                out.lines
-                    .get(aff.row_offset as usize)
-                    .map(|l| &l.selectable),
-                Some(&Selectable::None)
-            ));
+            assert!(aff.rows.start < aff.rows.end);
+            assert!(aff.rows.end <= out.lines.len());
         }
 
         #[test]
@@ -399,7 +332,7 @@ mod tests {
             );
             assert!(shown_text(&block.output(&ctx(60, true))).contains("A-->B"));
 
-            // Toggling back to pretty restores the affordance row.
+            // Toggling back to pretty restores the hit area.
             assert_eq!(block.diagram_affordances(&ctx(60, false)).len(), 1);
         }
 
@@ -417,7 +350,7 @@ mod tests {
             crate::appearance::cache::set_render_mermaid(RenderMermaid::On);
             // Drive the real whole-block copy path (`copy_visible_text_in_state`, then `plain_text_from_output`)
             // Re-implementing the selectable filter would drift from production
-            // The source code block is selectable; the blank affordance row is excluded
+            // The source code block remains selectable.
             let block = RenderBlock::AgentMessage(AgentMessageBlock::new(
                 "```mermaid\nA-->B\nC-->D\n```\n",
             ));
@@ -428,8 +361,7 @@ mod tests {
             assert!(copied.contains("C-->D"), "copy yields source: {copied:?}");
         }
 
-        /// With two diagrams, each affordance row anchors at its OWN (non-selectable) row in the final output, in document order.
-        /// Each row carries that diagram's own source.
+        /// With two diagrams, each hit area follows its own art and carries its own source.
         #[test]
         fn two_diagrams_each_anchor_at_their_own_row() {
             crate::appearance::cache::set_render_mermaid(RenderMermaid::On);
@@ -444,21 +376,12 @@ mod tests {
                 panic!("expected two affordances: {affs:?}");
             };
             assert!(
-                a0.row_offset < a1.row_offset,
-                "diagram order preserved: {} < {}",
-                a0.row_offset,
-                a1.row_offset,
+                a0.rows.end <= a1.rows.start,
+                "diagram order preserved: {:?} before {:?}",
+                a0.rows, a1.rows,
             );
             assert_eq!(a0.source, "AAA-->BBB\n");
             assert_eq!(a1.source, "CCC-->DDD\n");
-            for aff in &affs {
-                assert!(matches!(
-                    out.lines
-                        .get(aff.row_offset as usize)
-                        .map(|l| &l.selectable),
-                    Some(&Selectable::None)
-                ));
-            }
             // Both diagrams' sources remain visible as code blocks.
             assert!(shown_text(&out).contains("AAA-->BBB"));
             assert!(shown_text(&out).contains("CCC-->DDD"));
