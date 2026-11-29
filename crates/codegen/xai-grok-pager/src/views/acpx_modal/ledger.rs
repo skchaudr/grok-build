@@ -28,6 +28,7 @@ pub enum LedgerOutcome {
     OpenSession(SessionSummary),
     Copy(String),
     Rescan,
+    SetRunHidden { id: String, hidden: bool },
     Close,
 }
 
@@ -260,6 +261,8 @@ pub struct LedgerState {
     // Per-tab filter, order, active-only, selection & scroll
     flow_filter: String,
     flow_active_only: bool,
+    hidden_runs: HashSet<String>,
+    show_hidden: bool,
     flow_order: FlowOrder,
     flow_selection: Option<FlowSelection>,
     flow_scroll: usize,
@@ -295,6 +298,8 @@ impl LedgerState {
 
             flow_filter: String::new(),
             flow_active_only: false,
+            hidden_runs: HashSet::new(),
+            show_hidden: false,
             flow_order: FlowOrder::Sections,
             flow_selection: None,
             flow_scroll: 0,
@@ -312,6 +317,15 @@ impl LedgerState {
             last_render_height: 14,
             last_render_width: 100,
         }
+    }
+
+    pub(super) fn set_hidden_runs(&mut self, hidden: HashSet<String>) -> bool {
+        if self.hidden_runs == hidden {
+            return false;
+        }
+        self.hidden_runs = hidden;
+        self.reconcile_flow_selection();
+        true
     }
 
     pub fn set_runs(&mut self, runs: Vec<RunSummary>) {
@@ -518,8 +532,17 @@ impl LedgerState {
             && !self.is_answered(run)
     }
 
+    fn can_hide(&self, run: &RunSummary) -> bool {
+        matches!(run.status, RunStatus::Completed | RunStatus::Failed | RunStatus::TimedOut)
+            || self.is_answered(run)
+    }
+
     fn matches_flow_filter(&self, run: &RunSummary) -> bool {
-        if self.flow_active_only && !self.is_run_active(run) {
+        let hidden = self.hidden_runs.contains(&run.run_id) && self.can_hide(run);
+        if hidden != self.show_hidden {
+            return false;
+        }
+        if !self.show_hidden && self.flow_active_only && !self.is_run_active(run) {
             return false;
         }
         let q = self.flow_filter.trim();
@@ -1618,6 +1641,23 @@ impl LedgerState {
                 }
                 LedgerOutcome::Changed
             }
+            KeyCode::Char('H') if self.tab == LedgerTab::Flows => {
+                self.show_hidden = !self.show_hidden;
+                self.flow_scroll = 0;
+                self.reconcile_flow_selection();
+                LedgerOutcome::Changed
+            }
+            KeyCode::Char('x') if self.tab == LedgerTab::Flows => {
+                let collapsed_group = self.selected_run_is_finished_group();
+                self.selected_run()
+                    .filter(|run| !collapsed_group && self.can_hide(run))
+                    .map_or(LedgerOutcome::Unchanged, |run| {
+                        LedgerOutcome::SetRunHidden {
+                            id: run.run_id.clone(),
+                            hidden: !self.show_hidden,
+                        }
+                    })
+            }
             KeyCode::Char('s') => {
                 match self.tab {
                     LedgerTab::Flows => {
@@ -1867,7 +1907,11 @@ impl LedgerState {
         };
         let sep_style = Style::default().fg(theme.gray_dim);
 
-        let left_flows = " Runs ";
+        let left_flows = if self.tab == LedgerTab::Flows && self.show_hidden {
+            " Hidden runs "
+        } else {
+            " Runs "
+        };
         let left_sep = "│";
         let left_sess = format!(" Agent Turns {sess_count} ");
         let left_width = left_flows.width() + left_sep.width() + left_sess.width();
@@ -1972,7 +2016,7 @@ impl LedgerState {
             LedgerTab::Flows => self.flow_active_only,
             LedgerTab::Sessions => self.session_active_only,
         };
-        if active_only {
+        if active_only && !(self.tab == LedgerTab::Flows && self.show_hidden) {
             if !spans.is_empty() {
                 spans.push(Span::raw(" "));
             }
@@ -1989,7 +2033,9 @@ impl LedgerState {
         let rows = self.build_flow_rows(list_h, now_ms);
 
         if rows.is_empty() {
-            let msg = if !self.flow_filter.is_empty() || self.flow_active_only {
+            let msg = if self.show_hidden {
+                "No matching hidden runs · H back"
+            } else if !self.flow_filter.is_empty() || self.flow_active_only {
                 "No matching flow runs"
             } else {
                 "No acpx flow runs found"

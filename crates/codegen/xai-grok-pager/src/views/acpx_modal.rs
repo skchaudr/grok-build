@@ -37,6 +37,10 @@ const PREVIEW_MIN_WIDTH: u16 = 120;
 /// Rails and agents are loaded for this many of the newest runs.
 const EXTRAS_LIMIT: usize = 80;
 
+fn hidden_run_key(id: &str) -> String {
+    blake3::hash(id.as_bytes()).to_hex().to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Ledger,
@@ -79,6 +83,7 @@ pub struct AcpxModalState {
     pub window: ModalWindowState,
     runs_base: Option<PathBuf>,
     sessions_base: Option<PathBuf>,
+    hidden_runs_dir: Option<PathBuf>,
     runs_snapshot: Vec<RunSummary>,
     ledger: LedgerState,
     run_view: Option<RunViewState>,
@@ -107,14 +112,26 @@ pub struct AcpxModalState {
 
 impl AcpxModalState {
     pub fn open() -> Self {
-        Self::open_at(bundle::runs_base(), sessions::sessions_base())
+        let home = xai_grok_shell::util::grok_home::grok_home();
+        let hidden_runs_dir = (home.as_os_str() != ".").then(|| home.join("acpx-hidden-runs"));
+        Self::open_with_hidden_runs(bundle::runs_base(), sessions::sessions_base(), hidden_runs_dir)
     }
 
+    #[cfg(test)]
     pub fn open_at(runs_base: Option<PathBuf>, sessions_base: Option<PathBuf>) -> Self {
+        Self::open_with_hidden_runs(runs_base, sessions_base, None)
+    }
+
+    fn open_with_hidden_runs(
+        runs_base: Option<PathBuf>,
+        sessions_base: Option<PathBuf>,
+        hidden_runs_dir: Option<PathBuf>,
+    ) -> Self {
         let mut state = Self {
             window: ModalWindowState::new(),
             runs_base,
             sessions_base,
+            hidden_runs_dir,
             runs_snapshot: Vec::new(),
             ledger: LedgerState::new(),
             run_view: None,
@@ -354,7 +371,55 @@ impl AcpxModalState {
             let run_id = rv.run().summary.run_id.clone();
             rv.set_answered(self.ledger.answered_choice(&run_id).map(str::to_string));
         }
-        changed
+        let hidden_changed = self.refresh_hidden_runs();
+        changed || hidden_changed
+    }
+
+    fn hidden_run_marker(&self, id: &str) -> Option<PathBuf> {
+        // Run IDs are external data. Use an opaque filename even for malformed IDs.
+        Some(self.hidden_runs_dir.as_ref()?.join(hidden_run_key(id)))
+    }
+
+    fn refresh_hidden_runs(&mut self) -> bool {
+        let markers: std::collections::HashSet<_> = self
+            .hidden_runs_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.file_name())
+            .collect();
+        let hidden = self
+            .runs_snapshot
+            .iter()
+            .filter(|run| markers.contains(std::ffi::OsStr::new(&hidden_run_key(&run.run_id))))
+            .map(|run| run.run_id.clone())
+            .collect();
+        self.ledger.set_hidden_runs(hidden)
+    }
+
+    fn set_run_hidden(&mut self, id: &str, hidden: bool) -> std::io::Result<()> {
+        let marker = self
+            .hidden_run_marker(id)
+            .ok_or_else(|| std::io::Error::other("Grok home is unavailable"))?;
+        if hidden {
+            if let Some(dir) = marker.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            // An empty marker is the whole preference. Independent runs never overwrite one another.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(marker)?;
+        } else if let Err(err) = std::fs::remove_file(marker)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Rail, agents and question for the newest runs. A run is re-read only when acpx has written it since.
@@ -575,6 +640,28 @@ impl AcpxModalState {
             }
             LedgerOutcome::OpenSession(s) => AcpxOutcome::Replay(session_replay(s)),
             LedgerOutcome::Copy(text) => AcpxOutcome::Copy(text),
+            LedgerOutcome::SetRunHidden { id, hidden } => {
+                match self.set_run_hidden(&id, hidden) {
+                    Ok(()) => {
+                        self.refresh_hidden_runs();
+                        self.sync_ledger_preview();
+                        self.notice = Some(ModalNotice {
+                            text: if hidden {
+                                "Run hidden · H show hidden"
+                            } else {
+                                "Run restored"
+                            }
+                            .into(),
+                            warning: false,
+                        });
+                    }
+                    Err(err) => self.set_notice(format!(
+                        "Could not {} run: {err}",
+                        if hidden { "hide" } else { "restore" }
+                    )),
+                }
+                AcpxOutcome::Changed
+            }
             LedgerOutcome::Rescan => {
                 self.rescan_runs();
                 self.rescan_sessions();
@@ -2286,6 +2373,7 @@ const LEDGER_KEYS: &[(&str, &str)] = &[
     ("a", "Only running and waiting runs"),
     ("s", "Cycle order: grouped, recent, name"),
     ("y", "Copy selected id or path"),
+    ("x / H", "Hide finished run or restore it / show hidden runs"),
     ("R", "Rescan flows and agent turns on disk"),
     ("?", "Toggle this key reference"),
     ("Esc", "End preview selection / focus, clear filter, or close modal"),
@@ -2422,6 +2510,45 @@ mod tests {
         run_dir: PathBuf,
         events_path: PathBuf,
         session_stream_path: PathBuf,
+    }
+
+    #[test]
+    fn hide_finished_run_persists_and_restores_without_touching_run() {
+        let fx = write_fixture("completed");
+        let open = || AcpxModalState::open_with_hidden_runs(
+            Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()),
+            Some(fx._tmp.path().join("hidden")),
+        );
+        let manifest = fx.run_dir.join("manifest.json");
+        let original = fs::read(&manifest).unwrap();
+        let mut modal = open();
+        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        assert_eq!(modal.handle_key(&key(KeyCode::Char('x'))), AcpxOutcome::Changed);
+        assert!(modal.ledger.selected_run().is_none());
+
+        let mut modal = open();
+        assert!(modal.ledger.selected_run().is_none());
+        assert!(modal.open_run(&fx.run_dir), "direct open bypasses hiding");
+        modal.handle_key(&key(KeyCode::Esc));
+        modal.handle_key(&key(KeyCode::Char('a')));
+        modal.handle_key(&key(KeyCode::Char('H')));
+        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        modal.handle_key(&key(KeyCode::Char('x')));
+        assert!(modal.ledger.selected_run().is_none());
+        assert_eq!(open().ledger.selected_run().unwrap().run_id, "run-001");
+        assert_eq!(fs::read(manifest).unwrap(), original);
+    }
+
+    #[test]
+    fn waiting_run_cannot_be_hidden() {
+        let fx = write_fixture("waiting");
+        let mut modal = AcpxModalState::open_with_hidden_runs(
+            Some(fx.runs_base), Some(fx.sessions_base),
+            Some(fx._tmp.path().join("hidden")),
+        );
+        modal.handle_key(&key(KeyCode::Char('x')));
+        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        assert!(!modal.hidden_runs_dir.as_ref().unwrap().exists());
     }
 
     fn write_fixture(status: &str) -> TestFixture {
