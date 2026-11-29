@@ -2,7 +2,7 @@
 
 One place for per-harness facts that agents keep rediscovering. Check here before researching; update here when you learn something. Every row names its source and whether it was **live**-tested, read from **code/schema**, or only **documented**.
 
-Last updated 2026-11-16.
+Last updated 2026-11-29.
 
 ## Session logs
 
@@ -143,3 +143,14 @@ Read from code, live receipts and transcripts on the Mini; no `grok claude` scre
 ## Claude usage: `limits[]` and the Fable weekly limit (2026-11-16, live)
 
 `get_usage` (see "Claude plan usage" above) also returns `rate_limits.limits[]`. Measured 14:24 on the Mini, no prompt sent: `kind: session` (45%), `kind: weekly_all` (69%), and `kind: weekly_scoped` with `scope.model.display_name: "Fable"` (75%, `severity: warning`, `is_active: true`), all resetting 2026-11-18T20:00Z except the session one. Each entry has `percent`, `severity`, `resets_at`, `is_active`. The named windows (`seven_day_opus`, `seven_day_sonnet`, ...) were all `null` for this account; the scoped limit is only in `limits[]`. The statusline cache files carry `five_hour` and `seven_day` only. Fields are in the experimental API, so treat the shape as unstable.
+
+## Antigravity (`agy` 1.5.19) as an ACP agent: what controls its tools (2026-11-29)
+
+Handshake **live** on the Mini (initialize + `session/new`, no prompt sent; probe `/tmp/agy-probe/handshake.py`). Settings keys read from strings in the `agy` binary (**documented**, not yet exercised).
+
+- **Launch.** `agy acp [--sandbox]`. `agy acp` has no `--settings` flag (only top-level `agy` has it). Flags that move its state: `--app-data-dir` (default `antigravity-cli`), `--cli_dir_name` ("subdirectory under app_data_dir for CLI settings and logs"), `--gemini-dir`. acpx 0.22.0's built-in `antigravity` entry launches `agy_acp_server.par`, not `agy acp`; `createAgentRegistry({ overrides })` takes a custom argv.
+- **Session modes** (`session/new` `modes`): `default` "Ask before edits and commands, per your permission settings", `accept-edits`, `auto`, `plan`. Starts in `default`. Config options: `model` (e.g. `gemini-3.8-flash`), `thought_level` (`low`/`medium`/`high`/`xhigh`), `mode`.
+- **Why tool calls never reached acpx.** `default` defers to the user's `~/.gemini/antigravity-cli/settings.json`, which on the Mini has `"toolPermission": "always-proceed"`. Every command ran without asking, so acpx's deny policy never saw a request (2026-11-29 scouts: 169 `run_command`, 142 `read_file`, 0 permission requests).
+- **Settings that restrict tools** (documented): `toolPermission` = `always-proceed` | `request-review` | `strict` | `proceed-in-sandbox`; `permission.allow` / `permission.deny` / `permission.ask` with grants `command(<prefix>)`, `read_file(<abs path>)`, `write_file(<abs path>)`, `mcp(<server>/<tool>)`, `read_url(<domain>)`; `nonWorkspaceFileAccessPolicy` and `internetAccessPolicy` = `allow` | `ask` | `deny`; `enableTerminalSandbox`.
+- **No tool-call cap.** No user setting limits the number of tool calls; a cap has to be counted by the client from `tool_call` events.
+- **Tool names seen** in the 2026-11-29 event streams: `run_command`, `read_file`, `update_steps`. Names present in the binary (not seen used): `grep_search`, `list_dir`, `view_file`, `find_by_name`.
