@@ -1,0 +1,7 @@
+grok:crates/codegen/xai-grok-pager/src/acpx/sessions.rs#L7-22
+grok:crates/codegen/xai-grok-pager/src/acpx/sessions.rs#L31-64
+grok:crates/codegen/xai-grok-pager/src/acpx/sessions.rs#L150-231
+grok:crates/codegen/xai-grok-pager/src/views/acpx_modal.rs#L462-469
+grok:crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs#L2751-2804
+grok:crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs#L2807-2815
+grok:crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs#L2910-2975

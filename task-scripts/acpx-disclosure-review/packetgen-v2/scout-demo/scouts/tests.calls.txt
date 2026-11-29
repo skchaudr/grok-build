@@ -1,0 +1,383 @@
+run_command | completed | fd . crates/codegen/xai-grok-pager/src -t f
+run_command | completed | fd . crates/codegen/xai-grok-pager/src/views -d 2
+run_command | completed | fd acpx crates/codegen/xai-grok-pager
+run_command | completed | fd . crates/codegen/xai-grok-pager/tests
+run_command | completed | rg -n "Agent Turns" crates/codegen/xai-grok-pager/src/views/acpx_modal
+run_command | completed | rg -n "struct.*Fact" crates/codegen/xai-grok-pager/src/views/acpx_modal
+run_command | completed | rg -n "^(pub )?struct " crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "RowExtra" crates/codegen/xai-grok-pager
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -l "RowExtra" crates/
+run_command | completed | python3 -c '
+import re
+
+files = [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+]
+
+for file in files:
+    with open(file, "r") as f:
+        lines = f.readlines()
+    for i, line in enumerate(lines):
+        if "RowExtra {" in line:
+            # check the block up to the closing }
+            block = []
+            j = i
+            while j < len(lines):
+                block.append(lines[j])
+                if lines[j].strip().startswith("}") or "}," in lines[j] or ");" in lines[j]:
+                    break
+                j += 1
+            block_str = "".join(block)
+            has_dotdot = ".." in block_str
+            print(f"{file}:{i+1} has_dotdot={has_dotdot}")
+'
+run_command | completed | python3 -c '
+import re
+
+files = [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+]
+
+for file in files:
+    with open(file, "r") as f:
+        content = f.read()
+    lines = content.splitlines()
+    for i, line in enumerate(lines):
+        # find struct instantiation, not definition
+        if re.search(r"\bRowExtra\s*\{", line) and not line.strip().startswith("pub struct") and not line.strip().startswith("struct"):
+            # find enclosing brace match
+            brace_count = 0
+            start_line = i
+            end_line = i
+            found_open = False
+            for j in range(i, len(lines)):
+                for ch in lines[j]:
+                    if ch == "{":
+                        brace_count += 1
+                        found_open = True
+                    elif ch == "}":
+                        brace_count -= 1
+                if found_open and brace_count == 0:
+                    end_line = j
+                    break
+            block_lines = lines[start_line:end_line+1]
+            block_text = "\n".join(block_lines)
+            # check for struct rest syntax: ..RowExtra::default() or ..something
+            has_rest = bool(re.search(r"\.\.\s*[a-zA-Z_]", block_text))
+            
+            # find enclosing function/test name
+            enclosing = "UNKNOWN"
+            for k in range(start_line, -1, -1):
+                m = re.search(r"fn\s+([a-zA-Z0-9_]+)", lines[k])
+                if m:
+                    enclosing = m.group(1)
+                    break
+            print(f"{file}:{start_line+1} | func={enclosing} | has_rest={has_rest}")
+'
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+run_command | completed | git grep -n "RowExtra"
+run_command | completed | git status
+run_command | completed | rg -n "LedgerTab::Sessions" crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "fn render_sessions" crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "struct SessionSummary" crates/codegen/xai-grok-pager
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/sessions.rs
+run_command | completed | rg -n "set_sessions" crates/codegen/xai-grok-pager
+run_command | completed | rg -n "Sessions|sessions" crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "render\(&mut " crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "render\(&mut " crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+run_command | completed | rg -n "(render|Buffer)" crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+run_command | completed | rg -n "SessionColumns" crates/
+run_command | completed | rg -n "make_session" crates/
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "fn make_.*run" crates/codegen/xai-grok-pager
+run_command | completed | rg -n "fn make_" crates/codegen/xai-grok-pager/src/acpx/sessions.rs
+run_command | completed | rg -n "#\[test\]" crates/codegen/xai-grok-pager/src/acpx/sessions.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/sessions.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/sessions.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+run_command | completed | rg -n '"sessions":' crates/codegen/xai-grok-pager
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+run_command | completed | rg -n "sessionBindings|session_bindings|SessionBinding" crates/
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+run_command | completed | rg -n "manifest\.json" crates/
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/bundle.rs
+run_command | completed | rg -n "sessionBindings" crates/codegen/xai-grok-pager/src/piw/mirror.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/piw/mirror.rs
+run_command | completed | rg -n "#\[test\]" crates/codegen/xai-grok-pager/src/piw/mirror.rs
+run_command | completed | rg -n "sessionBindings" crates/codegen/xai-grok-pager/src/piw/mirror.rs
+run_command | completed | rg -n "(fs::write|tempfile|tempdir)" crates/codegen/xai-grok-pager/src/acpx/step_evidence.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/acpx/step_evidence.rs
+run_command | completed | python3 -c '
+with open("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs") as f:
+    text = f.read()
+
+import re
+# find all #[test] functions
+tests = re.split(r"#\[test\]", text)
+for t in tests[1:]:
+    fn_name = re.search(r"fn\s+([a-zA-Z0-9_]+)", t).group(1)
+    has_render = "render(" in t
+    has_sessions = "Sessions" in t or "set_sessions" in t or "make_session" in t
+    if has_render:
+        print(f"Test {fn_name}: has_render={has_render}, has_sessions={has_sessions}")
+'
+run_command | completed | python3 -c '
+with open("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs") as f:
+    text = f.read()
+
+import re
+# find all #[test] functions
+tests = re.split(r"#\[test\]", text)
+for t in tests[1:]:
+    fn_name = re.search(r"fn\s+([a-zA-Z0-9_]+)", t).group(1)
+    has_render = "render" in t
+    has_sessions = "Sessions" in t or "sessions" in t
+    if has_render:
+        print(f"Test {fn_name}: has_render={has_render}, has_sessions={has_sessions}")
+'
+run_command | completed | rg -n "No matching agent turns|No agent turns found|render_session_row|render_sessions" crates/
+run_command | completed | python3 -c '
+import os, re
+
+for root, dirs, files in os.walk("crates/codegen/xai-grok-pager"):
+    for file in files:
+        if not file.endswith(".rs"): continue
+        p = os.path.join(root, file)
+        with open(p, "r", errors="ignore") as f:
+            content = f.read()
+        if "Agent Turns" in content or "render_sessions" in content or "SessionColumns" in content or "session_selected_id" in content:
+            # check tests in this file
+            tests = re.split(r"#\[test\]", content)
+            for idx, t in enumerate(tests[1:]):
+                lines = t.splitlines()
+                fn_match = re.search(r"fn\s+([a-zA-Z0-9_]+)", t)
+                fn_name = fn_match.group(1) if fn_match else f"unknown_{idx}"
+                if "render" in t and ("Session" in t or "session" in t):
+                    print(f"{p} :: {fn_name}")
+'
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+run_command | completed | rg -n "buf\[\(" crates/codegen/xai-grok-pager/src/views/
+run_command | completed | rg -n "(\.fg|\.bg)" crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | python3 -c '
+import re
+
+files = [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+]
+total = 0
+for file in files:
+    with open(file) as f:
+        lines = f.readlines()
+    for i, line in enumerate(lines):
+        if re.search(r"\bRowExtra\s*\{", line) and not line.strip().startswith(("pub struct", "struct")):
+            # find closing brace
+            depth = 0
+            block = []
+            for j in range(i, len(lines)):
+                for ch in lines[j]:
+                    if ch == "{": depth += 1
+                    elif ch == "}": depth -= 1
+                block.append(lines[j])
+                if depth == 0: break
+            block_str = "".join(block)
+            if not re.search(r"\.\.\s*[a-zA-Z_]", block_str):
+                total += 1
+print(f"Total: {total}")
+'
+run_command | completed | python3 -c '
+import re
+
+files = [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+]
+for file in files:
+    with open(file) as f:
+        lines = f.readlines()
+    for i, line in enumerate(lines):
+        if re.search(r"\bRowExtra\s*\{", line) and not line.strip().startswith(("pub struct", "struct")):
+            depth = 0
+            block = []
+            for j in range(i, len(lines)):
+                for ch in lines[j]:
+                    if ch == "{": depth += 1
+                    elif ch == "}": depth -= 1
+                block.append(lines[j])
+                if depth == 0: break
+            block_str = "".join(block)
+            if not re.search(r"\.\.\s*[a-zA-Z_]", block_str):
+                print(f"{file}:{i+1}")
+'
+run_command | completed | python3 -c '
+import re
+
+files = [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+]
+total = 0
+for file in files:
+    with open(file) as f:
+        lines = f.readlines()
+    for i, line in enumerate(lines):
+        if re.search(r"\bRowExtra\s*\{", line) and not line.strip().startswith(("pub struct", "struct", "fn ")):
+            depth = 0
+            block = []
+            for j in range(i, len(lines)):
+                for ch in lines[j]:
+                    if ch == "{": depth += 1
+                    elif ch == "}": depth -= 1
+                block.append(lines[j])
+                if depth == 0: break
+            block_str = "".join(block)
+            if not re.search(r"\.\.\s*[a-zA-Z_]", block_str):
+                total += 1
+                print(f"{file}:{i+1}")
+print(f"Total: {total}")
+'
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | rg -n "(sessionBindings|sessions)" crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/driver.rs
+run_command | completed | python3 -c '
+lines_to_check = [
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 57, "pub struct RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 310, "pub fn set_extras(&mut self, extras: HashMap<String, RowExtra>) {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 1007, "fn row_extra(summary: &RunSummary) -> RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 1021, "RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 1581, "LedgerTab::Sessions => self.render_sessions(buf, list_area, theme, now_ms),"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2734, "self.render_session_row(buf, row_rect, sess, is_selected, theme, now_ms);"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2751, "fn render_session_row("),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3130, "fn make_run(id: &str, title: &str, status: RunStatus, updated_ms: i64) -> RunSummary {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3151, "fn make_session(id: &str, title: &str, closed: bool, last_used_ms: i64) -> SessionSummary {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3169, "fn row_text(buf: &Buffer, y: u16) -> String {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3665, "assert!(r0.contains(\"Agent Turns 0\"));"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3862, "fn make_named_run("),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs", 3162, "assert_eq!(buf[(0, 1)].bg, theme.bg_highlight);"),
+    ("crates/codegen/xai-grok-pager/src/views/traces_follow.rs", 1584, "assert_eq!(buf[(x + 8, y)].fg, theme.gray, \"a call'\''s target is muted\");"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1217, "if let Some(bindings) = source.get(\"sessionBindings\").and_then(Value::as_object) {"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1407, "\"sessions\": ["),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1452, "\"sessionBindings\": {"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1559, "fn write_bundle(dir: &Path) {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 2337, "fn write_fixture(status: &str) -> TestFixture {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 2425, "\"sessions\": ["),
+]
+
+for file, line_num, expected in lines_to_check:
+    with open(file) as f:
+        actual = f.readlines()[line_num - 1].strip()
+    if actual != expected:
+        print(f"MISMATCH at {file}:{line_num}\n  Expected: {repr(expected)}\n  Actual:   {repr(actual)}")
+    else:
+        print(f"MATCH: {file}:{line_num}")
+'
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+read_file | completed | /Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base/crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs
+run_command | completed | python3 -c '
+ranges = [
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 55, 65, "pub struct RowExtra"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 1006, 1035, "fn row_extra"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2751, 2804, "fn render_session_row"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2807, 2815, "struct SessionColumns"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2817, 2976, "impl SessionColumns"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3130, 3149, "fn make_run"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3151, 3167, "fn make_session"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3169, 3176, "fn row_text"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1559, 1573, "fn write_bundle"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 2337, 2466, "fn write_fixture"),
+]
+
+for file, start, end, name in ranges:
+    with open(file) as f:
+        lines = f.readlines()
+    first_line = lines[start - 1].strip()
+    last_line = lines[end - 1].strip()
+    print(f"{name} ({file}:{start}-{end}):\n  start: {first_line}\n  end:   {last_line}\n")
+'
+run_command | completed | python3 -c 'import re; files=["crates/codegen/xai-grok-pager/src/views/acpx_modal.rs","crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs"]; c=0; [c:=c+1 for f in files for i,l in enumerate(open(f).readlines()) if re.search(r"\bRowExtra\s*\{",l) and not l.strip().startswith(("pub struct","struct","fn ")) and not re.search(r"\.\.\s*[a-zA-Z_]","".join(open(f).readlines()[i:i+25]))]; print(c)'
+run_command | completed | python3 -c 'import re; files=["crates/codegen/xai-grok-pager/src/views/acpx_modal.rs","crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs"]; total=0;
+for f in files:
+    lines = open(f).readlines()
+    for i, l in enumerate(lines):
+        if re.search(r"\bRowExtra\s*\{", l) and not l.strip().startswith(("pub struct","struct","fn ")):
+            d, blk = 0, []
+            for j in range(i, len(lines)):
+                for ch in lines[j]:
+                    if ch=="{": d+=1
+                    elif ch=="}": d-=1
+                blk.append(lines[j])
+                if d==0: break
+            if not re.search(r"\.\.\s*[a-zA-Z_]", "".join(blk)): total+=1
+print(total)'
+run_command | completed | python3 -c '
+f_lines = [
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 57, "pub struct RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 310, "pub fn set_extras(&mut self, extras: HashMap<String, RowExtra>) {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 1007, "fn row_extra(summary: &RunSummary) -> RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 1021, "RowExtra {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 1581, "LedgerTab::Sessions => self.render_sessions(buf, list_area, theme, now_ms),"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2734, "self.render_session_row(buf, row_rect, sess, is_selected, theme, now_ms);"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 2751, "fn render_session_row("),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3130, "fn make_run(id: &str, title: &str, status: RunStatus, updated_ms: i64) -> RunSummary {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3151, "fn make_session(id: &str, title: &str, closed: bool, last_used_ms: i64) -> SessionSummary {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3169, "fn row_text(buf: &Buffer, y: u16) -> String {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3665, "assert!(r0.contains(\"Agent Turns 0\"));"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs", 3862, "fn make_named_run("),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs", 3162, "assert_eq!(buf[(0, 1)].bg, theme.bg_highlight);"),
+    ("crates/codegen/xai-grok-pager/src/views/traces_follow.rs", 1584, "assert_eq!(buf[(x + 8, y)].fg, theme.gray, \"a call'\''s target is muted\");"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1217, "if let Some(bindings) = source.get(\"sessionBindings\").and_then(Value::as_object) {"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1407, "\"sessions\": ["),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1452, "\"sessionBindings\": {"),
+    ("crates/codegen/xai-grok-pager/src/acpx/bundle.rs", 1559, "fn write_bundle(dir: &Path) {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 2337, "fn write_fixture(status: &str) -> TestFixture {"),
+    ("crates/codegen/xai-grok-pager/src/views/acpx_modal.rs", 2425, "\"sessions\": ["),
+]
+
+for file, line, text in f_lines:
+    with open(file) as f:
+        actual = f.readlines()[line - 1].strip()
+    assert actual == text, f"Failed at {file}:{line}\nActual: {repr(actual)}\nExpected: {repr(text)}"
+print("All 20 F lines perfectly matched!")
+'
+run_command | completed | python3 -c 'import re; files=["crates/codegen/xai-grok-pager/src/views/acpx_modal.rs","crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs"]; total=0
+for f in files:
+ lines=open(f).readlines()
+ for i,l in enumerate(lines):
+  if re.search(r"\bRowExtra\s*\{",l) and not l.strip().startswith(("pub struct","struct","fn ")):
+   d=0; b=[]
+   for j in range(i,len(lines)):
+    d+=lines[j].count("{")-lines[j].count("}"); b.append(lines[j])
+    if d==0: break
+   if not re.search(r"\.\.\s*[a-zA-Z_]","".join(b)): total+=1
+print(total)'
+run_command | completed | python3 -c 'import re; files=["crates/codegen/xai-grok-pager/src/views/acpx_modal.rs","crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs"]; total=0; [exec("for i,l in enumerate(lines):\n if re.search(r\"\\bRowExtra\\s*\\{\",l) and not l.strip().startswith((\"pub struct\",\"struct\",\"fn \")):\n  d=0; b=[]\n  for j in range(i,len(lines)):\n   d+=lines[j].count(\"{\")-lines[j].count(\"}\"); b.append(lines[j])\n   if d==0: break\n  if not re.search(r\"\\.\\.\\s*[a-zA-Z_]\",\"\".join(b)): globals()[\"total\"]+=1", {"lines":open(f).readlines(),"re":re}) for f in files]; print(total)'
+run_command | completed | python3 -c "import re; files=['crates/codegen/xai-grok-pager/src/views/acpx_modal.rs','crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs']; lines=[(f,i,l) for f in files for i,l in enumerate(open(f).readlines())]; count=sum(1 for f,i,l in lines if re.search(r'\bRowExtra\s*\{',l) and not l.strip().startswith(('pub struct','struct','fn ')) and not any(re.search(r'\.\.\s*[a-zA-Z_]',open(f).readlines()[j]) for j in range(i, i+15))); print(count)"

@@ -1,0 +1,3 @@
+__pycache__/
+# Full event streams stay on this machine: two scouts read real session records under ~/.acpx.
+scouts/*.events.jsonl

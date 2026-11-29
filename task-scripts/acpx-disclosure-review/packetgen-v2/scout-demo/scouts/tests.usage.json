@@ -1,0 +1,18 @@
+{
+  "seconds": 624,
+  "stopReason": "end_turn",
+  "usage": {
+    "inputTokens": 278909,
+    "outputTokens": 54118,
+    "cachedReadTokens": 7656642,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 35623,
+    "totalTokens": 7989669
+  },
+  "toolCalls": 94,
+  "byTool": {
+    "read_file": 43,
+    "run_command": 51
+  },
+  "reportLines": 67
+}
