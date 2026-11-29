@@ -135,3 +135,19 @@ A watcher that matched `error: ` fired early on the Runs-list call, because the 
 Fix `e64e25ca` (coordinator, not from a packet): in the sections order a cursor resting on the newest run follows the newest run in `set_runs`; a moved cursor stays. One new test; 261 pass (`test-cycle-6.log`). Reinstalled (`install-2.log`); a fresh process opens at 1 of 75 (`screen-runs-80col.txt`).
 
 Seen on that screen and not changed: the footer still offers `Space group` in the sections order, where nothing folds; a selected run with a long result fills the pane with its preview, so one run is visible.
+
+## Smoke test: the writer's model with read access (2026-11-29, 04:18 to 04:21 PST)
+
+Sab: "Can we do a quick smoke test doing this?" One call, `smoke-tools/run.sh`: the runner's own `acpx` command with `--cwd` set to the repository, `--approve-reads --non-interactive-permissions deny` in place of `--deny-all --no-fs`, `--no-terminal` kept. `gemini-3.8-flash`, `thought_level=high`. Prompt (`smoke-tools/prompt.md`): where two theme colours are assigned in two themes, with path, line and RGB value.
+
+| | |
+|---|---|
+| Time | 132 s, `end_turn`, exit 0 |
+| Tokens | 71,237 in / 12,137 out / 8,607 thought; 520,452 cached read |
+| Tool calls | 18: 8 `run_command` (`git ls-files`, `git grep`), 7 `read_file`, 3 `update_steps`; all completed |
+| Answer | 7 of 7 cited lines match the source (`smoke-tools/answer.md`) |
+
+- `--sandbox` did not stop it reading the repository.
+- `thought_level` is set the same way as in the runner (`exec --config-option thought_level=high`); the config update confirms `high`.
+- No permission request and no `fs/` or `terminal/` request reached `acpx`. `agy` ran its shell commands and file reads itself. So `--approve-reads`, `--no-terminal` and the deny policy had nothing to decide, and `acpx` is not what keeps such a call read-only.
+- Not tested: whether `--sandbox` stops a write. The working tree was unchanged after the call.
