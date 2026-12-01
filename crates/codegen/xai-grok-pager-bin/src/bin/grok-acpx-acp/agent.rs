@@ -2212,6 +2212,9 @@ impl acp::Agent for AcpxAgent {
 
     async fn ext_method(&self, arguments: acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
         let method = arguments.method.as_ref();
+        if method == crate::worktree_ext::CREATE_METHOD {
+            return crate::worktree_ext::ext_response(arguments.params.get()).await;
+        }
         Err(acp::Error::new(
             acp::ErrorCode::MethodNotFound.into(),
             format!("Method not found: {method}"),
@@ -2953,6 +2956,75 @@ mod tests {
         assert!(updates.contains("Approve the build?"), "{updates}");
         assert!(updates.contains("**approve**"), "{updates}");
         assert!(updates.contains("This replay is read-only"), "{updates}");
+    }
+
+    /// The pager's "New worktree" handoff: `create_from_worktree_sync`, then `session/new` rooted at the
+    /// returned path. The session, its driver config (the cwd `acpx` and `piw` runs start in) and `/flow`
+    /// path resolution must all land in the worktree, never in the checkout the pager was launched in.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn new_worktree_session_roots_flows_and_runs_in_the_worktree() {
+        use crate::worktree_ext::{CREATE_METHOD, tests::{fixture, git, params}};
+        use acp::Agent as _;
+        let fx = fixture();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let client = tokio::spawn(async move {
+            while let Some(message) = rx.recv().await {
+                match message {
+                    AcpClientMessage::SessionNotification(args) => args.response_tx.send(Ok(())).unwrap(),
+                    AcpClientMessage::ExtNotification(args) => args.response_tx.send(Ok(())).unwrap(),
+                    other => panic!("unexpected ACP request: {other:?}"),
+                }
+            }
+        });
+        let agent = AcpxAgent::new(
+            AgentConfig {
+                driver: DriverConfig {
+                    acpx_bin: PathBuf::from("acpx"),
+                    runs_dir: fx.repo.join("runs"),
+                    cwd: fx.repo.clone(),
+                    extra_path: Vec::new(),
+                    poll_ms: 100,
+                },
+                default_flow: None,
+            },
+            tx,
+        );
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let request = acp::ExtRequest::new(
+                    CREATE_METHOD,
+                    serde_json::value::to_raw_value(
+                        &serde_json::from_str::<Value>(&params(&fx.repo, json!({}))).unwrap(),
+                    )
+                    .unwrap()
+                    .into(),
+                );
+                let response = agent.ext_method(request).await.expect("ext_method answers");
+                let body: Value = serde_json::from_str(response.0.get()).unwrap();
+                assert!(body.get("error").is_none(), "{body}");
+                let worktree = PathBuf::from(body["result"]["worktreePath"].as_str().unwrap());
+
+                let session = agent
+                    .new_session(acp::NewSessionRequest::new(worktree.clone()))
+                    .await
+                    .expect("session/new in the worktree")
+                    .session_id
+                    .0
+                    .to_string();
+
+                assert_eq!(agent.session_cwd(&session), worktree);
+                assert_eq!(agent.session_driver_config(&session).cwd, worktree);
+                let flow = resolve_flow_path(&agent.session_cwd(&session), "flows/demo.flow.ts");
+                assert!(flow.starts_with(&worktree), "{flow:?} is outside {worktree:?}");
+                assert_eq!(std::fs::read_to_string(&flow).unwrap(), "// committed flow\n");
+                // The launch checkout is untouched and is not what this session resolves.
+                assert_ne!(agent.session_cwd(&session), fx.repo);
+                assert_eq!(git(&fx.repo, &["status", "--porcelain"]).lines().count(), 2);
+            })
+            .await;
+        drop(agent);
+        client.await.unwrap();
     }
 
     #[test]
