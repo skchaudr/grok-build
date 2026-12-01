@@ -1,5 +1,7 @@
 # AGENTS.md
 
+If this document is REFERENCED directly, of course follow it, but if not, do not assume every last part is relevant to your task or overrides it. 
+
 In Sab's parallel-slice generation workflow, the Fable 5.2 run cost about 15 times as much as any of his other runs. Check the context size of each slice packet before dispatch, and ask Sab before proceeding if it's substantially larger than usual.
 
 For all other agents, this grok build fork is playing a very important role in agentic observability and legibility. The goal is always makechanges and then build locally and rsync it over to sab-air (ssh sab-mini@sab-air) 
