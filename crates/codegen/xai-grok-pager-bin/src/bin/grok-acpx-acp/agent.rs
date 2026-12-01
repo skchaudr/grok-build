@@ -30,6 +30,14 @@ fn is_workflow_file(file: &str) -> bool {
     file.to_ascii_lowercase().ends_with(".workflow.ts")
 }
 
+/// A workflow name, as opposed to a file: `/flow loop` starts the workflow
+/// pi-workflows finds by that name (the session's `.pi/workflows/`, then
+/// `~/.pi/agent/workflows/`, then its built-ins). A name has no path
+/// separator and no extension; acpx flow files always have one or the other.
+fn is_workflow_name(file: &str) -> bool {
+    !file.is_empty() && !file.contains(['/', '\\', '.'])
+}
+
 /// The pi-workflows CLI the driver shells out to, for starting runs and
 /// the server: `$GROK_PIWORKFLOWS_CLI` when set (an explicit override for
 /// both), else the package Pi's settings resolve (`piw_server::driver_cli`),
@@ -622,7 +630,12 @@ impl AcpxAgent {
     /// `PiwRunHandle::cancel`, which sends `run.cancel` to the server.
     async fn run_piw_flow(&self, session_id: &str, file: &str, input: Value, timing: &TurnTiming) {
         let cwd = self.session_cwd(session_id);
-        let workflow = resolve_flow_path(&cwd, file);
+        // A name goes to the CLI as typed; it resolves it against `--cwd`.
+        let workflow = if is_workflow_name(file) {
+            PathBuf::from(file)
+        } else {
+            resolve_flow_path(&cwd, file)
+        };
         // Starting a run needs the server; start one only when no server
         // answers (the pop-up's mirror never does this).
         if let Err(message) = self.ensure_piw_server(session_id, timing).await {
@@ -1065,7 +1078,7 @@ impl AcpxAgent {
     ) -> std::result::Result<(String, String), String> {
         let input_json = serde_json::to_string(input).unwrap_or_else(|_| "{}".to_string());
         let cli = driver_piw_cli()?;
-        let command = cli.entry.run_start(workflow, &input_json);
+        let command = cli.entry.run_start(workflow, cwd, &input_json);
         let mut process = tokio::process::Command::new(&command.program);
         process.args(&command.args);
         // An explicit override keeps the session's working directory (the
@@ -1345,9 +1358,9 @@ impl AcpxAgent {
         input: Value,
         timing: &TurnTiming,
     ) {
-        if is_workflow_file(file) {
-            // A `.workflow.ts` file starts a run on the pi-workflows
-            // server instead of an acpx flow.
+        if is_workflow_file(file) || is_workflow_name(file) {
+            // A `.workflow.ts` file or a workflow name starts a run on the
+            // pi-workflows server instead of an acpx flow.
             self.run_piw_flow(session_id, file, input, timing).await;
         } else {
             let cwd = self.session_cwd(session_id);
@@ -2837,7 +2850,7 @@ fn help_markdown(default_flow: Option<&Path>) -> String {
     };
     format!(
         "### acpx commands\n\
-        - `/flow [file] [task or JSON]` — start an acpx flow run (or pick a recent flow when omitted)\n\
+        - `/flow [file or workflow name] [task or JSON]` — start a run (`/flow loop fix the bug`), or pick a recent flow when omitted\n\
         - `/runs` — list recent flow runs\n\
         - `/open [run id]` — replay an existing run into this session (or pick a recent run when omitted)\n\
         - `/answer <choice>` — answer a waiting checkpoint gate\n\
@@ -3422,6 +3435,11 @@ mod tests {
         assert!(!is_workflow_file("ship.flow.ts"));
         assert!(!is_workflow_file("workflow.ts"));
         assert!(!is_workflow_file("demo.workflow.ts.bak"));
+        assert!(is_workflow_name("loop"));
+        assert!(is_workflow_name("parallel-slices"));
+        assert!(!is_workflow_name("ship.flow.ts"));
+        assert!(!is_workflow_name("flows/loop"));
+        assert!(!is_workflow_name(""));
     }
 
     #[test]

@@ -210,12 +210,17 @@ impl CliCommand {
         command
     }
 
-    /// `pi-workflows start <workflow> --input <json> --json`.
-    pub fn run_start(&self, workflow: &Path, input_json: &str) -> CliCommand {
+    /// `pi-workflows start <workflow file or name> --cwd <dir> --input <json> --json`.
+    /// `--cwd` is the session's folder: the CLI itself runs from the package
+    /// directory, and the run (its steps and its name lookup) belongs where
+    /// the person started it.
+    pub fn run_start(&self, workflow: &Path, cwd: &Path, input_json: &str) -> CliCommand {
         let mut command = self.clone();
         command.args.extend([
             PathBuf::from("start"),
             workflow.to_path_buf(),
+            PathBuf::from("--cwd"),
+            cwd.to_path_buf(),
             PathBuf::from("--input"),
             PathBuf::from(input_json),
             PathBuf::from("--json"),
@@ -557,8 +562,9 @@ mod tests {
         write_settings(&agent_dir, &format!("[{}]", json_string(&package)));
         let cli = driver_cli_with_override(&agent_dir, None).expect("resolve");
         let workflow = dir.path().join("mixed.workflow.ts");
+        let session = dir.path().join("worktree");
         let input = "{\"who\":\"grok\"}";
-        let command = cli.entry.run_start(&workflow, input);
+        let command = cli.entry.run_start(&workflow, &session, input);
         assert_eq!(command.program, PathBuf::from("node"));
         assert_eq!(
             command.args,
@@ -566,6 +572,8 @@ mod tests {
                 built,
                 PathBuf::from("start"),
                 workflow,
+                PathBuf::from("--cwd"),
+                session,
                 PathBuf::from("--input"),
                 PathBuf::from(input),
                 PathBuf::from("--json")
@@ -587,7 +595,7 @@ mod tests {
         assert_eq!(cli.package, override_cli);
         assert_eq!(cli.entry.cwd, None, "an explicit CLI needs no cwd");
 
-        let start = cli.entry.run_start(&dir.path().join("mixed.workflow.ts"), "{}");
+        let start = cli.entry.run_start(&dir.path().join("mixed.workflow.ts"), dir.path(), "{}");
         assert_eq!(start.args[0], override_cli);
         assert!(start.display().contains("elsewhere/cli.js start"));
 
