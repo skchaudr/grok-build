@@ -14,7 +14,6 @@ mod piw_driver;
 mod piw_server;
 mod project;
 mod run_path;
-mod worktree_ext;
 
 use agent_client_protocol as acp;
 use anyhow::{Context, Result};

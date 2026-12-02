@@ -289,6 +289,11 @@ fn spawn_fake_agent(
                         .unwrap()
                         .ext
                         .push((args.request.method.to_string(), params));
+                    // `Null` stands for an agent without this extension (Claude, acpx, ...).
+                    if ext_reply.is_null() {
+                        let _ = args.response_tx.send(Err(acp::Error::method_not_found()));
+                        continue;
+                    }
                     let raw = serde_json::value::to_raw_value(&ext_reply).unwrap();
                     let _ = args
                         .response_tx
@@ -331,6 +336,82 @@ fn spawn_fake_agent(
         }
     });
     (tx, log)
+}
+
+/// An agent that does not know the worktree extension (what `grok acpx` and `grok claude` start): the pager
+/// makes the worktree itself, then opens the session rooted there, never in the launch checkout.
+#[tokio::test]
+#[serial_test::serial(GROK_HOME)]
+async fn agent_without_worktree_ext_gets_a_pager_made_clean_worktree_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let _grok_home = crate::test_util::EnvVarGuard::set("GROK_HOME", root.join("grok-home"));
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@e.c", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("sub/tracked.txt"), "committed\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("sub/tracked.txt"), "staged edit\n").unwrap();
+    git(&["add", "sub/tracked.txt"]);
+    std::fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+    let before = git(&["status", "--porcelain"]);
+
+    let (tx, log) = spawn_fake_agent(serde_json::Value::Null, Ok("sess-new"));
+    let spec = WorktreeSpec::from_cli(Some("acpx-wt"), None).unwrap();
+    let opened = open_session_in_new_worktree(&tx, &repo.join("sub"), &spec, None)
+        .await
+        .unwrap();
+
+    let log = log.lock().unwrap();
+    assert_eq!(log.new_sessions.len(), 1);
+    let session_cwd = log.new_sessions[0].0.clone();
+    assert_eq!(session_cwd, opened.cwd);
+    assert!(session_cwd.starts_with(root.join("grok-home/worktrees")), "{session_cwd:?}");
+    assert!(session_cwd.ends_with("sub"), "launch subdirectory offset is kept: {session_cwd:?}");
+    let worktree = session_cwd.parent().unwrap();
+    // Clean at HEAD: no staged edit, no untracked file.
+    assert_eq!(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(worktree)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap(),
+        head
+    );
+    assert_eq!(std::fs::read_to_string(session_cwd.join("tracked.txt")).unwrap(), "committed\n");
+    assert!(!worktree.join("scratch.txt").exists());
+    // The launch checkout keeps its staged and untracked changes.
+    assert_eq!(git(&["status", "--porcelain"]), before);
+}
+
+/// With no pager-side fallback to hide behind, a failed create reports and opens no session.
+#[tokio::test]
+#[serial_test::serial(GROK_HOME)]
+async fn agent_without_worktree_ext_and_a_non_repo_cwd_fails_without_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let _grok_home = crate::test_util::EnvVarGuard::set("GROK_HOME", root.join("grok-home"));
+    let (tx, log) = spawn_fake_agent(serde_json::Value::Null, Ok("sess-new"));
+    let spec = WorktreeSpec::from_cli(Some(""), None).unwrap();
+    let err = open_session_in_new_worktree(&tx, &root, &spec, None)
+        .await
+        .err()
+        .expect("a non-repo cwd must not open a session");
+    assert!(!format!("{err:#}").is_empty());
+    assert!(log.lock().unwrap().new_sessions.is_empty(), "a session opened in the launch cwd");
 }
 
 #[tokio::test]

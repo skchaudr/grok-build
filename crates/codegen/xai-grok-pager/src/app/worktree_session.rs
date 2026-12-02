@@ -232,10 +232,41 @@ pub(crate) async fn create_worktree(
             .map_err(|e| create_failure(&e.to_string()))?
             .into(),
     );
-    let resp = acp_send(req, acp_tx)
+    match acp_send(req, acp_tx).await {
+        Ok(resp) => parse_create_response(resp.0.get(), source_cwd).map_err(|d| create_failure(&d)),
+        // An agent without the Grok worktree extension (Claude, acpx, ...): create it here instead.
+        Err(e) if e.code == acp::ErrorCode::MethodNotFound => {
+            create_worktree_locally(source_cwd, spec, worktree_id)
+                .await
+                .and_then(|body| parse_create_response(&body, source_cwd))
+                .map_err(|d| create_failure(&d))
+        }
+        Err(e) => Err(create_failure(&e.to_string())),
+    }
+}
+
+/// The agent-side `create_from_worktree_sync`, run in the pager with the same workspace routine, answering in
+/// the same `{"result": ..}` envelope. Always a clean checkout of `gitRef` (default `HEAD`): the source's
+/// working tree and index are not read, so staged and untracked changes stay where they are and stay out.
+async fn create_worktree_locally(
+    source_cwd: &Path,
+    spec: &WorktreeSpec,
+    worktree_id: &str,
+) -> Result<String, String> {
+    use xai_grok_workspace::worktree::{
+        CreateWorktreeFromWorktreeRequest, WorktreeCopyMode, create_worktree_from_worktree_sync,
+    };
+    let params = create_worktree_params(source_cwd, spec, worktree_id);
+    let mut request: CreateWorktreeFromWorktreeRequest =
+        serde_json::from_value(params).map_err(|e| format!("invalid worktree request: {e}"))?;
+    request.copy_mode = WorktreeCopyMode::Clean;
+    request
+        .worktree_type
+        .get_or_insert_with(|| xai_grok_shell::util::config::worktree_type().into());
+    let created = create_worktree_from_worktree_sync(&request)
         .await
-        .map_err(|e| create_failure(&e.to_string()))?;
-    parse_create_response(resp.0.get(), source_cwd).map_err(|d| create_failure(&d))
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "result": created }).to_string())
 }
 
 /// Resume `session_id` into a fresh worktree; the agent restores the snapshot when asked.
