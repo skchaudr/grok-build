@@ -3840,7 +3840,7 @@ impl AgentView {
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
         if self.is_prime_hosted()
-            && self.active_pane == AgentPane::Prompt
+            && matches!(self.active_pane, AgentPane::Prompt | AgentPane::Scrollback)
             && self.surface() == ViewSurface::Root
             && matches!(
                 self.shortcuts_bar_content(registry, esc_owned_before_agent),

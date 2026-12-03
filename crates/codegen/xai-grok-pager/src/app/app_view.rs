@@ -3074,6 +3074,17 @@ impl AppView {
                 },
             ),
             ActiveView::Agent(id) => {
+                if let Event::Key(key) = ev
+                    && key.kind != KeyEventKind::Release
+                    && key.code == KeyCode::Left
+                    && key.modifiers.is_empty()
+                    && self
+                        .agents
+                        .get_mut(&id)
+                        .is_some_and(|agent| agent.open_prime_tasks())
+                {
+                    return InputOutcome::Changed;
+                }
                 let overlay_active = self
                     .dashboard
                     .as_ref()

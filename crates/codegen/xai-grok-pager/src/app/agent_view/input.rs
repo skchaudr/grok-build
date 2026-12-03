@@ -129,6 +129,28 @@ impl AgentView {
     pub(crate) fn is_prime_hosted(&self) -> bool {
         crate::slash::external_common::is_prime_label(self.agent_label.as_deref())
     }
+    pub(crate) fn open_prime_tasks(&mut self) -> bool {
+        if !self.is_prime_hosted()
+            || self.surface() != ViewSurface::Root
+            || !self.prompt.text().is_empty()
+            || !self.no_input_overlay_pending()
+            || self.modal_owns_input()
+            || self.key_owner() != KeyOwner::Pane
+            || self.prompt.history_search.is_active()
+            || self.prompt.file_search_visible()
+            || self.jump_state.is_some()
+            || (self.active_pane == AgentPane::Tasks && self.tasks.overlay.visible)
+        {
+            return false;
+        }
+        if !self.tasks.overlay.visible {
+            self.tasks.overlay.toggle();
+            self.tasks.on_state_change();
+        }
+        self.tasks.overlay.focused = true;
+        self.set_active_pane(AgentPane::Tasks, false);
+        true
+    }
     pub(crate) fn is_empty_focused_prompt(&self) -> bool {
         self.active_pane == AgentPane::Prompt
             && self.prompt.text().is_empty()
@@ -388,20 +410,12 @@ impl AgentView {
         registry: &ActionRegistry,
         prompt_paging: bool,
     ) -> InputOutcome {
-        if self.is_prime_hosted()
-            && self.surface() == ViewSurface::Root
-            && self.is_empty_focused_prompt()
-            && let Event::Key(key) = ev
+        if let Event::Key(key) = ev
             && key.kind != KeyEventKind::Release
             && key.code == KeyCode::Left
             && key.modifiers.is_empty()
+            && self.open_prime_tasks()
         {
-            if !self.tasks.overlay.visible {
-                self.tasks.overlay.toggle();
-                self.tasks.on_state_change();
-            }
-            self.tasks.overlay.focused = true;
-            self.set_active_pane(AgentPane::Tasks, false);
             return InputOutcome::Changed;
         }
         if self.scrollback_drag_latched() {
@@ -1901,6 +1915,10 @@ mod background_and_tasks_shortcut_tests {
         assert!(matches!(agent.handle_input(&left, &registry), InputOutcome::Action(Action::FocusPrompt)));
         assert!(!agent.tasks.overlay.visible);
 
+        agent.set_active_pane(AgentPane::Scrollback, true);
+        assert!(matches!(agent.handle_input(&left, &registry), InputOutcome::Changed));
+        assert!(agent.tasks.overlay.visible);
+        agent.tasks.overlay.visible = false;
         agent.set_active_pane(AgentPane::Prompt, true);
         agent.prompt.set_text("draft");
         assert!(!matches!(agent.handle_input(&left, &registry), InputOutcome::Action(Action::FocusPrompt)));
