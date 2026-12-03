@@ -127,7 +127,7 @@ impl AgentView {
     /// An open modal or media view ([`Self::modal_owns_input`]) also fails the guard, so those own Esc/Left instead of the overlay back-out stealing them.
     /// An open `/jump` picker fails it too, so the picker owns Esc/Left instead of being left latent.
     pub(crate) fn is_prime_hosted(&self) -> bool {
-        crate::slash::external_common::is_prime_label(self.agent_label.as_deref())
+        crate::slash::external_common::is_prime_label(self.agent_label(None))
     }
     pub(crate) fn open_prime_tasks(&mut self) -> bool {
         if !self.is_prime_hosted()
