@@ -473,6 +473,8 @@ impl AgentView {
             display_name: None,
             machine_name: None,
             agent_label: None,
+            prime_activity: Default::default(),
+            prime_transcripts: Default::default(),
             pi_statuses: Default::default(),
             pi_widgets: Default::default(),
             pi_remote_tui: Default::default(),

@@ -668,8 +668,10 @@ pub(crate) fn spawn_stdio_bridge(
     stdout: ChildStdout,
     translate: SubagentBridgeGate,
     patch_initialize_subagents: bool,
+    prime: bool,
 ) -> (ByteChanRead, LineChanWrite) {
     let state = std::rc::Rc::new(std::cell::RefCell::new(ClaudeSubagentBridge::new()));
+    let prime_state = std::rc::Rc::new(std::cell::RefCell::new(crate::acp::prime_subagents::PrimeSubagentBridge::default()));
     let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let inbound_state = state.clone();
@@ -688,7 +690,24 @@ pub(crate) fn spawn_stdio_bridge(
                     if agent_initialize_result_advertises_subagents(raw) {
                         translate_in.store(true, Ordering::Release);
                     }
-                    let translated = if translate_in.load(Ordering::Acquire) {
+                    let translated = if prime {
+                        if raw.is_empty() {
+                            Vec::new()
+                        } else if let Ok(mut message) = serde_json::from_str::<serde_json::Value>(raw) {
+                            crate::acp::prime_tool_preview::rewrite_tool_title(&mut message);
+                            let mut lines = vec![message.to_string()];
+                            lines.extend(
+                                prime_state
+                                    .borrow_mut()
+                                    .translate(&message)
+                                    .into_iter()
+                                    .map(|notification| notification.to_string()),
+                            );
+                            lines
+                        } else {
+                            vec![raw.to_owned()]
+                        }
+                    } else if translate_in.load(Ordering::Acquire) {
                         inbound_state.borrow_mut().translate_inbound(raw)
                     } else if raw.is_empty() {
                         Vec::new()

@@ -770,6 +770,7 @@ pub(super) fn dispatch_kill_subagent(app: &mut AppView, subagent_id: String) -> 
     let ActiveView::Agent(id) = app.active_view else {
         return vec![];
     };
+    let prime = app.is_prime_agent(id);
     let Some(agent) = app.agents.get_mut(&id) else {
         return vec![];
     };
@@ -779,6 +780,23 @@ pub(super) fn dispatch_kill_subagent(app: &mut AppView, subagent_id: String) -> 
     let Some(session_id) = owner.session.session_id.clone() else {
         return vec![];
     };
+    if prime {
+        if let Some(info) = owner
+            .subagent_sessions
+            .values_mut()
+            .find(|info| info.subagent_id.as_ref() == subagent_id)
+        {
+            info.attempt.pending_kill = true;
+            info.attempt.kill_requested_at = Some(Instant::now());
+        }
+        let parent = session_id.to_string();
+        std::thread::spawn(move || {
+            if !crate::app::agent_view::prime_activity::cancel_subagent(&parent, &subagent_id) {
+                tracing::warn!(%parent, %subagent_id, "Prime subagent cancel failed");
+            }
+        });
+        return vec![];
+    }
 
     // Mark as pending_kill for UI feedback on the row owned by the same
     // session that will receive the cancel RPC.

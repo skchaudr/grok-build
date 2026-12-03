@@ -373,6 +373,9 @@ pub async fn spawn_external_subprocess(
         anyhow::bail!("--agent-cmd cannot be empty");
     }
     let bin = parts.remove(0);
+    let prime = crate::slash::external_common::is_prime_label(
+        crate::slash::external_common::agent_label_from_cmd(cmd).as_deref(),
+    );
 
     let (client_channel, agent_channel) = acp_channels();
     let cancel = cancel.clone();
@@ -411,6 +414,7 @@ pub async fn spawn_external_subprocess(
                     child_stdout,
                     translate_subagents,
                     true,
+                    prime,
                 );
 
                 let gw_tx = AcpGatewaySender::new(agent_channel.tx).with_tracing(true);

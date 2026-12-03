@@ -6102,6 +6102,7 @@ impl AppView {
         let mut bootstrap_commands_update: Option<Vec<agent_client_protocol::AvailableCommand>> =
             None;
         for agent in self.agents.values_mut() {
+            needs_redraw |= agent.tick_prime_activity();
             needs_redraw |= agent.edit_hl_tick();
             for child in agent.subagent_views.values_mut() {
                 needs_redraw |= child.edit_hl_tick();

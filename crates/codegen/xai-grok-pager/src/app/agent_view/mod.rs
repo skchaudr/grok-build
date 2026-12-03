@@ -166,6 +166,7 @@ mod panes;
 mod paste;
 pub(crate) use kept_plan::KeptPlan;
 mod plan;
+pub(crate) mod prime_activity;
 #[cfg(test)]
 pub(crate) use plan::MAX_KEPT_PLAN_FILE_BYTES;
 pub(crate) use plan::{
@@ -1598,6 +1599,8 @@ pub struct AgentView {
     pub pi_notifications: Vec<crate::views::modal::PiNotification>,
     /// Agent label from the `--agent-choice` command (`claude-agent`, `grok-pi`), so each session keeps its own profile.
     pub agent_label: Option<String>,
+    pub(crate) prime_activity: prime_activity::PrimeActivityPoller,
+    pub(crate) prime_transcripts: prime_activity::PrimeTranscriptLoader,
     /// Short title from shell `SessionSummaryGenerated` or `summary.json` on load/resume.
     /// Precedence in the dashboard title is below `display_name`, above first-prompt text.
     pub generated_session_title: Option<String>,

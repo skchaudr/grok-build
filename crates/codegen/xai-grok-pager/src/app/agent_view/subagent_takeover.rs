@@ -63,6 +63,7 @@ impl AgentView {
     /// in turn. Rendering then follows the existing takeover stack at every
     /// depth instead of creating a parallel navigation path.
     pub(crate) fn open_descendant_subagent_fullscreen(&mut self, child_sid: String) -> bool {
+        self.request_prime_transcript(&child_sid);
         if self.subagent_views.contains_key(&child_sid) {
             self.open_subagent_fullscreen(child_sid);
             return true;

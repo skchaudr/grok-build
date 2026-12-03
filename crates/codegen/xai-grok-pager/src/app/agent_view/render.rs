@@ -3839,6 +3839,18 @@ impl AgentView {
             self.pane_areas = layout.pane_areas();
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
+        if self.is_prime_hosted()
+            && self.active_pane == AgentPane::Prompt
+            && self.surface() == ViewSurface::Root
+            && matches!(
+                self.shortcuts_bar_content(registry, esc_owned_before_agent),
+                ShortcutsBarContent::Pane(_)
+            )
+        {
+            ratatui::widgets::Paragraph::new(self.prime_activity.footer())
+                .style(Style::default().fg(theme.gray_dim).bg(theme.bg_dark))
+                .render(layout.shortcuts, buf);
+        } else {
         match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
             ShortcutsBarContent::Hidden => {}
             ShortcutsBarContent::Surface(hints) => {
@@ -3862,6 +3874,7 @@ impl AgentView {
                     .with_pending(pending_hint)
                     .render(layout.shortcuts, buf);
             }
+        }
         }
         let line_viewer_toast = self.active_toast_message().map(|s| s.to_string());
         let is_plan_viewer = self.is_plan_viewer();

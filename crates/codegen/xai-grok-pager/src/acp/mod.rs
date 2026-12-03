@@ -7,6 +7,8 @@ pub(crate) mod claude_feed;
 pub(crate) mod acpx_feed;
 pub(crate) mod live_feed;
 pub(crate) mod claude_subagents;
+pub(crate) mod prime_subagents;
+pub(crate) mod prime_tool_preview;
 // Not opened from the list yet.
 #[allow(dead_code)]
 pub(crate) mod codex_feed;

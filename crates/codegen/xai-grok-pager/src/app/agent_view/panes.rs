@@ -969,6 +969,15 @@ impl AgentView {
     ) -> InputOutcome {
         use crate::views::overlay::{handle_overlay_key, handle_overlay_nav_key};
         use crate::views::tasks_pane::TaskEntry;
+        if self.is_prime_hosted()
+            && self.tasks.list_state.input_mode().is_none()
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Left | KeyCode::Esc)
+        {
+            self.tasks.overlay.focused = false;
+            self.tasks.overlay.visible = false;
+            return InputOutcome::Action(Action::FocusPrompt);
+        }
         if registry.matches_id(ActionId::ToggleTasks, key) {
             self.tasks.overlay.toggle();
             self.tasks.on_state_change();
