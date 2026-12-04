@@ -81,6 +81,53 @@ pub(super) fn subagent_activity_label(child_view: &AgentView) -> Option<String> 
     }
 }
 
+/// A Prime daemon `cancel_rlm_child` outcome landed.
+/// `cancelled == false` (a declined cancel, or a daemon that could not be reached) means the child
+/// may still be running: clear `pending_kill` so the row stops reading "cancelling" and becomes
+/// killable again, and toast instead of waiting out the pending-kill timeout. A confirmed cancel
+/// leaves `pending_kill` set on purpose: the roster's synthesized finish clears it, with the
+/// timeout as the backstop.
+pub(crate) fn note_prime_subagent_cancel_result(
+    app: &mut AppView,
+    session_id: &acp::SessionId,
+    subagent_id: &str,
+    cancelled: bool,
+) {
+    if cancelled {
+        return;
+    }
+    let Some(matched) = find_session_match(app, session_id) else {
+        return;
+    };
+    let agent_id = matched.agent_id();
+    let child_key: &str = session_id.0.as_ref();
+    {
+        let Some(agent) = app.agents.get_mut(&agent_id) else {
+            return;
+        };
+        let owner = if matches!(matched, SessionMatch::Child(_)) {
+            let Some(child) = agent.descendant_view_for_live_update_mut(child_key) else {
+                return;
+            };
+            child
+        } else {
+            agent
+        };
+        let Some(info) = owner
+            .subagent_sessions
+            .values_mut()
+            .find(|info| info.subagent_id.as_ref() == subagent_id)
+        else {
+            return;
+        };
+        info.attempt.pending_kill = false;
+        info.attempt.kill_requested_at = None;
+    }
+    if let Some(agent) = app.agents.get_mut(&agent_id) {
+        agent.show_toast(&format!("✗ Prime didn't cancel {subagent_id}"));
+    }
+}
+
 /// Synthesize a finish for a stuck row when a kill found nothing live to stop (otherwise `pending_kill` times out and the row reads "running").
 /// `status` is the real terminal status for an already-finished orphan, else `"cancelled"`.
 /// When the child had already finished, the retained terminal status wins over the call's default (`cancelled`).

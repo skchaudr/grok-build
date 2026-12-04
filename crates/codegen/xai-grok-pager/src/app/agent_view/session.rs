@@ -138,6 +138,10 @@ impl AgentView {
         scrollback: ScrollbackState,
     ) -> Self {
         let mut agent = Self::new(session, scrollback);
+        agent.launch_agent_label = app
+            .external_agent
+            .then(|| app.external_agent_label.clone())
+            .flatten();
         agent.post_turn_plan_review = app.post_turn_plan_review;
         agent
     }
@@ -473,6 +477,7 @@ impl AgentView {
             display_name: None,
             machine_name: None,
             agent_label: None,
+            launch_agent_label: None,
             prime_activity: Default::default(),
             prime_transcripts: Default::default(),
             pi_statuses: Default::default(),

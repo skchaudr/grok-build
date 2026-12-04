@@ -109,47 +109,63 @@ impl PrimeActivity {
 pub(crate) fn cancel_subagent(parent_session_id: &str, child_id: &str) -> bool {
     let deadline = Instant::now() + CYCLE_BUDGET;
     for path in resolve_socket_paths_from_env() {
-        let Ok(stream) = UnixStream::connect(path) else {
-            continue;
-        };
-        let Ok(writer) = stream.try_clone() else {
-            continue;
-        };
-        let mut reader = BufReader::new(stream);
-        let mut writer = writer;
-        if !apply_io_timeouts(&writer, deadline) {
-            continue;
+        if let Ok(stream) = UnixStream::connect(path) {
+            return cancel_from_stream(stream, parent_session_id, child_id, deadline);
         }
-        let Some(protocol) = read_daemon_hello(&mut reader, deadline) else {
-            continue;
-        };
-        let list = send_command_and_read_response(
-            &mut reader,
-            &mut writer,
-            "list",
-            &protocol,
-            json!({ "type": "list" }),
-            deadline,
-        );
-        let active = list
-            .as_ref()
-            .map(|data| resolve_session_scope(data, parent_session_id).active_session_id)
-            .unwrap_or_else(|| parent_session_id.to_owned());
-        return send_command_and_read_response(
-            &mut reader,
-            &mut writer,
-            "cancel",
-            &protocol,
-            json!({
-                "type": "cancel_rlm_child",
-                "activeSessionId": active,
-                "childId": child_id,
-            }),
-            deadline,
-        )
-        .is_some();
     }
     false
+}
+
+#[cfg(unix)]
+fn cancel_from_stream(
+    stream: UnixStream,
+    parent_session_id: &str,
+    child_id: &str,
+    deadline: Instant,
+) -> bool {
+    let Ok(writer) = stream.try_clone() else {
+        return false;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut writer = writer;
+    if !apply_io_timeouts(&writer, deadline) {
+        return false;
+    }
+    let Some(protocol) = read_daemon_hello(&mut reader, deadline) else {
+        return false;
+    };
+    let list = send_command_and_read_response(
+        &mut reader,
+        &mut writer,
+        "list",
+        &protocol,
+        json!({ "type": "list" }),
+        deadline,
+    );
+    let active = list
+        .as_ref()
+        .map(|data| resolve_session_scope(data, parent_session_id).active_session_id)
+        .unwrap_or_else(|| parent_session_id.to_owned());
+    let Some(reply) = send_command_and_read_response(
+        &mut reader,
+        &mut writer,
+        "cancel",
+        &protocol,
+        json!({
+            "type": "cancel_rlm_child",
+            "activeSessionId": active,
+            "childId": child_id,
+        }),
+        deadline,
+    ) else {
+        return false;
+    };
+    // A `success: true` envelope is not consent: the daemon can decline the
+    // cancel (`data.cancelled == false`), which must not read as success.
+    reply
+        .get("cancelled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 #[cfg(not(unix))]
@@ -171,48 +187,131 @@ fn fetch_child_transcript(
 ) -> Option<Vec<PrimeTranscriptRow>> {
     let deadline = Instant::now() + CYCLE_BUDGET;
     for path in resolve_socket_paths_from_env() {
-        let Ok(stream) = UnixStream::connect(path) else {
-            continue;
-        };
-        let Ok(writer) = stream.try_clone() else {
-            continue;
-        };
-        let mut reader = BufReader::new(stream);
-        let mut writer = writer;
-        if !apply_io_timeouts(&writer, deadline) {
-            continue;
+        if let Ok(stream) = UnixStream::connect(path) {
+            return fetch_transcript_from_stream(stream, parent_session_id, child_id, deadline);
         }
-        let Some(protocol) = read_daemon_hello(&mut reader, deadline) else {
-            continue;
-        };
-        let mut next_id = 0;
-        let mut call = |command| {
-            next_id += 1;
-            send_command_and_read_response(
-                &mut reader,
-                &mut writer,
-                &next_id.to_string(),
-                &protocol,
-                command,
-                deadline,
-            )
-        };
-        let listing = call(json!({ "type": "list" }))?;
-        let parent = resolve_session_scope(&listing, parent_session_id).active_session_id;
-        let children = call(json!({ "type": "get_rlm_children", "activeSessionId": parent }))?;
-        let child = children
-            .get("children")?
-            .as_array()?
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(child_id))?;
-        let active = child.get("activeSessionId")?.as_str()?;
-        let messages = call(json!({ "type": "get_messages", "activeSessionId": active }))?;
-        return messages
-            .get("messages")?
-            .as_array()
-            .map(|rows| rows.iter().flat_map(prime_transcript_rows).collect());
     }
     None
+}
+
+#[cfg(unix)]
+fn fetch_transcript_from_stream(
+    stream: UnixStream,
+    parent_session_id: &str,
+    child_id: &str,
+    deadline: Instant,
+) -> Option<Vec<PrimeTranscriptRow>> {
+    let Ok(writer) = stream.try_clone() else {
+        return None;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut writer = writer;
+    if !apply_io_timeouts(&writer, deadline) {
+        return None;
+    }
+    let Some(protocol) = read_daemon_hello(&mut reader, deadline) else {
+        return None;
+    };
+    let mut next_id = 0;
+    let mut call = |command| {
+        next_id += 1;
+        send_command_and_read_response(
+            &mut reader,
+            &mut writer,
+            &next_id.to_string(),
+            &protocol,
+            command,
+            deadline,
+        )
+    };
+    let listing = call(json!({ "type": "list" }))?;
+    let parent = resolve_session_scope(&listing, parent_session_id).active_session_id;
+    let children = call(json!({ "type": "get_rlm_children", "activeSessionId": parent }))?;
+    let child = children
+        .get("children")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(child_id))?;
+    // Running children keep an active session the daemon can serve directly.
+    if let Some(active) = child.get("activeSessionId").and_then(Value::as_str) {
+        if let Some(messages) = call(json!({ "type": "get_messages", "activeSessionId": active }))
+            && let Some(rows) = messages
+                .get("messages")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().flat_map(prime_transcript_rows).collect::<Vec<_>>())
+            && !rows.is_empty()
+        {
+            return Some(rows);
+        }
+    }
+    // Finished children have no active session, but the roster row carries their
+    // `sessionDir`: read the session log from disk instead.
+    child
+        .get("sessionDir")
+        .and_then(Value::as_str)
+        .and_then(transcript_rows_from_session_dir)
+}
+
+/// Read a finished child's transcript from its session directory: the newest session
+/// `*.jsonl` (side logs like `semantic-edges.jsonl` are not session transcripts).
+#[cfg(unix)]
+fn transcript_rows_from_session_dir(dir: &str) -> Option<Vec<PrimeTranscriptRow>> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+                && path.file_name().and_then(|name| name.to_str())
+                    != Some("semantic-edges.jsonl")
+        })
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates
+        .into_iter()
+        .find_map(|(_, path)| {
+            let rows = transcript_rows_from_session_log(&path);
+            (!rows.is_empty()).then_some(rows)
+        })
+}
+
+/// Session-log lines are events, not bare messages: `message` events nest the chat message
+/// (the same role/content shape the daemon's `get_messages` serves) and `custom_message`
+/// events carry a string payload, which the daemon path surfaces as `role: "custom"`.
+#[cfg(unix)]
+fn transcript_rows_from_session_log(path: &std::path::Path) -> Vec<PrimeTranscriptRow> {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for line in contents.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                if let Some(message) = event.get("message") {
+                    rows.extend(prime_transcript_rows(message));
+                }
+            }
+            Some("custom_message") => {
+                if let Some(content) = event.get("content").cloned() {
+                    rows.extend(prime_transcript_rows(&json!({
+                        "role": "custom",
+                        "content": content,
+                    })));
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
 }
 
 #[cfg(not(unix))]
@@ -306,39 +405,48 @@ fn prime_content_text(content: Option<&Value>) -> Option<String> {
 
 #[derive(Default)]
 pub(crate) struct PrimeTranscriptLoader {
-    receiver: Option<std::sync::mpsc::Receiver<(String, Option<Vec<PrimeTranscriptRow>>)>>,
-    loaded: std::collections::HashSet<String>,
+    receivers: std::collections::HashMap<
+        String,
+        std::sync::mpsc::Receiver<(String, Option<Vec<PrimeTranscriptRow>>)>,
+    >,
 }
 
 impl PrimeTranscriptLoader {
-    fn request(&mut self, parent: String, child: String) {
-        if self.loaded.contains(&child) || self.receiver.is_some() {
+    fn request(
+        &mut self,
+        child: String,
+        fetch: impl FnOnce() -> Option<Vec<PrimeTranscriptRow>> + Send + 'static,
+    ) {
+        if self.receivers.contains_key(&child) {
             return;
         }
         let (sender, receiver) = std::sync::mpsc::channel();
-        self.receiver = Some(receiver);
+        self.receivers.insert(child.clone(), receiver);
         std::thread::spawn(move || {
-            let rows = fetch_child_transcript(&parent, &child);
-            let _ = sender.send((child, rows));
+            let _ = sender.send((child, fetch()));
         });
     }
 
     fn poll(&mut self) -> Option<(String, Option<Vec<PrimeTranscriptRow>>)> {
-        let receiver = self.receiver.as_ref()?;
-        match receiver.try_recv() {
-            Ok((child, rows)) => {
-                self.receiver = None;
-                if rows.is_some() {
-                    self.loaded.insert(child.clone());
+        for child in self.receivers.keys().cloned().collect::<Vec<_>>() {
+            let result = self.receivers.get(&child)?.try_recv();
+            match result {
+                Ok((child, rows)) => {
+                    self.receivers.remove(&child);
+                    return Some((child, rows));
                 }
-                Some((child, rows))
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.receiver = None;
-                None
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.receivers.remove(&child);
+                    return Some((child, None));
+                }
             }
         }
+        None
+    }
+
+    pub(crate) fn in_flight(&self) -> bool {
+        !self.receivers.is_empty()
     }
 }
 
@@ -361,6 +469,10 @@ impl Default for PrimeActivityPoller {
 }
 
 impl PrimeActivityPoller {
+    pub(crate) fn needs_tick(&self) -> bool {
+        self.key.is_some()
+    }
+
     pub(crate) fn footer(&self) -> String {
         self.current.footer()
     }
@@ -428,9 +540,9 @@ impl super::AgentView {
         if let Some((child_id, rows)) = self.prime_transcripts.poll()
             && let Some(child) = self.subagent_views.get_mut(&child_id)
         {
-            child.scrollback.clear();
             match rows {
                 Some(rows) if !rows.is_empty() => {
+                    child.scrollback.clear();
                     for row in rows {
                         use crate::scrollback::block::RenderBlock;
                         match row {
@@ -448,6 +560,9 @@ impl super::AgentView {
                         }
                     }
                 }
+                // A failed or empty fetch must never destroy a good snapshot: keep
+                // whatever the child already shows.
+                _ if !child.scrollback.is_empty() => {}
                 _ => {
                     child
                         .scrollback
@@ -468,7 +583,10 @@ impl super::AgentView {
         let Some(parent) = self.session.session_id.as_ref().map(ToString::to_string) else {
             return;
         };
-        self.prime_transcripts.request(parent, child_id.to_owned());
+        let child = child_id.to_owned();
+        self.prime_transcripts.request(child.clone(), move || {
+            fetch_child_transcript(&parent, &child)
+        });
     }
 }
 
@@ -801,10 +919,9 @@ fn parse_rlm_children(data: &Value) -> Option<(usize, HashSet<String>)> {
     let mut child_active_ids = HashSet::new();
 
     for child in children {
-        if !child.is_object() {
-            return None;
-        }
-        let status = child.get("status")?.as_str()?;
+        let Some(status) = child.get("status").and_then(Value::as_str) else {
+            continue;
+        };
         if status == "running" {
             running += 1;
         }
@@ -827,10 +944,9 @@ fn parse_heartbeats(
     let mut paused = 0usize;
 
     for row in rows {
-        let job = row.get("job")?;
-        if !job.is_object() {
-            return None;
-        }
+        let Some(job) = row.get("job").filter(|job| job.is_object()) else {
+            continue;
+        };
 
         let matches_durable = scope
             .durable_session_id
@@ -847,7 +963,7 @@ fn parse_heartbeats(
         let status = match job.get("status") {
             None | Some(Value::Null) => "active",
             Some(Value::String(value)) => value.as_str(),
-            Some(_) => return None,
+            Some(_) => continue,
         };
 
         match status {
@@ -873,13 +989,13 @@ fn parse_factory_runs(data: &Value) -> Option<(usize, usize)> {
 
     for run in runs {
         if !run.is_object() {
-            return None;
+            continue;
         }
 
         let status = match run.get("state") {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) => Some(value.as_str()),
-            Some(_) => return None,
+            Some(_) => continue,
         };
 
         let usage_running = run
@@ -902,6 +1018,31 @@ fn parse_factory_runs(data: &Value) -> Option<(usize, usize)> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn transcript_loader_does_not_drop_a_second_request() {
+        let mut loader = PrimeTranscriptLoader::default();
+        let (tx_a, rx_a) = std::sync::mpsc::channel();
+        let (tx_b, rx_b) = std::sync::mpsc::channel();
+        loader.receivers.insert("a".into(), rx_a);
+        loader.receivers.insert("b".into(), rx_b);
+        tx_a.send((
+            "a".into(),
+            Some(vec![PrimeTranscriptRow::Assistant("A".into())]),
+        ))
+        .unwrap();
+        tx_b.send((
+            "b".into(),
+            Some(vec![PrimeTranscriptRow::Assistant("B".into())]),
+        ))
+        .unwrap();
+        let first = loader.poll().unwrap();
+        let second = loader.poll().unwrap();
+        let mut ids = [first.0, second.0];
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
+        assert!(!loader.in_flight());
+    }
 
     #[test]
     fn footer_formats_example_empty_and_unknown() {
@@ -1011,7 +1152,7 @@ mod tests {
         assert_eq!(parse_rlm_children(&json!({})), None);
         assert_eq!(
             parse_rlm_children(&json!({ "children": [{ "activeSessionId": "no-status" }] })),
-            None
+            Some((0, HashSet::new()))
         );
 
         assert_eq!(
@@ -1025,12 +1166,15 @@ mod tests {
                 &scope,
                 &empty_children
             ),
-            None
+            Some((0, 0))
         );
 
         assert_eq!(parse_factory_runs(&json!({ "runs": [] })), Some((0, 0)));
         assert_eq!(parse_factory_runs(&json!({})), None);
-        assert_eq!(parse_factory_runs(&json!({ "runs": ["malformed"] })), None);
+        assert_eq!(
+            parse_factory_runs(&json!({ "runs": ["malformed"] })),
+            Some((0, 0))
+        );
     }
 
     #[test]
@@ -1218,6 +1362,315 @@ mod tests {
         assert_eq!(
             activity.footer(),
             "◆ 2 subagents · ◷ 3 heartbeats (1 paused) · ⚙ 1 factory"
+        );
+    }
+
+    fn unique_test_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finished_child_disk_transcript_skips_side_logs_and_maps_session_events() {
+        let dir = unique_test_dir("prime-disk-transcript");
+        std::fs::write(
+            dir.join("session.jsonl"),
+            concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"s1\"}\n",
+                "{\"type\":\"custom_message\",\"customType\":\"agent_message\",\"content\":\"task from parent\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"out\"}]}}\n",
+            ),
+        )
+        .unwrap();
+        // Side logs must never feed the transcript.
+        std::fs::write(
+            dir.join("semantic-edges.jsonl"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"must not appear\"}}\n",
+        )
+        .unwrap();
+
+        let rows = transcript_rows_from_session_dir(dir.to_str().unwrap()).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                PrimeTranscriptRow::User("task from parent".into()),
+                PrimeTranscriptRow::User("do the thing".into()),
+                PrimeTranscriptRow::Assistant("done".into()),
+                PrimeTranscriptRow::Tool("Result · out".into()),
+            ]
+        );
+        assert!(
+            transcript_rows_from_session_dir(
+                dir.join("missing").to_str().unwrap()
+            )
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_child_transcript_falls_back_to_disk_for_a_finished_child() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let dir = unique_test_dir("prime-finished-child");
+        std::fs::write(
+            dir.join("session.jsonl"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"disk only\"}}\n",
+        )
+        .unwrap();
+
+        let sock_path = PathBuf::from(format!(
+            "/tmp/prime-fetch-test-{}-{}.sock",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let session_dir = dir.display().to_string();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+
+            let protocol = json!({ "name": "prime-agent.daemon", "version": 1 });
+            let hello = json!({ "type": "daemon_hello", "protocol": protocol });
+            writeln!(writer, "{hello}").unwrap();
+            writer.flush().unwrap();
+
+            for _ in 0..2 {
+                let line = read_bounded_line(&mut reader, MAX_LINE_BYTES)
+                    .unwrap()
+                    .unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["type"], "command");
+                assert_eq!(req["clientId"], "grok-prime-activity");
+                assert_eq!(req["protocol"], protocol);
+
+                let id = req["id"].as_str().unwrap();
+                let cmd_type = req["command"]["type"].as_str().unwrap();
+                let data = match cmd_type {
+                    "list" => json!({
+                        "sessions": [{ "sessionId": "dur-9", "activeSessionId": "act-9" }]
+                    }),
+                    "get_rlm_children" => {
+                        assert_eq!(req["command"]["activeSessionId"], "act-9");
+                        // A finished child: no active session, only its sessionDir on disk.
+                        json!({
+                            "children": [
+                                { "id": "child-f", "status": "completed", "sessionDir": session_dir }
+                            ]
+                        })
+                    }
+                    // A finished child must not be asked for live messages.
+                    other => panic!("unexpected command: {other}"),
+                };
+
+                let response = json!({
+                    "type": "response",
+                    "id": id,
+                    "success": true,
+                    "data": data,
+                });
+                writeln!(writer, "{response}").unwrap();
+                writer.flush().unwrap();
+            }
+        });
+
+        let client_stream = UnixStream::connect(&sock_path).unwrap();
+        let rows = fetch_transcript_from_stream(
+            client_stream,
+            "act-9",
+            "child-f",
+            Instant::now() + CYCLE_BUDGET,
+        );
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(rows, Some(vec![PrimeTranscriptRow::User("disk only".into())]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_requires_the_daemons_cancelled_verdict() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let sock_path = PathBuf::from(format!(
+            "/tmp/prime-cancel-test-{}-{}.sock",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        // One connection per verdict: declined, accepted, and an envelope with no verdict.
+        let server = thread::spawn(move || {
+            for verdict in [
+                Some(false),
+                Some(true),
+                None,
+            ] {
+                let (stream, _) = listener.accept().unwrap();
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+
+                let protocol = json!({ "name": "prime-agent.daemon", "version": 1 });
+                let hello = json!({ "type": "daemon_hello", "protocol": protocol });
+                writeln!(writer, "{hello}").unwrap();
+                writer.flush().unwrap();
+
+                for _ in 0..2 {
+                    let line = read_bounded_line(&mut reader, MAX_LINE_BYTES)
+                        .unwrap()
+                        .unwrap();
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let id = req["id"].as_str().unwrap();
+                    let cmd_type = req["command"]["type"].as_str().unwrap();
+                    assert_eq!(req["type"], "command");
+                    assert_eq!(req["clientId"], "grok-prime-activity");
+                    let data = match cmd_type {
+                        "list" => json!({
+                            "sessions": [{ "sessionId": "dur-5", "activeSessionId": "act-5" }]
+                        }),
+                        "cancel_rlm_child" => {
+                            assert_eq!(req["command"]["activeSessionId"], "act-5");
+                            assert_eq!(req["command"]["childId"], "child-x");
+                            match verdict {
+                                Some(cancelled) => json!({ "cancelled": cancelled }),
+                                None => json!({}),
+                            }
+                        }
+                        other => panic!("unexpected command: {other}"),
+                    };
+                    let response = json!({
+                        "type": "response",
+                        "id": id,
+                        "success": true,
+                        "data": data,
+                    });
+                    writeln!(writer, "{response}").unwrap();
+                    writer.flush().unwrap();
+                }
+            }
+        });
+
+        let mut outcomes = Vec::new();
+        for _ in 0..3 {
+            let client_stream = UnixStream::connect(&sock_path).unwrap();
+            outcomes.push(cancel_from_stream(
+                client_stream,
+                "act-5",
+                "child-x",
+                Instant::now() + CYCLE_BUDGET,
+            ));
+        }
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+
+        // `success: true` with `cancelled: false` (or no verdict) must not read as success.
+        assert_eq!(outcomes, vec![false, true, false]);
+    }
+
+    fn send_transcript_result(
+        loader: &mut PrimeTranscriptLoader,
+        child: &str,
+        rows: Option<Vec<PrimeTranscriptRow>>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        loader.receivers.insert(child.to_owned(), rx);
+        tx.send((child.to_owned(), rows)).unwrap();
+    }
+
+    #[test]
+    fn reopening_finished_child_fetches_again_after_a_running_snapshot() {
+        let mut loader = PrimeTranscriptLoader::default();
+        send_transcript_result(
+            &mut loader,
+            "child",
+            Some(vec![PrimeTranscriptRow::Assistant("partial".into())]),
+        );
+        assert!(loader.poll().is_some());
+
+        loader.request("child".into(), || {
+            Some(vec![PrimeTranscriptRow::Assistant("finished".into())])
+        });
+        let reply = loader.receivers["child"]
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            reply,
+            (
+                "child".into(),
+                Some(vec![PrimeTranscriptRow::Assistant("finished".into())])
+            )
+        );
+    }
+
+    #[test]
+    fn failed_or_empty_transcript_fetch_preserves_existing_child_content() {
+        let mut agent = crate::test_util::make_agent_view(Some("parent-1"), "/tmp");
+        agent.launch_agent_label = Some("prime-agent".into());
+
+        let mut preserved = crate::test_util::make_agent_view(None, "/tmp");
+        preserved
+            .scrollback
+            .push_block(crate::scrollback::block::RenderBlock::user_prompt("kept one"));
+        preserved
+            .scrollback
+            .push_block(crate::scrollback::block::RenderBlock::user_prompt("kept two"));
+        let mut empty = crate::test_util::make_agent_view(None, "/tmp");
+        let mut stale = crate::test_util::make_agent_view(None, "/tmp");
+        stale
+            .scrollback
+            .push_block(crate::scrollback::block::RenderBlock::user_prompt("stale one"));
+        stale
+            .scrollback
+            .push_block(crate::scrollback::block::RenderBlock::user_prompt("stale two"));
+        agent.subagent_views.insert("child-keep".into(), Box::new(preserved));
+        agent.subagent_views.insert("child-empty".into(), Box::new(empty));
+        agent.subagent_views.insert("child-refresh".into(), Box::new(stale));
+
+        send_transcript_result(&mut agent.prime_transcripts, "child-keep", None);
+        send_transcript_result(&mut agent.prime_transcripts, "child-empty", None);
+        send_transcript_result(
+            &mut agent.prime_transcripts,
+            "child-refresh",
+            Some(vec![PrimeTranscriptRow::Assistant("fresh".into())]),
+        );
+
+        agent.tick_prime_activity();
+        agent.tick_prime_activity();
+        agent.tick_prime_activity();
+
+        // A failed fetch keeps the existing transcript (a clear+notice bug would drop it to one block).
+        assert_eq!(
+            agent.subagent_views["child-keep"].scrollback.len(),
+            2,
+            "a failed fetch must not destroy the existing transcript"
+        );
+        // An empty view still learns that the transcript is unavailable.
+        assert_eq!(
+            agent.subagent_views["child-empty"].scrollback.len(),
+            1,
+            "an empty child view gets the unavailable notice"
+        );
+        // A good fetch still replaces the transcript.
+        assert_eq!(
+            agent.subagent_views["child-refresh"].scrollback.len(),
+            1,
+            "a good fetch replaces the transcript"
         );
     }
 }

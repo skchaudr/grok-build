@@ -2168,6 +2168,33 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::KillPrimeSubagent { session_id, subagent_id } => {
+            let parent = session_id.0.to_string();
+            tasks
+                .spawn(async move {
+                    let cancel_parent = parent.clone();
+                    let cancel_child = subagent_id.clone();
+                    let cancelled = tokio::task::spawn_blocking(move || {
+                        crate::app::agent_view::prime_activity::cancel_subagent(
+                            &cancel_parent,
+                            &cancel_child,
+                        )
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if !cancelled {
+                        tracing::warn!(
+                            %parent, %subagent_id,
+                            "Prime subagent cancel declined or failed"
+                        );
+                    }
+                    TaskResult::PrimeSubagentCancelComplete {
+                        session_id,
+                        subagent_id,
+                        cancelled,
+                    }
+                });
+        }
         Effect::DeleteScheduledTask { session_id, task_id } => {
             let tx = acp_tx.clone();
             tasks

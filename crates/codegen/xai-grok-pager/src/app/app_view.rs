@@ -3074,17 +3074,6 @@ impl AppView {
                 },
             ),
             ActiveView::Agent(id) => {
-                if let Event::Key(key) = ev
-                    && key.kind != KeyEventKind::Release
-                    && key.code == KeyCode::Left
-                    && key.modifiers.is_empty()
-                    && self
-                        .agents
-                        .get_mut(&id)
-                        .is_some_and(|agent| agent.open_prime_tasks())
-                {
-                    return InputOutcome::Changed;
-                }
                 let overlay_active = self
                     .dashboard
                     .as_ref()
@@ -6442,7 +6431,18 @@ impl AppView {
     /// [`TickDemand::Slow`] runs at [`SLOW_TICK_INTERVAL`] and is used when the only reasons to tick are low-frequency by construction.
     /// An app that *looks* idle thus doesn't spin a 30fps loop for them.
     pub fn tick_demand(&self) -> TickDemand {
-        self.view_tick_demand().max(self.status_line_tick_demand())
+        let prime_activity = self
+            .agents
+            .values()
+            .any(|agent| {
+                agent.is_prime_hosted()
+                    && (agent.prime_activity.needs_tick() || agent.prime_transcripts.in_flight())
+            })
+            .then_some(TickDemand::Slow)
+            .unwrap_or(TickDemand::None);
+        self.view_tick_demand()
+            .max(prime_activity)
+            .max(self.status_line_tick_demand())
     }
     fn view_tick_demand(&self) -> TickDemand {
         if self.pending_action.is_some() {

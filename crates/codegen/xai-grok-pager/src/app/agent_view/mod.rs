@@ -1599,6 +1599,7 @@ pub struct AgentView {
     pub pi_notifications: Vec<crate::views::modal::PiNotification>,
     /// Agent label from the `--agent-choice` command (`claude-agent`, `grok-pi`), so each session keeps its own profile.
     pub agent_label: Option<String>,
+    pub launch_agent_label: Option<String>,
     pub(crate) prime_activity: prime_activity::PrimeActivityPoller,
     pub(crate) prime_transcripts: prime_activity::PrimeTranscriptLoader,
     /// Short title from shell `SessionSummaryGenerated` or `summary.json` on load/resume.

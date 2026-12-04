@@ -789,13 +789,10 @@ pub(super) fn dispatch_kill_subagent(app: &mut AppView, subagent_id: String) -> 
             info.attempt.pending_kill = true;
             info.attempt.kill_requested_at = Some(Instant::now());
         }
-        let parent = session_id.to_string();
-        std::thread::spawn(move || {
-            if !crate::app::agent_view::prime_activity::cancel_subagent(&parent, &subagent_id) {
-                tracing::warn!(%parent, %subagent_id, "Prime subagent cancel failed");
-            }
-        });
-        return vec![];
+        // The daemon socket call runs on the effect runner's blocking pool and the
+        // outcome returns through `TaskResult::PrimeSubagentCancelComplete`, which
+        // clears `pending_kill` and toasts on a declined or failed cancel.
+        return vec![Effect::KillPrimeSubagent { session_id, subagent_id }];
     }
 
     // Mark as pending_kill for UI feedback on the row owned by the same

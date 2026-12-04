@@ -123,21 +123,16 @@ impl AgentView {
             && self.jump_state.is_none()
             && self.fork_state.is_none()
     }
-    /// The dropdown is only open while the draft holds an `@` token, so `text().is_empty()` already covers it.
-    /// An open modal or media view ([`Self::modal_owns_input`]) also fails the guard, so those own Esc/Left instead of the overlay back-out stealing them.
-    /// An open `/jump` picker fails it too, so the picker owns Esc/Left instead of being left latent.
     pub(crate) fn is_prime_hosted(&self) -> bool {
-        crate::slash::external_common::is_prime_label(self.agent_label(None))
+        crate::slash::external_common::is_prime_label(
+            self.agent_label(self.launch_agent_label.as_deref()),
+        )
     }
     pub(crate) fn open_prime_tasks(&mut self) -> bool {
         if !self.is_prime_hosted()
             || self.surface() != ViewSurface::Root
-            || !self.prompt.text().is_empty()
-            || !self.no_input_overlay_pending()
-            || self.modal_owns_input()
+            || !self.is_empty_focused_prompt()
             || self.key_owner() != KeyOwner::Pane
-            || self.prompt.history_search.is_active()
-            || self.prompt.file_search_visible()
             || self.jump_state.is_some()
             || (self.active_pane == AgentPane::Tasks && self.tasks.overlay.visible)
         {
@@ -151,6 +146,9 @@ impl AgentView {
         self.set_active_pane(AgentPane::Tasks, false);
         true
     }
+    /// The dropdown is only open while the draft holds an `@` token, so `text().is_empty()` already covers it.
+    /// An open modal or media view ([`Self::modal_owns_input`]) also fails the guard, so those own Esc/Left instead of the overlay back-out stealing them.
+    /// An open `/jump` picker fails it too, so the picker owns Esc/Left instead of being left latent.
     pub(crate) fn is_empty_focused_prompt(&self) -> bool {
         self.active_pane == AgentPane::Prompt
             && self.prompt.text().is_empty()
@@ -1906,7 +1904,7 @@ mod background_and_tasks_shortcut_tests {
     fn prime_left_opens_existing_tasks_and_returns_to_an_unchanged_prompt() {
         let registry = ActionRegistry::defaults();
         let mut agent = make_agent();
-        agent.agent_label = Some("prime-agent".into());
+        agent.launch_agent_label = Some("prime-agent".into());
         agent.set_active_pane(AgentPane::Prompt, true);
         let left = Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert!(matches!(agent.handle_input(&left, &registry), InputOutcome::Changed));
@@ -1916,9 +1914,11 @@ mod background_and_tasks_shortcut_tests {
         assert!(!agent.tasks.overlay.visible);
 
         agent.set_active_pane(AgentPane::Scrollback, true);
-        assert!(matches!(agent.handle_input(&left, &registry), InputOutcome::Changed));
-        assert!(agent.tasks.overlay.visible);
-        agent.tasks.overlay.visible = false;
+        assert!(matches!(
+            agent.handle_input(&left, &registry),
+            InputOutcome::Action(Action::Collapse)
+        ));
+        assert!(!agent.tasks.overlay.visible);
         agent.set_active_pane(AgentPane::Prompt, true);
         agent.prompt.set_text("draft");
         assert!(!matches!(agent.handle_input(&left, &registry), InputOutcome::Action(Action::FocusPrompt)));

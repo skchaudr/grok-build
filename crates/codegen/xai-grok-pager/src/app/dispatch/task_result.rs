@@ -1075,6 +1075,19 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             }
             vec![]
         }
+        TaskResult::PrimeSubagentCancelComplete {
+            session_id,
+            subagent_id,
+            cancelled,
+        } => {
+            crate::app::acp_handler::note_prime_subagent_cancel_result(
+                app,
+                &session_id,
+                &subagent_id,
+                cancelled,
+            );
+            vec![]
+        }
         TaskResult::CompactComplete { agent_id, result } => {
             handle_compact_complete(app, agent_id, result)
         }

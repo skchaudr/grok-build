@@ -32,6 +32,7 @@ pub(super) struct InheritedOverlay<'a> {
 impl AgentView {
     /// Open the fullscreen subagent view for `child_sid`, replaying child `updates.jsonl` when the child scrollback is still empty (or the child finished).
     pub(crate) fn open_subagent_fullscreen(&mut self, child_sid: String) {
+        self.request_prime_transcript(&child_sid);
         let parent_session_id = {
             let Some(child) = self.subagent_views.get_mut(&child_sid) else {
                 return;
@@ -63,7 +64,6 @@ impl AgentView {
     /// in turn. Rendering then follows the existing takeover stack at every
     /// depth instead of creating a parallel navigation path.
     pub(crate) fn open_descendant_subagent_fullscreen(&mut self, child_sid: String) -> bool {
-        self.request_prime_transcript(&child_sid);
         if self.subagent_views.contains_key(&child_sid) {
             self.open_subagent_fullscreen(child_sid);
             return true;

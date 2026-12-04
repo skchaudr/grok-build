@@ -115,7 +115,7 @@ use settings::{
     handle_announcements_update, handle_models_update, handle_sessions_changed,
     handle_settings_update,
 };
-pub(crate) use subagent_activity::finalize_killed_subagent;
+pub(crate) use subagent_activity::{finalize_killed_subagent, note_prime_subagent_cancel_result};
 #[cfg(test)]
 #[allow(unused_imports)]
 use subagent_activity::*;

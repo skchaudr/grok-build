@@ -3839,19 +3839,17 @@ impl AgentView {
             self.pane_areas = layout.pane_areas();
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
+        let shortcut_content = self.shortcuts_bar_content(registry, esc_owned_before_agent);
         if self.is_prime_hosted()
-            && matches!(self.active_pane, AgentPane::Prompt | AgentPane::Scrollback)
+            && self.active_pane == AgentPane::Prompt
             && self.surface() == ViewSurface::Root
-            && matches!(
-                self.shortcuts_bar_content(registry, esc_owned_before_agent),
-                ShortcutsBarContent::Pane(_)
-            )
+            && matches!(&shortcut_content, ShortcutsBarContent::Pane(_))
         {
             ratatui::widgets::Paragraph::new(self.prime_activity.footer())
                 .style(Style::default().fg(theme.gray_dim).bg(theme.bg_dark))
                 .render(layout.shortcuts, buf);
         } else {
-        match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
+        match shortcut_content {
             ShortcutsBarContent::Hidden => {}
             ShortcutsBarContent::Surface(hints) => {
                 ShortcutsBar::new(&hints)

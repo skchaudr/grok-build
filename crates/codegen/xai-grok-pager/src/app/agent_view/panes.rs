@@ -969,15 +969,6 @@ impl AgentView {
     ) -> InputOutcome {
         use crate::views::overlay::{handle_overlay_key, handle_overlay_nav_key};
         use crate::views::tasks_pane::TaskEntry;
-        if self.is_prime_hosted()
-            && self.tasks.list_state.input_mode().is_none()
-            && key.modifiers.is_empty()
-            && matches!(key.code, KeyCode::Left | KeyCode::Esc)
-        {
-            self.tasks.overlay.focused = false;
-            self.tasks.overlay.visible = false;
-            return InputOutcome::Action(Action::FocusPrompt);
-        }
         if registry.matches_id(ActionId::ToggleTasks, key) {
             self.tasks.overlay.toggle();
             self.tasks.on_state_change();
@@ -994,12 +985,27 @@ impl AgentView {
                 return InputOutcome::Changed;
             }
             if key!(Left).matches(key) {
-                self.tasks.set_group_collapsed(group, true);
-                return InputOutcome::Changed;
+                let collapsed_now = self.tasks.set_group_collapsed(group, true);
+                // An already-collapsed header is a no-op: Prime falls through to the
+                // overlay back-out below so Left never sticks on the Tasks list; other
+                // hosts keep the base behavior of consuming the key.
+                if collapsed_now || !self.is_prime_hosted() {
+                    return InputOutcome::Changed;
+                }
             }
         }
+        if self.is_prime_hosted()
+            && self.tasks.list_state.input_mode().is_none()
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Left | KeyCode::Esc)
+        {
+            self.tasks.overlay.focused = false;
+            self.tasks.overlay.visible = false;
+            self.tasks.on_state_change();
+            return InputOutcome::Action(Action::FocusPrompt);
+        }
         let is_open_key = self.tasks.list_state.input_mode().is_none()
-            && (key!(Enter).matches(key) || key!('f', CONTROL).matches(key));
+            && (key!(Enter).matches(key) || key!(Right).matches(key) || key!('f', CONTROL).matches(key));
         if is_open_key {
             if let Some(group) = self.tasks.selected_header_group() {
                 self.tasks.toggle_group(group);

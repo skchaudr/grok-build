@@ -1925,6 +1925,13 @@ pub enum Effect {
         subagent_id: String,
         attempt_id: Option<String>,
     },
+    /// Cancel a Prime-hosted subagent through the Prime daemon (`cancel_rlm_child`).
+    /// The daemon socket call runs on the blocking pool; the outcome lands via
+    /// [`TaskResult::PrimeSubagentCancelComplete`].
+    KillPrimeSubagent {
+        session_id: acp::SessionId,
+        subagent_id: String,
+    },
     DeleteScheduledTask {
         session_id: acp::SessionId,
         task_id: String,
@@ -3104,6 +3111,13 @@ pub enum TaskResult {
         subagent_id: String,
         attempt_id: Option<String>,
         outcome: SubagentKillOutcome,
+    },
+    /// Response to a Prime daemon `cancel_rlm_child`; `cancelled` is the daemon's own
+    /// `data.cancelled` verdict (`false` covers a declined cancel and an unreachable daemon).
+    PrimeSubagentCancelComplete {
+        session_id: acp::SessionId,
+        subagent_id: String,
+        cancelled: bool,
     },
     PreferredModelPersisted {
         result: Result<(), String>,

@@ -34,6 +34,23 @@ fn claude_host_resume_lists_through_acp_not_the_pi_catalog() {
     ));
 }
 
+#[test]
+fn prime_launch_identity_uses_the_real_load_path_and_stays_session_scoped() {
+    let mut app = test_app();
+    app.external_agent = true;
+    app.external_agent_label = Some("prime-agent".into());
+    dispatch(Action::LoadSession("prime-session".into(), None, false), &mut app);
+    let prime_id = AgentId(0);
+    assert!(expect_agent(&app, prime_id).is_prime_hosted());
+    assert!(app.is_prime_agent(prime_id));
+
+    dispatch(Action::LoadSession("claude-session".into(), None, false), &mut app);
+    let claude_id = AgentId(1);
+    app.agents.get_mut(&claude_id).unwrap().agent_label = Some("claude-agent".into());
+    assert!(!expect_agent(&app, claude_id).is_prime_hosted());
+    assert!(!app.is_prime_agent(claude_id));
+}
+
 /// Welcome-screen Resume (no agent yet) under Claude takes the same ACP path.
 #[test]
 fn claude_host_welcome_resume_lists_through_acp() {
