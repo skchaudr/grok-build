@@ -4,6 +4,18 @@ The 2026-12-06 audit (Claude Opus 5.5) of `grok traces` on main `abd7d379`, chec
 
 Sab's goal: an observability tool that can stop, start and steer an agent, or, if the agent is an interactive session he can get to, jumps him to it.
 
+## How it is built (Sab, 2026-12-07)
+
+- One agent on `main`, no worktrees, no parallel workers. It implements everything in sequence, checking with `cargo check` and unit tests only. A fresh read-only reviewer checks the full diff against this list and the `SPEC-batch-*` files, for 2-3 rounds. Then one release build, install on the Mini and sab-air, and one Rex pass. The batch specs are a map of the work, not three build cycles.
+- Order: the `traces_modal.rs` split (B15) and the view merge (B8) first, so the rest lands in the surviving view.
+
+## Decisions
+
+- Surviving view: the grok view, gaining the follow deck's "Also live" strip and Tab (Sab).
+- Steer an acpx session: `s` queues (`prompt --no-wait`), `S` interrupts (`cancel`, then send) (Sab).
+- Jump to a session on another machine: copy the command. Rex is not installed on sab-air and the Mini has no Rex hosts, so `rex -S` cannot reach it (checked 2026-12-07).
+- Defaults Sab has not answered, taken from the audit and flagged in the review: steer or stop a session with no acpx owner by typing into its recorded pane (`rex send`, Esc to stop) when the agent is the Claude TUI or the grok pager; every other row is read-only. Keys `J` jump, `x` stop (pressed twice), `s`/`S` steer.
+
 ## A. Control and jump
 
 - [ ] **A1. `r` on a live row starts a second writer.** "`r` on a running Claude row resumes that same session in a new grok pager while the original process is still writing to it (`views/traces_modal.rs:1975` only refuses remote rows)." Read in the code, never pressed.
