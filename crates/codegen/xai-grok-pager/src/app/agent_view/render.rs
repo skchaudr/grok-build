@@ -670,6 +670,7 @@ impl AgentView {
                     if !self.trace_live_others().is_empty() {
                         lead.push(HintItem::new(key!(Tab), "next live"));
                     }
+                    lead.push(HintItem::new(key!('?'), "keys"));
                     hints.splice(0..0, lead);
                 }
                 ShortcutsBarContent::Pane(hints)
@@ -1464,8 +1465,10 @@ impl AgentView {
             prompt_height.max(prompt_style.vpad_top + 1 + prompt_style.info_block(true));
         // A trace view has no composer; its rows go to the "Also live" strip when other agents are running.
         let strip_others = self.trace_live_others();
+        // Above the strip: what the last jump, stop or steer did, or the steer line being typed.
+        let trace_status = self.trace_status_line();
         let prompt_height = if self.composer_route() == ComposerRoute::Hidden {
-            crate::views::traces_modal::live_strip_rows(area.height, strip_others.len())
+            crate::views::traces_modal::live_strip_rows(area.height, strip_others.len()) + u16::from(trace_status.is_some())
         } else {
             prompt_height
         };
@@ -3002,13 +3005,27 @@ impl AgentView {
         };
         let mut prompt_cursor_pos: Option<(u16, u16)> = None;
         let mut prompt_post_flush: Option<crate::terminal::overlay::PostFlush> = None;
-        if self.composer_route() == ComposerRoute::Hidden && !strip_others.is_empty() && layout.prompt.height > 0 {
-            let strip = Rect {
+        if self.composer_route() == ComposerRoute::Hidden
+            && (!strip_others.is_empty() || trace_status.is_some())
+            && layout.prompt.height > 0
+        {
+            let mut strip = Rect {
                 x: layout.prompt.x + 2,
                 width: layout.prompt.width.saturating_sub(4),
                 ..layout.prompt
             };
-            crate::views::traces_modal::render_live_strip(buf, strip, &strip_others, &theme);
+            if let Some(msg) = &trace_status {
+                let line = Line::from(Span::styled(
+                    crate::render::line_utils::truncate_str(msg, strip.width as usize),
+                    Style::default().fg(theme.text_primary).bg(theme.bg_base),
+                ));
+                buf.set_line(strip.x, strip.y, &line, strip.width);
+                strip.y += 1;
+                strip.height = strip.height.saturating_sub(1);
+            }
+            if strip.height > 0 {
+                crate::views::traces_modal::render_live_strip(buf, strip, &strip_others, &theme);
+            }
         } else if permission_view_h > 0 {
             let perm_area = layout.prompt;
             if let Some(perm) = self.permission_queue.front() {
@@ -3859,6 +3876,10 @@ impl AgentView {
             self.draw_active_modal(area, buf, theme, compact);
             self.pane_areas = layout.pane_areas();
             return (None, crate::terminal::overlay::clear().map(Into::into));
+        }
+        if self.trace_help() {
+            let hints = crate::views::traces_modal::trace_view_hints();
+            crate::views::traces_modal::render_help(buf, area, "Trace view keys", &hints, &theme);
         }
         match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
             ShortcutsBarContent::Hidden => {}

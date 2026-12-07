@@ -367,6 +367,10 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
             state.typing = Typing::Ledger;
             return InputOutcome::Changed;
         }
+        KeyCode::Char('?') => {
+            state.help = true;
+            return InputOutcome::Changed;
+        }
         KeyCode::Esc if !state.query.is_empty() => {
             state.query.clear();
             state.deep = false;
@@ -376,6 +380,13 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
         _ => {}
     }
     let items = state.board.as_mut().expect("board").items(&state.shown_roots, &state.shown_children);
+    let selected = match state.board.as_ref().expect("board").selected(&items) {
+        Some(It::Row { row, .. }) => Some(row.clone()),
+        _ => None,
+    };
+    if let Some(out) = state.control_key(selected, key, false) {
+        return out;
+    }
     let b = state.board.as_mut().expect("board");
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => b.move_by(&items, 1),
@@ -501,6 +512,13 @@ pub fn handle_mouse(state: &mut TracesModalState, mouse: &MouseEvent) -> InputOu
 }
 
 pub fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
+    render_body(buf, area, state);
+    if state.help {
+        super::help::render_help(buf, area, "Traces keys", &super::help::board_hints(), &Theme::current());
+    }
+}
+
+fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
     let theme = Theme::current();
     let base = Style::default().bg(theme.bg_base);
     // The agent view under the list (its composer) is already painted: wipe it.
@@ -526,13 +544,22 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
         buf.set_line(x, area.y + 1, &Line::from(Span::styled(truncate_str(&text, w as usize), style)), w);
     }
     let footer_y = area.y + area.height - 1;
-    let status_h = u16::from(state.status.is_some() || state.scanning);
+    let status = state.status_line().or_else(|| state.scanning.then(|| "indexing…".to_string()));
+    let status_h = u16::from(status.is_some());
     let list = Rect::new(x, area.y + 2, w, area.height.saturating_sub(3 + status_h));
-    if let Some(msg) = state.status.clone().or_else(|| state.scanning.then(|| "indexing…".to_string())) {
-        buf.set_line(x, footer_y - 1, &Line::from(Span::styled(msg, theme.dim().bg(theme.bg_base))), w);
+    if let Some(msg) = status {
+        let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
+        buf.set_line(x, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
     }
-    render_footer(buf, Rect::new(area.x, footer_y, area.width, 1), &theme);
+    render_footer(buf, Rect::new(area.x, footer_y, area.width, 1));
 
+    let badges: HashMap<String, &'static str> = items
+        .iter()
+        .filter_map(|it| match it {
+            It::Row { row, .. } => state.owner_badge(row).map(|b| (row.id.clone(), b)),
+            _ => None,
+        })
+        .collect();
     let b = state.board.as_mut().expect("board");
     if items.is_empty() {
         let msg = match b.view {
@@ -578,7 +605,8 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
                 }
             }
             It::Row { row, depth, last, kids, parent, .. } => {
-                let lines = row_lines(b, row, *depth, *last, *kids, parent.as_deref(), state_parent_name(&state.shown_roots, parent.as_deref(), b.view), now, w, &theme);
+                let parent_name = state_parent_name(&state.shown_roots, parent.as_deref(), b.view);
+                let lines = row_lines(b, row, *depth, *last, *kids, badges.get(&row.id).copied(), parent_name, now, w, &theme);
                 let bg = if selected { theme.bg_highlight } else { theme.bg_base };
                 for (dy, line) in lines.into_iter().enumerate() {
                     let y = y0 + dy as isize;
@@ -667,7 +695,7 @@ fn row_lines(
     depth: u8,
     last: bool,
     kids: usize,
-    _parent: Option<&str>,
+    owner: Option<&'static str>,
     parent_name: Option<String>,
     now: i64,
     w: u16,
@@ -683,6 +711,7 @@ fn row_lines(
     }
     if depth == 0 {
         meta.push(source_label(&row.source).to_string());
+        meta.extend(owner.map(str::to_string));
         if b.view != View::Projects {
             meta.push(project(row.cwd.as_deref()));
         }
@@ -812,19 +841,8 @@ fn render_header(buf: &mut Buffer, area: Rect, state: &TracesModalState, theme: 
     }
 }
 
-fn render_footer(buf: &mut Buffer, area: Rect, theme: &Theme) {
-    let _ = theme;
-    // Enter, Esc and the arrows are obvious and get no hint.
-    let hints = vec![
-        HintItem::new(key!('f'), "follow"),
-        HintItem::new(key!('e'), "subagents"),
-        HintItem::new(key!(Tab), "view"),
-        HintItem::new(key!('c'), "compact"),
-        HintItem::new(key!('r'), "resume"),
-        HintItem::new(key!('y'), "copy resume"),
-        HintItem::new(key!('/'), "search"),
-        HintItem::new(key!('S'), "cass search"),
-    ];
+fn render_footer(buf: &mut Buffer, area: Rect) {
+    let hints = super::help::board_hints();
     let inner = Rect { x: area.x + 2, width: area.width.saturating_sub(2), ..area };
     ShortcutsBar::new(&hints).render(inner, buf);
 }

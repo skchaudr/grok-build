@@ -88,7 +88,15 @@ pub(super) fn next_local(agents: &[SessionRow], current: &str, back: bool) -> Op
 }
 
 pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome {
+    let root = state.follow_view.as_ref().map(|f| f.root.clone());
+    if let Some(out) = state.control_key(root, key, true) {
+        return out;
+    }
     match key.code {
+        KeyCode::Char('?') => {
+            state.help = true;
+            InputOutcome::Changed
+        }
         KeyCode::Esc | KeyCode::Char('q') => {
             state.leave_follow();
             InputOutcome::Changed
@@ -227,7 +235,10 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         })
         .unwrap_or_default();
     let others: Vec<SessionRow> = agents.into_iter().filter(|r| r.id != id).collect();
-    let (stream_h, strip_h) = bands(area.height, others.len());
+    // The status (or the steer line being typed) takes the row above the footer.
+    let status = state.status_line();
+    let status_h = u16::from(status.is_some());
+    let (stream_h, strip_h) = bands(area.height - status_h, others.len());
 
     render_header(
         buf,
@@ -241,7 +252,12 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         &theme,
     );
     let footer_y = area.y + area.height - 1;
-    render_footer(buf, Rect::new(area.x, footer_y, area.width, 1), &theme);
+    render_footer(buf, Rect::new(area.x, footer_y, area.width, 1));
+    if let Some(msg) = status {
+        let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
+        let w = area.width.saturating_sub(4);
+        buf.set_line(area.x + 2, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+    }
 
     // One row of air under the header, as grok's view leaves under its title bar, when the stream can spare it.
     let air = u16::from(stream_h > MIN_STREAM);
@@ -262,6 +278,9 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
             strip_h,
         );
         render_strip(buf, strip, state.board.as_mut(), &others, now, &theme);
+    }
+    if state.help {
+        super::help::render_help(buf, area, "Follow keys", &super::help::deck_hints(), &theme);
     }
 }
 
@@ -289,12 +308,17 @@ fn render_header(
         meta.push(format!("{others} other live"));
     }
     let meta = format!("  {}", meta.join(" · "));
+    // The title gets the room first; the details shorten, then go; the live word stays.
+    let lead = "traces  ";
+    let title = truncate_str(title, (area.width as usize).saturating_sub(lead.width() + word.width() + 2));
+    let meta_room = (area.width as usize).saturating_sub(lead.width() + title.width() + 2 + word.width());
+    let meta = if meta_room >= 6 { truncate_str(&meta, meta_room) } else { String::new() };
     let rw = word.width() + meta.width();
     let left_w = (area.width as usize).saturating_sub(rw + 2);
     let line = Line::from(vec![
-        Span::styled("traces  ", theme.dim().bg(bg)),
+        Span::styled(lead, theme.dim().bg(bg)),
         Span::styled(
-            truncate_str(title, left_w.saturating_sub(8)),
+            title,
             Style::default()
                 .fg(theme.text_primary)
                 .bg(bg)
@@ -311,18 +335,8 @@ fn render_header(
     }
 }
 
-fn render_footer(buf: &mut Buffer, area: Rect, theme: &Theme) {
-    let _ = theme;
-    let hints = vec![
-        HintItem::new(key!(Tab), "next live"),
-        HintItem::new(key!('v'), "grok view"),
-        HintItem::new(key!('f'), "subagent"),
-        HintItem::new(key!('p'), "parent"),
-        HintItem::new(key!('l'), "open call"),
-        HintItem::new(key!('e'), "error"),
-        HintItem::new(key!('G'), "tail"),
-        HintItem::new(key!(Esc), "back"),
-    ];
+fn render_footer(buf: &mut Buffer, area: Rect) {
+    let hints = super::help::deck_hints();
     let inner = Rect {
         x: area.x + 2,
         width: area.width.saturating_sub(2),
@@ -481,6 +495,35 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    fn header(title: &str, w: u16) -> String {
+        let area = Rect::new(0, 0, w, 1);
+        let mut buf = Buffer::empty(area);
+        let theme = Theme::current();
+        render_header(&mut buf, area, title, true, "claude", Some("claude-opus-5-5"), Some("/Users/x/repos/grok-build"), 2, &theme);
+        (0..w).map(|x| buf[(x, 0)].symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn the_footer_shows_the_way_back_and_the_keys_at_80_columns() {
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buf = Buffer::empty(area);
+        render_footer(&mut buf, area);
+        let line: String = (0..80).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(line.trim_start().starts_with("Esc:back  │  ?:keys"), "{line}");
+    }
+
+    #[test]
+    fn the_header_gives_the_title_room_before_the_details() {
+        let title = "Grok traces observability: control and presentation";
+        let line = header(title, 80);
+        assert!(line.contains(title), "the whole title at 80 columns\n{line}");
+        assert!(line.contains("● live"), "{line}");
+        let wide = header(title, 160);
+        assert!(wide.contains("2 other live"), "the details when there is room\n{wide}");
+        let narrow = header(title, 40);
+        assert!(narrow.contains("● live") && narrow.contains("Grok traces"), "{narrow}");
     }
 
     #[test]

@@ -2631,3 +2631,107 @@ fn live_others_and_next_live_skip_the_current_session_and_other_machines() {
     assert_eq!(state.next_live("pi:c", false).map(|r| r.id).as_deref(), Some("claude:a"));
     assert_eq!(state.next_live("claude:a", true).map(|r| r.id).as_deref(), Some("pi:c"));
 }
+
+/// The modal as the user sees it: the board or the deck when one is up.
+fn screen(state: &mut TracesModalState, w: u16, h: u16) -> String {
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    render_traces_modal(&mut buf, area, state, false);
+    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
+fn rex_row(id: &str, source: &str) -> SessionRow {
+    let pane = xai_grok_traces::control::Pane::Rex { server: None, session: Some("s1".into()), block: "b1".into() };
+    SessionRow { native_id: Some("n1".into()), pane: Some(pane.encode()), ..live_row(id, source) }
+}
+
+fn argv(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn r_on_a_running_session_never_resumes_it() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    for _ in 0..2 {
+        let out = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(!matches!(out, InputOutcome::Action(Action::TracesResume { .. })));
+    }
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("second writer") && s.contains("J jumps")), "{:?}", state.status);
+}
+
+#[test]
+fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    assert!(screen(&mut state, 100, 12).contains("rex"), "the row's badge says what can act on it");
+    press(&mut state, KeyCode::Char('J'));
+    assert_eq!(state.ctl.ran, [vec![argv(&["rex", "block", "focus", "-s", "s1", "b1"])]]);
+    press(&mut state, KeyCode::Char('x'));
+    assert_eq!(state.ctl.ran.len(), 1, "the first x only arms");
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("x again")), "{:?}", state.status);
+    press(&mut state, KeyCode::Char('x'));
+    assert_eq!(state.ctl.ran[1], [argv(&["rex", "send-key", "-b", "b1", "escape"])]);
+
+    press(&mut state, KeyCode::Char('s'));
+    for c in "go on".chars() {
+        press(&mut state, KeyCode::Char(c));
+    }
+    assert!(screen(&mut state, 100, 12).contains("steer claude:a (after its turn · Tab interrupts): go on"));
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran[2], [argv(&["rex", "send", "-b", "b1", "go on"]), argv(&["rex", "send-key", "-b", "b1", "enter"])]);
+    assert!(!state.steering());
+
+    press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Char('!'));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran[3][0], argv(&["rex", "send-key", "-b", "b1", "escape"]), "Tab in the line interrupts first");
+    press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Esc);
+    assert!(!state.steering() && state.ctl.ran.len() == 4, "Esc drops the line");
+}
+
+#[test]
+fn an_acpx_session_is_stopped_and_steered_through_acpx() {
+    let mut state = TracesModalState::open(None);
+    let rec = xai_grok_traces::control::AcpxSession { name: Some("rev".into()), agent_command: "claude".into(), cwd: "/w".into(), closed: false };
+    state.ctl.set_acpx_for_test(xai_grok_traces::control::AcpxIndex(HashMap::from([("n1".to_string(), rec)])));
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    assert!(screen(&mut state, 100, 12).contains("acpx"), "acpx wins over the pane");
+    press(&mut state, KeyCode::Char('x'));
+    press(&mut state, KeyCode::Char('x'));
+    assert_eq!(state.ctl.ran, [vec![argv(&["acpx", "--agent", "claude", "--cwd", "/w", "cancel", "-s", "rev"])]]);
+    press(&mut state, KeyCode::Char('J'));
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("no terminal")), "{:?}", state.status);
+}
+
+#[test]
+fn a_session_nothing_can_reach_is_badged_read_only_and_its_keys_say_why() {
+    let mut state = TracesModalState::open(None);
+    let mut cursor = live_row("cursor:a", "cursor");
+    cursor.via = Some("cursor".into());
+    state.set_shown_for_test(vec![cursor], HashMap::new());
+    assert!(screen(&mut state, 100, 12).contains("read-only"));
+    for key in ['J', 'x', 's'] {
+        state.status = None;
+        press(&mut state, KeyCode::Char(key));
+        assert!(state.status.as_deref().is_some_and(|s| s.starts_with("read-only:") && s.contains("started from cursor")), "{key}: {:?}", state.status);
+    }
+    assert!(state.ctl.ran.is_empty() && !state.steering());
+}
+
+#[test]
+fn question_mark_lists_the_boards_keys_and_any_key_closes_it() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![live_row("claude:a", "claude")], HashMap::new());
+    assert!(screen(&mut state, 80, 24).lines().last().unwrap().contains("?:keys"), "the bar leads with ?");
+    press(&mut state, KeyCode::Char('?'));
+    let shown = screen(&mut state, 80, 30);
+    for want in ["Traces keys", "Bring a running session's terminal pane", "Stop a running session's turn", "Re-index the trace sources"] {
+        assert!(shown.contains(want), "{want}\n{shown}");
+    }
+    press(&mut state, KeyCode::Char('j'));
+    assert!(!state.help);
+    assert!(!screen(&mut state, 80, 30).contains("Traces keys"));
+}

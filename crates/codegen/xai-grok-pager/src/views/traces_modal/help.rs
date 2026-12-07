@@ -1,0 +1,114 @@
+//! `?`: every key of the current traces screen, from the same list its hint bar is cut from.
+use ratatui::text::Line;
+use ratatui::widgets::{Block, BorderType, Borders, Widget};
+
+use super::*;
+use crate::input::key::key;
+use crate::views::shortcuts_bar::HintItem;
+
+fn hint(key: crate::input::key::KeyShortcut, label: &'static str, help: &'static str) -> HintItem {
+    HintItem { description: Some(help.into()), ..HintItem::new(key, label) }
+}
+
+fn shown(display: &'static str, label: &'static str, help: &'static str) -> HintItem {
+    HintItem { custom_display: Some(display), ..hint(key!(Enter), label, help) }
+}
+
+/// The board's keys, most used first: its hint bar shows as many as fit.
+pub(super) fn board_hints() -> Vec<HintItem> {
+    vec![
+        hint(key!('?'), "keys", "This list"),
+        hint(key!('f'), "follow", "Open the session in grok's view (the follow deck for harnesses it cannot read)"),
+        hint(key!('J'), "jump", "Bring a running session's terminal pane to the front"),
+        hint(key!('x'), "stop", "Stop a running session's turn (press twice)"),
+        hint(key!('s'), "steer", "Send a running session a message: queued after its turn, Tab to interrupt it"),
+        hint(key!('e'), "subagents", "Show or fold the session's subagents"),
+        hint(key!(Tab), "view", "Next view: Live, Longest, Failed, Projects, Harness"),
+        hint(key!('c'), "compact", "One line per session"),
+        hint(key!('r'), "resume", "Resume an ended session in grok (press twice)"),
+        hint(key!('y'), "copy resume", "Copy the harness's own resume command"),
+        hint(key!('/'), "search", "Search titles; Enter searches events too"),
+        hint(key!('S'), "cass search", "Search the cass index on another machine"),
+        shown("Enter", "open", "Open the session"),
+        shown("1-5", "views", "Jump to a view"),
+        hint(key!('R'), "rescan", "Re-index the trace sources"),
+        hint(key!(Esc), "close", "Clear the search, else close traces"),
+    ]
+}
+
+/// The follow deck's keys. `Esc:back` leads so the way out always shows.
+pub(super) fn deck_hints() -> Vec<HintItem> {
+    vec![
+        hint(key!(Esc), "back", "Back to the board"),
+        hint(key!('?'), "keys", "This list"),
+        hint(key!(Tab), "next live", "Follow the next running session (Shift+Tab: previous)"),
+        hint(key!('J'), "jump", "Bring the session's terminal pane to the front"),
+        hint(key!('x'), "stop", "Stop its running turn (press twice)"),
+        hint(key!('s'), "steer", "Send it a message after its turn (Tab in the line interrupts)"),
+        hint(key!('S'), "interrupt", "Stop its turn, then send it a message"),
+        hint(key!('v'), "grok view", "Open the session in grok's view"),
+        hint(key!('f'), "subagent", "Follow the selected subagent"),
+        hint(key!('p'), "parent", "Follow the parent session"),
+        hint(key!('l'), "open call", "Show the selected call's body (h folds it)"),
+        hint(key!('e'), "error", "Next error"),
+        hint(key!('G'), "tail", "Back to the tail"),
+        shown("Enter", "inspect", "Inspect the selected row"),
+        hint(key!('o'), "events", "Open the session's events"),
+    ]
+}
+
+/// grok's trace view: keys traces adds over the scrollback's own (Ctrl+X lists those).
+pub(crate) fn trace_view_hints() -> Vec<HintItem> {
+    vec![
+        hint(key!(Esc), "back", "Back to traces"),
+        hint(key!(Tab), "next live", "The next running session (Shift+Tab: previous)"),
+        hint(key!('J'), "jump", "Bring the session's terminal pane to the front"),
+        hint(key!('x'), "stop", "Stop its running turn (press twice)"),
+        hint(key!('s'), "steer", "Send it a message after its turn (Tab in the line interrupts)"),
+        hint(key!('S'), "interrupt", "Stop its turn, then send it a message"),
+        hint(key!('?'), "keys", "This list"),
+        hint(key!(F(3)), "panel", "The side panel: this session's details, subagents and traces"),
+        hint(key!('y'), "copy", "Copy the selected block"),
+        shown("Enter", "open", "Open the selected block"),
+        shown("j/k", "nav", "Move between blocks"),
+        shown("Shift+l/h", "turn", "Next or previous turn"),
+        shown("Ctrl+x", "shortcuts", "Every scrollback shortcut"),
+    ]
+}
+
+/// A box over `area` listing `hints`, one per line: key, then what it does. Any key closes it.
+pub(crate) fn render_help(buf: &mut Buffer, area: Rect, title: &str, hints: &[HintItem], theme: &Theme) {
+    let keys: Vec<String> = hints.iter().map(|h| h.bar_key_display()).collect();
+    let key_w = keys.iter().map(|k| k.width()).max().unwrap_or(0);
+    let text_w = hints.iter().map(|h| h.description.as_deref().unwrap_or(&h.label).width()).max().unwrap_or(0);
+    let w = ((key_w + text_w + 7) as u16).min(area.width.saturating_sub(2));
+    let h = (hints.len() as u16 + 4).min(area.height.saturating_sub(1));
+    if w < 20 || h < 5 {
+        return;
+    }
+    let r = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
+    let bg = theme.bg_base;
+    ratatui::widgets::Clear.render(r, buf);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.selection_border).bg(bg))
+        .title(Span::styled(format!(" {title} "), Style::default().fg(theme.text_primary).bg(bg).add_modifier(Modifier::BOLD)))
+        .title_bottom(Span::styled(" any key closes ", theme.dim().bg(bg)))
+        .style(Style::default().bg(bg));
+    let inner = block.inner(r);
+    block.render(r, buf);
+    let text_room = (inner.width as usize).saturating_sub(key_w + 4);
+    for (i, (hint, key)) in hints.iter().zip(&keys).enumerate() {
+        let y = inner.y + 1 + i as u16;
+        if y >= inner.y + inner.height {
+            break;
+        }
+        let what = hint.description.as_deref().unwrap_or(&hint.label);
+        let line = Line::from(vec![
+            Span::styled(format!(" {key:<key_w$}  "), Style::default().fg(theme.accent_user).bg(bg).add_modifier(Modifier::BOLD)),
+            Span::styled(truncate_str(what, text_room), Style::default().fg(theme.text_primary).bg(bg)),
+        ]);
+        buf.set_line(inner.x, y, &line, inner.width);
+    }
+}

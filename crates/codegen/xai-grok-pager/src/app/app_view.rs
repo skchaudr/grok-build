@@ -3249,6 +3249,13 @@ impl AppView {
                 {
                     return outcome;
                 }
+                // Traces keys in its view (steer line, `?`, jump/stop/steer on a running session) come before Esc and Tab.
+                if let Event::Key(key) = ev
+                    && key.kind != KeyEventKind::Release
+                    && let Some(outcome) = self.agents.get_mut(&id).and_then(|a| a.trace_control_key(key))
+                {
+                    return outcome;
+                }
                 // A read-only past-session view: Esc goes back to the sessions list unless something layered on top wants it.
                 if let Event::Key(key) = ev
                     && key.kind != KeyEventKind::Release

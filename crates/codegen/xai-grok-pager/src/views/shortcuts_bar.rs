@@ -62,7 +62,7 @@ impl HintItem {
         self
     }
 
-    fn bar_key_display(&self) -> String {
+    pub(crate) fn bar_key_display(&self) -> String {
         bar_key_segments(self)
             .into_iter()
             .map(|seg| seg.text)

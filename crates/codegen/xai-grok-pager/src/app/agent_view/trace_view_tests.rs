@@ -594,3 +594,49 @@ fn agent_mut(app: &mut AppView) -> &mut AgentView {
     let ActiveView::Agent(id) = app.active_view else { panic!("agent view") };
     app.agents.get_mut(&id).unwrap()
 }
+
+fn parked(app: &mut AppView) -> &mut crate::views::traces_modal::TracesModalState {
+    match agent_mut(app).trace_return.as_mut() {
+        Some(ActiveModal::Traces { state }) => state,
+        _ => panic!("list parked"),
+    }
+}
+
+#[test]
+fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_its_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let press = |app: &mut AppView, code: KeyCode| app.handle_input(&Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    let j = KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE);
+    assert!(agent_mut(&mut app).trace_control_key(&j).is_none(), "on an ended session J stays the scrollback's next turn");
+
+    let mut me = row(&tmp);
+    me.status = xai_grok_traces::Status::Active;
+    me.pane = Some(xai_grok_traces::control::Pane::Rex { server: None, session: None, block: "b9".into() }.encode());
+    parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::new());
+    press(&mut app, KeyCode::Char('J'));
+    assert_eq!(parked(&mut app).ran_for_test(), [vec![vec!["rex".to_string(), "block".into(), "focus".into(), "b9".into()]]]);
+    press(&mut app, KeyCode::Char('x'));
+    let shown = draw(agent_mut(&mut app), 100);
+    assert!(shown.contains("x again stops"), "the status shows above the strip\n{shown}");
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(parked(&mut app).ran_for_test().len(), 2);
+
+    press(&mut app, KeyCode::Char('s'));
+    for c in "hi".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    let shown = draw(agent_mut(&mut app), 100);
+    assert!(shown.contains("(after its turn · Tab interrupts): hi"), "{shown}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "hi"].map(String::from));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(!matches!(press(&mut app, KeyCode::Esc), InputOutcome::Action(Action::TracesLeaveView)), "Esc drops the steer line first");
+    assert!(!parked(&mut app).steering() && agent(&app).trace_return.is_some());
+
+    press(&mut app, KeyCode::Char('?'));
+    let shown = draw(agent_mut(&mut app), 100);
+    assert!(shown.contains("Trace view keys") && shown.contains("Stop its running turn"), "{shown}");
+    press(&mut app, KeyCode::Char('k'));
+    assert!(!draw(agent_mut(&mut app), 100).contains("Trace view keys"), "any key closes it");
+}

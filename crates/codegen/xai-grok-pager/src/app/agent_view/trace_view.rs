@@ -36,3 +36,60 @@ impl AgentView {
         self.parked_traces()?.next_live(&self.trace_session_id()?, back)
     }
 }
+
+impl AgentView {
+    fn parked_traces_mut(&mut self) -> Option<&mut TracesModalState> {
+        match self.trace_return.as_mut()? {
+            ActiveModal::Traces { state } => Some(state.as_mut()),
+            _ => None,
+        }
+    }
+
+    /// Keys traces adds to its view: the steer line while typed, `?` for its keys, and on a running session `J` jump,
+    /// `x` stop, `s` steer, `S` interrupt (on an ended one `J` stays the scrollback's next turn). `None`: not one here.
+    pub(crate) fn trace_control_key(&mut self, key: &crossterm::event::KeyEvent) -> Option<crate::app::app_view::InputOutcome> {
+        use crate::app::app_view::InputOutcome;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        if self.trace_return.is_none()
+            || self.active_subagent.is_some()
+            || !self.is_bare_scrollback()
+            || !self.no_input_overlay_pending()
+            || self.side_panel.has_keys()
+        {
+            return None;
+        }
+        let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
+        let state = self.parked_traces_mut()?;
+        // The list's copy is current: the view's row was taken when it opened.
+        let row = row.map(|r| state.fresh(r));
+        if state.steering() {
+            return Some(state.steer_key(key));
+        }
+        if state.help {
+            state.help = false;
+            return Some(InputOutcome::Changed);
+        }
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return None;
+        }
+        if key.code == KeyCode::Char('?') {
+            state.help = true;
+            return Some(InputOutcome::Changed);
+        }
+        let live = row.as_ref().is_some_and(|r| r.status == xai_grok_traces::Status::Active);
+        if !live {
+            return None;
+        }
+        state.control_key(row, key, true)
+    }
+
+    /// The steer line being typed, or what the last jump, stop or steer said, for the row above the "Also live" strip.
+    pub(crate) fn trace_status_line(&self) -> Option<String> {
+        self.parked_traces()?.control_line()
+    }
+
+    /// `?` is up in this view.
+    pub(crate) fn trace_help(&self) -> bool {
+        self.parked_traces().is_some_and(|s| s.help)
+    }
+}

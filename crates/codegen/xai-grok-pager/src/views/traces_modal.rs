@@ -32,13 +32,16 @@ pub(super) use super::traces_body::{pretty, INPUT_KEYS, TEXT_KEYS};
 
 mod board;
 mod cass_search;
+mod control;
 mod deck;
+mod help;
 mod standalone;
 mod summaries;
 mod keys;
 mod live_list;
 mod render;
 
+pub(crate) use self::help::{render_help, trace_view_hints};
 pub use self::keys::*;
 pub use self::live_list::*;
 pub use self::render::*;
@@ -120,6 +123,10 @@ pub struct TracesModalState {
     copy_note: Option<String>,
     /// The row a first `r` armed: resuming in grok can start a model turn, so the second `r` does it.
     resume_armed: Option<String>,
+    /// Jump, stop and steer (`control.rs`).
+    ctl: control::Control,
+    /// `?`: the current screen's keys are shown; any key closes them.
+    pub(crate) help: bool,
     /// Index health problem (over cap, ...); shown red under the tabs.
     pub health: Option<String>,
     /// Hook receipts arrived within `RECEIPT_WINDOW_MS`.
@@ -483,6 +490,8 @@ impl TracesModalState {
             status_at: index.is_none().then(Instant::now),
             copy_note: None,
             resume_armed: None,
+            ctl: control::Control::default(),
+            help: false,
             index,
             health: None,
             live: false,
@@ -628,6 +637,7 @@ impl TracesModalState {
     /// and is applied by a later poll.
     fn poll_live_at(&mut self, now_ms: i64) -> bool {
         let mut redraw = self.expire_status();
+        redraw |= self.poll_control();
         if let Some(rx) = &self.inflight {
             match rx.try_recv() {
                 Ok(snap) => {
@@ -2009,6 +2019,11 @@ impl TracesModalState {
         let Some(row) = row else { return InputOutcome::Unchanged };
         if let Some(host) = &row.host {
             return InputOutcome::Action(Action::TracesNotice { text: format!("remote session on {host}: resume it there") });
+        }
+        if row.status == Status::Active {
+            // Its harness is still writing the session: a resume would be a second writer.
+            self.set_status("running now: resuming would start a second writer · J jumps to it");
+            return InputOutcome::Changed;
         }
         match resume_action(&row) {
             Some(ResumeAction::InPager(t)) if self.resume_armed.take().as_deref() == Some(row.id.as_str()) => {

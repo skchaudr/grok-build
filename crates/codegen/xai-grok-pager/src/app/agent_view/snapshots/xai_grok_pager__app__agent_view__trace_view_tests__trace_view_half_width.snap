@@ -39,4 +39,4 @@ expression: "draw(app.agents.get_mut(&id).unwrap(), 50)"
 
 
 
-  Esc:back  │  y:copy  │  Enter:open  │  j/k:nav
+  Esc:back  │  ?:keys  │  y:copy  │  j/k:nav
