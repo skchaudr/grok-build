@@ -628,7 +628,7 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
         press(&mut app, KeyCode::Char(c));
     }
     let shown = draw(agent_mut(&mut app), 100);
-    assert!(shown.contains("(after its turn · Tab interrupts): hi"), "{shown}");
+    assert!(shown.contains("steer") && shown.contains(": hi"), "{shown}");
     press(&mut app, KeyCode::Enter);
     assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "--", "hi"].map(String::from));
     press(&mut app, KeyCode::Char('s'));

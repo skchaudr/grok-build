@@ -89,7 +89,7 @@ pub(super) fn next_local(agents: &[SessionRow], current: &str, back: bool) -> Op
 
 pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome {
     let root = state.follow_view.as_ref().map(|f| f.root.clone());
-    if let Some(out) = state.control_key(root, key, true) {
+    if let Some(out) = state.control_key(root, key) {
         return out;
     }
     match key.code {

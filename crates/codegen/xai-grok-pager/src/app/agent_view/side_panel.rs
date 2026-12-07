@@ -273,6 +273,7 @@ impl AgentView {
                     }
                     return state.steer_text(row, text);
                 }
+                self.side_panel.ask_restore(text, "no session to steer here".into());
             }
             Event::Open(id) => {
                 let index = xai_grok_traces::TraceIndex::open(&xai_grok_traces::default_db_path())

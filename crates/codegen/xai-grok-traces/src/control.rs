@@ -147,12 +147,6 @@ fn native_session(row: &SessionRow) -> Option<String> {
     row.file_path.file_stem()?.to_str().map(str::to_string)
 }
 
-/// Whether typing into the session's pane reaches the agent: Claude's TUI and the grok pager read Esc as stop and a
-/// typed line as the next message.
-fn pane_steerable(row: &SessionRow) -> bool {
-    matches!(row.source.as_str(), "claude" | "grok")
-}
-
 /// Launchers that run the harness outside any terminal: a pane in its environment is the launcher's, not its input.
 const NO_PANE_VIA: [&str; 3] = ["zed", "cursor", "bb"];
 
@@ -171,9 +165,6 @@ pub fn owner_of(row: &SessionRow, acpx: &AcpxIndex) -> Owner {
         let from = row.via.as_deref().map(|v| format!(" (started from {v})")).unwrap_or_default();
         return Owner::ReadOnly(format!("no acpx session or terminal pane recorded{from}"));
     };
-    if !pane_steerable(row) {
-        return Owner::ReadOnly(format!("{} does not take typed messages from traces", crate::source_label(&row.source)));
-    }
     Owner::Pane(pane)
 }
 
@@ -197,16 +188,24 @@ pub fn harness_running(row: &SessionRow) -> bool {
     }
 }
 
-/// Whether the harness recorded for `row` on this machine runs headless, from its argv.
+/// Whether the harness recorded for `row` on this machine runs headless, from its argv. An argv that cannot be read
+/// (no permission, the process gone, no pid) counts as headless: typing goes only where it is known to be read.
 pub fn harness_headless(row: &SessionRow) -> bool {
-    row.harness_pid.and_then(crate::live::proc_argv).is_some_and(|argv| headless_argv(&argv))
+    row.harness_pid.and_then(crate::live::proc_argv).is_none_or(|argv| headless_argv(&argv))
 }
 
-/// `claude -p`, stream-json (the SDK and ACP adapters), `grok -p`, `grok agent stdio`.
+/// Flags that make a harness one-shot or machine-driven: Claude's `-p` and stream-json (the SDK and ACP adapters),
+/// grok's `-p`/`--single`/`--print` and `--prompt-json`/`--prompt-file`.
+const HEADLESS_FLAGS: [&str; 8] = ["-p", "--print", "--single", "--prompt-json", "--prompt-file", "--input-format", "--output-format", "--sdk-url"];
+/// Subcommands that serve a protocol instead of a terminal (`grok agent stdio|headless|serve`).
+const HEADLESS_SUBCOMMANDS: [&str; 3] = ["stdio", "headless", "serve"];
+
 pub fn headless_argv(argv: &[String]) -> bool {
     let args = argv.get(1..).unwrap_or_default();
-    args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "--input-format" | "--output-format" | "--sdk-url" | "stdio"))
-        || args.iter().any(|a| a.starts_with("--print=") || a.starts_with("--input-format=") || a.starts_with("--output-format="))
+    let flag = |a: &str| HEADLESS_FLAGS.iter().any(|f| a == *f || a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')));
+    args.iter().any(|a| flag(a))
+        || args.windows(2).any(|w| w[0] == "agent" && HEADLESS_SUBCOMMANDS.contains(&w[1].as_str()))
+        || args.iter().any(|a| a == "stdio")
 }
 
 /// What the user asked for.
@@ -216,10 +215,14 @@ pub enum Act {
     Jump,
     /// End the running turn.
     Stop,
-    /// A message for after the running turn (acpx queues it; a pane takes it as typed).
+    /// A message for the running turn. A pane takes it as typed, mid-turn where the harness reads input then; acpx
+    /// can only queue it after the turn (ACP has no mid-turn input), see [`steer_word`].
     Steer(String),
-    /// Stop the running turn, then send the message.
-    Interrupt(String),
+}
+
+/// What a steer does through `owner`: "steer" into a pane, "queue" through acpx (`prompt --no-wait` queues).
+pub fn steer_word(owner: &Owner) -> &'static str {
+    if matches!(owner, Owner::Acpx(_)) { "queue" } else { "steer" }
 }
 
 /// How to carry out an act.
@@ -327,9 +330,9 @@ pub fn plan(owner: &Owner, act: &Act, live: Liveness, ssh_target: Option<&str>) 
             return Err("the session is not running: its harness process has exited or was never recorded".into());
         }
         if live.headless {
-            return Err("it runs headless (-p, stream-json or stdio): its terminal is not its input".into());
+            return Err("it runs headless (-p, stream-json, stdio) or its command line cannot be read: its terminal may not be its input".into());
         }
-        if live.waiting && matches!(act, Act::Steer(_) | Act::Interrupt(_)) {
+        if live.waiting && matches!(act, Act::Steer(_)) {
             return Err("it waits on a permission card: Enter would answer it · J jumps to it".into());
         }
     }
@@ -341,11 +344,9 @@ pub fn plan(owner: &Owner, act: &Act, live: Liveness, ssh_target: Option<&str>) 
         }
         (Owner::Acpx(a), Act::Stop) => vec![acpx_cmd(a, "cancel", &[])],
         (Owner::Acpx(a), Act::Steer(t)) => vec![acpx_cmd(a, "prompt", &["--no-wait", "--", t])],
-        (Owner::Acpx(a), Act::Interrupt(t)) => vec![acpx_cmd(a, "cancel", &[]), acpx_cmd(a, "prompt", &["--no-wait", "--", t])],
         (Owner::Pane(p), Act::Jump) => pane_jump(p)?,
         (Owner::Pane(p), Act::Stop) => pane_stop(p),
         (Owner::Pane(p), Act::Steer(t)) => pane_type(p, t),
-        (Owner::Pane(p), Act::Interrupt(t)) => [pane_stop(p), pane_type(p, t)].concat(),
     };
     match ssh_target {
         None => Ok(Plan::Run(cmds)),
@@ -368,11 +369,16 @@ pub enum Ran {
 /// How long one command may run before it is left to finish.
 pub const RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Run a plan's commands in order; the first failure stops it.
+/// How long a command before the last may take: the next one depends on it (Enter after the text, prompt after
+/// cancel), so it is waited for, up to this, then killed.
+pub const STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Run a plan's commands in order; the first failure stops it. Only the last command may be left running.
 pub fn run(cmds: &[Vec<String>]) -> Result<Ran, String> {
     use std::io::Read;
-    for c in cmds {
+    for (i, c) in cmds.iter().enumerate() {
         let Some((bin, args)) = c.split_first() else { continue };
+        let last = i + 1 == cmds.len();
         let mut child = std::process::Command::new(bin)
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -380,24 +386,34 @@ pub fn run(cmds: &[Vec<String>]) -> Result<Ran, String> {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("{bin}: {e}"))?;
-        let deadline = std::time::Instant::now() + RUN_WAIT;
+        // Drained on its own thread, so a chatty command never blocks on a full pipe.
+        let stderr = child.stderr.take().map(|mut e| {
+            std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = e.read_to_string(&mut s);
+                s
+            })
+        });
+        let deadline = std::time::Instant::now() + if last { RUN_WAIT } else { STEP_WAIT };
         let status = loop {
             match child.try_wait().map_err(|e| format!("{bin}: {e}"))? {
                 Some(status) => break status,
-                None if std::time::Instant::now() >= deadline => {
+                None if std::time::Instant::now() >= deadline && last => {
                     // Reap it when it ends, so it leaves no zombie.
                     std::thread::spawn(move || child.wait());
                     return Ok(Ran::StillRunning);
+                }
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{bin} took over {}s; the rest was not run", STEP_WAIT.as_secs()));
                 }
                 None => std::thread::park_timeout(std::time::Duration::from_millis(50)),
             }
         };
         if !status.success() {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = e.read_to_string(&mut err);
-            }
-            let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+            let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
             return Err(format!("{bin} failed ({}): {err}", status.code().map_or("signal".into(), |c| c.to_string())));
         }
     }
@@ -443,8 +459,7 @@ mod tests {
         assert_eq!(owner_of(&row("claude", Some(&pane)), &acpx).badge(), "acpx");
         assert_eq!(owner_of(&row("claude", Some(&pane)), &AcpxIndex::default()).badge(), "rex");
         assert_eq!(owner_of(&row("grok", Some(&pane)), &AcpxIndex::default()).badge(), "rex");
-        let Owner::ReadOnly(why) = owner_of(&row("pi", Some(&pane)), &AcpxIndex::default()) else { panic!() };
-        assert!(why.contains("Pi"), "{why}");
+        assert_eq!(owner_of(&row("pi", Some(&pane)), &AcpxIndex::default()).badge(), "rex", "any harness in a pane");
         let mut cursor = row("cursor", None);
         cursor.via = Some("cursor".into());
         let Owner::ReadOnly(why) = owner_of(&cursor, &AcpxIndex::default()) else { panic!() };
@@ -468,10 +483,7 @@ mod tests {
         let with = |rest: &[&str]| [&base[..], rest].concat().iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(plan(&o, &Act::Stop, idle, None), Ok(Plan::Run(vec![with(&["cancel", "-s", "rev"])])));
         assert_eq!(plan(&o, &Act::Steer("hi".into()), idle, None), Ok(Plan::Run(vec![with(&["prompt", "-s", "rev", "--no-wait", "--", "hi"])])));
-        assert_eq!(
-            plan(&o, &Act::Interrupt("hi".into()), idle, None),
-            Ok(Plan::Run(vec![with(&["cancel", "-s", "rev"]), with(&["prompt", "-s", "rev", "--no-wait", "--", "hi"])]))
-        );
+        assert_eq!(steer_word(&o), "queue", "acpx queues after the turn; it cannot steer one");
         assert!(plan(&o, &Act::Jump, idle, None).unwrap_err().contains("no terminal"));
     }
 
@@ -482,10 +494,10 @@ mod tests {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(plan(&o, &Act::Jump, LIVE, None), Ok(Plan::Run(vec![v(&["rex", "block", "focus", "-s", "s", "b"])])));
         assert_eq!(plan(&o, &Act::Stop, LIVE, None), Ok(Plan::Run(vec![v(&["rex", "send-key", "-b", "b", "escape"])])));
+        assert_eq!(steer_word(&o), "steer");
         assert_eq!(
-            plan(&o, &Act::Interrupt("-s build ls".into()), LIVE, None),
+            plan(&o, &Act::Steer("-s build ls".into()), LIVE, None),
             Ok(Plan::Run(vec![
-                v(&["rex", "send-key", "-b", "b", "escape"]),
                 v(&["rex", "send", "-b", "b", "--", "-s build ls"]),
                 v(&["rex", "send-key", "-b", "b", "enter"]),
             ])),
@@ -495,9 +507,8 @@ mod tests {
         assert!(plan(&herdr, &Act::Jump, LIVE, None).is_err(), "herdr cannot focus by id");
         // herdr's pane id is positional (`herdr pane send-text <PANE_ID> <TEXT>`).
         assert_eq!(
-            plan(&herdr, &Act::Interrupt("-x".into()), LIVE, None),
+            plan(&herdr, &Act::Steer("-x".into()), LIVE, None),
             Ok(Plan::Run(vec![
-                v(&["herdr", "pane", "send-keys", "w1:p2", "Escape"]),
                 v(&["herdr", "pane", "send-text", "w1:p2", "--", "-x"]),
                 v(&["herdr", "pane", "send-keys", "w1:p2", "Enter"]),
             ]))
@@ -517,7 +528,6 @@ mod tests {
         assert!(headless.contains("headless"), "{headless}");
         let card = Liveness { waiting: true, ..LIVE };
         assert!(plan(&o, &steer, card, None).unwrap_err().contains("permission card"), "Enter would answer the card");
-        assert!(plan(&o, &Act::Interrupt("hi".into()), card, None).is_err());
         assert!(plan(&o, &Act::Stop, card, None).is_ok(), "Esc on a card dismisses it, which is a stop");
         assert!(plan(&o, &Act::Jump, card, None).is_ok(), "jumping there is how the card gets answered");
     }
@@ -525,10 +535,22 @@ mod tests {
     #[test]
     fn headless_harnesses_are_told_by_their_argv() {
         let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        for h in ["claude -p hi", "claude --print", "claude --output-format stream-json --input-format stream-json", "grok agent stdio", "grok -p x", "claude --output-format=json"] {
+        for h in [
+            "claude -p hi",
+            "claude --print",
+            "claude --output-format stream-json --input-format stream-json",
+            "grok agent stdio",
+            "grok agent headless",
+            "grok agent serve",
+            "grok -p x",
+            "grok --single x",
+            "grok --prompt-json {}",
+            "grok --prompt-file=q.json",
+            "claude --output-format=json",
+        ] {
             assert!(headless_argv(&a(h)), "{h}");
         }
-        for t in ["claude", "claude --resume abc", "grok", "claude --model opus", "-p"] {
+        for t in ["claude", "claude --resume abc", "grok", "claude --model opus", "-p", "grok --singles"] {
             assert!(!headless_argv(&a(t)), "{t}");
         }
     }
@@ -553,11 +575,17 @@ mod tests {
     #[test]
     fn run_stops_at_the_first_failure_and_leaves_a_slow_command_running() {
         let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let sh = |script: &str| vec!["sh".to_string(), "-c".into(), script.into()];
         assert_eq!(run(&[a("true"), a("true")]), Ok(Ran::Done));
-        let err = run(&[a("sh -c exit_3"), a("true")]).unwrap_err();
-        assert!(err.starts_with("sh failed"), "{err}");
+        let tmp = tempfile::tempdir().unwrap();
+        let mark = tmp.path().join("ran");
+        let err = run(&[sh("echo nope >&2; exit 3"), vec!["touch".into(), mark.display().to_string()]]).unwrap_err();
+        assert_eq!(err, "sh failed (3): nope");
+        assert!(!mark.exists(), "the rest is skipped after a failure");
+        // A command that writes more than a pipe holds still finishes.
+        assert_eq!(run(&[sh("head -c 200000 /dev/zero >&2")]), Ok(Ran::Done));
         let t = std::time::Instant::now();
-        assert_eq!(run(&[a("sleep 30")]), Ok(Ran::StillRunning));
+        assert_eq!(run(&[a("sleep 30")]), Ok(Ran::StillRunning), "the last command is left to finish");
         assert!(t.elapsed() < RUN_WAIT + std::time::Duration::from_secs(2));
     }
 

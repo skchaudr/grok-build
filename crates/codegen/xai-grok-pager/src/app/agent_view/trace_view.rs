@@ -46,7 +46,7 @@ impl AgentView {
     }
 
     /// Keys traces adds to its view: the steer line while typed, `?` for its keys, and on a running session `J` jump,
-    /// `x` stop, `s` steer, `S` interrupt (on an ended one `J` stays the scrollback's next turn). `None`: not one here.
+    /// `x` stop, `s` steer (on an ended one `J` stays the scrollback's next turn). `None`: not one here.
     pub(crate) fn trace_control_key(&mut self, key: &crossterm::event::KeyEvent) -> Option<crate::app::app_view::InputOutcome> {
         use crate::app::app_view::InputOutcome;
         use crossterm::event::{KeyCode, KeyModifiers};
@@ -62,6 +62,7 @@ impl AgentView {
         let state = self.parked_traces_mut()?;
         // The list's copy is current: the view's row was taken when it opened.
         let row = row.map(|r| state.fresh(r));
+        state.disarm_stop(key);
         if state.steering() {
             return Some(state.steer_key(key));
         }
@@ -76,11 +77,12 @@ impl AgentView {
             state.help = true;
             return Some(InputOutcome::Changed);
         }
-        let live = row.as_ref().is_some_and(|r| r.status == xai_grok_traces::Status::Active);
-        if !live {
+        // Running, open in acpx, or recently written: the same rows the list badges. Otherwise `J` stays the
+        // scrollback's next turn.
+        if !row.as_ref().is_some_and(|r| state.owner(r).is_some()) {
             return None;
         }
-        state.control_key(row, key, true)
+        state.control_key(row, key)
     }
 
     /// The steer line being typed, or what the last jump, stop or steer said, for the row above the "Also live" strip.

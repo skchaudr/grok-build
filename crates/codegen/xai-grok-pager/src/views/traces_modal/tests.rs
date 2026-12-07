@@ -2704,6 +2704,35 @@ fn a_session_on_a_permission_card_is_not_typed_into_but_can_be_jumped_to_and_sto
 }
 
 #[test]
+fn a_permission_card_is_read_from_the_sessions_receipts_without_the_live_screen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let t = home.join(".claude/projects/-w/c1.jsonl");
+    std::fs::create_dir_all(t.parent().unwrap()).unwrap();
+    std::fs::write(&t, "{\"type\":\"user\",\"timestamp\":\"2026-10-01T00:00:00Z\",\"cwd\":\"/w\",\"sessionId\":\"c1\",\"message\":{\"role\":\"user\",\"content\":\"task\"}}\n").unwrap();
+    // The index skips files under its own folder: it lives beside the home, not above it.
+    let mut idx = TraceIndex::open(&tmp.path().join("idx/t.sqlite")).unwrap();
+    let root = xai_grok_traces::Root { id: "claude".into(), source: "claude".into(), path: home.join(".claude/projects"), format: xai_grok_traces::Format::Jsonl, file_name: None };
+    idx.scan(&[root]).unwrap();
+    let mut row = idx.list_sessions(&xai_grok_traces::SessionFilter { source: Some("claude".into()), ..Default::default() }).unwrap().into_iter().next().expect("indexed");
+    for (at_ms, event) in [(1, "UserPromptSubmit"), (2, "PermissionRequest")] {
+        let r = xai_grok_traces::Receipt { at_ms, source: "claude".into(), event: event.into(), session_id: Some(row.id.clone()), ..Default::default() };
+        idx.record_receipt(&r).unwrap();
+    }
+    let rex = rex_row(&row.id, "claude");
+    (row.pane, row.harness_pid, row.status) = (rex.pane, rex.harness_pid, Status::Active);
+    let mut state = TracesModalState::open(Some(idx));
+    state.mode = Mode::List;
+    state.set_shown_for_test(vec![row], HashMap::new());
+    assert!(state.live_rows.is_empty(), "the board, not the Live screen");
+    press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Char('y'));
+    press(&mut state, KeyCode::Enter);
+    assert!(state.ctl.ran.is_empty(), "Enter would have answered the card: {:?}", state.ctl.ran);
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
+}
+
+#[test]
 fn the_first_x_is_disarmed_by_any_other_key_and_a_held_x_never_stops() {
     let mut state = TracesModalState::open(None);
     state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
@@ -2755,19 +2784,20 @@ fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
     for c in "go on".chars() {
         press(&mut state, KeyCode::Char(c));
     }
-    assert!(screen(&mut state, 100, 12).contains("steer claude:a (after its turn · Tab interrupts): go on"));
+    assert!(screen(&mut state, 100, 12).contains("steer claude:a: go on"));
     press(&mut state, KeyCode::Enter);
     assert_eq!(state.ctl.ran[2], [argv(&["rex", "send", "-b", "b1", "--", "go on"]), argv(&["rex", "send-key", "-b", "b1", "enter"])]);
     assert!(!state.steering());
 
     press(&mut state, KeyCode::Char('s'));
-    press(&mut state, KeyCode::Char('!'));
-    press(&mut state, KeyCode::Tab);
-    press(&mut state, KeyCode::Enter);
-    assert_eq!(state.ctl.ran[3][0], argv(&["rex", "send-key", "-b", "b1", "escape"]), "Tab in the line interrupts first");
-    press(&mut state, KeyCode::Char('s'));
     press(&mut state, KeyCode::Esc);
-    assert!(!state.steering() && state.ctl.ran.len() == 4, "Esc drops the line");
+    assert!(!state.steering() && state.ctl.ran.len() == 3, "Esc drops the line");
+    // Any harness in a pane is steered the same way: typed text and Enter is its input.
+    state.set_shown_for_test(vec![rex_row("codex:a", "codex")], HashMap::new());
+    press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Char('k'));
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran[3][0], argv(&["rex", "send", "-b", "b1", "--", "k"]), "{:?}", state.status);
 }
 
 #[test]

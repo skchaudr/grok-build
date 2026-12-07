@@ -384,7 +384,7 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
         Some(It::Row { row, .. }) => Some(row.clone()),
         _ => None,
     };
-    if let Some(out) = state.control_key(selected, key, false) {
+    if let Some(out) = state.control_key(selected, key) {
         return out;
     }
     let b = state.board.as_mut().expect("board");

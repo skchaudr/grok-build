@@ -20,8 +20,8 @@ const STOP_ARM: Duration = Duration::from_secs(3);
 pub(crate) struct Steer {
     pub row: SessionRow,
     pub text: String,
-    /// `S` (or Tab in the line): stop the running turn first.
-    pub interrupt: bool,
+    /// "steer" or "queue" (acpx), see [`control::steer_word`].
+    pub word: &'static str,
 }
 
 pub(crate) struct Control {
@@ -77,7 +77,6 @@ fn act_word(act: &Act) -> &'static str {
         Act::Jump => "jumped to",
         Act::Stop => "stopped",
         Act::Steer(_) => "sent to",
-        Act::Interrupt(_) => "interrupted",
     }
 }
 
@@ -88,15 +87,31 @@ impl TracesModalState {
             return None;
         }
         let owner = control::owner_of(row, &self.ctl.acpx);
-        let shown = matches!(owner, Owner::Acpx(_)) || row.status == Status::Active || self.running(row);
+        // A recently written row with no pid recorded still shows who could act; one whose recorded pid is gone does not.
+        let unknown = row.status == Status::Active && (row.harness_pid.is_none() || row.host.is_some());
+        let shown = matches!(owner, Owner::Acpx(_)) || unknown || self.running(row);
         shown.then_some(owner)
     }
 
-    /// Whether `row`'s harness is alive: by its pid on this machine, by its machine's live list elsewhere.
+    /// Whether `row`'s harness is alive and still on this session: on this machine by its pid, with no newer session
+    /// of the same process in the list (after `/clear` or a resume in one Claude, the older rows are not it any
+    /// more); on another machine by its live list, else by having been written recently.
     pub(crate) fn running(&self, row: &SessionRow) -> bool {
         match &row.host {
-            None => control::harness_running(row),
-            Some(host) => self.remote_live.values().any(|rl| rl.rows.iter().any(|r| r.session_id == row.id && r.host.as_deref() == Some(host))),
+            None => {
+                let newer = |o: &SessionRow| {
+                    o.id != row.id
+                        && o.host.is_none()
+                        && o.harness_pid == row.harness_pid
+                        && o.harness_start == row.harness_start
+                        && o.updated_at > row.updated_at
+                };
+                control::harness_running(row) && !self.shown_roots.iter().any(newer)
+            }
+            Some(host) => {
+                row.status == Status::Active
+                    || self.remote_live.values().any(|rl| rl.rows.iter().any(|r| r.session_id == row.id && r.host.as_deref() == Some(host)))
+            }
         }
     }
 
@@ -105,13 +120,31 @@ impl TracesModalState {
         self.live_rows.iter().chain(self.remote_live.values().flat_map(|rl| rl.rows.iter())).find(|r| r.session_id == id)
     }
 
-    /// What acting on `row` needs to know about its harness. Headless is read from the process here only.
-    fn liveness(&self, row: &SessionRow) -> Liveness {
+    /// What acting on `row` needs to know about its harness. `full` (about to act) reads the process's argv and the
+    /// session's receipts for a permission card; a check for display does neither.
+    fn liveness(&self, row: &SessionRow, full: bool) -> Liveness {
         let running = self.running(row);
         Liveness {
             running,
-            headless: running && row.host.is_none() && control::harness_headless(row),
-            waiting: self.live_row(&row.id).is_some_and(|r| r.state == LiveState::Waiting),
+            headless: full && running && row.host.is_none() && control::harness_headless(row),
+            waiting: if full { self.waiting(row) } else { self.live_row(&row.id).is_some_and(|r| r.state == LiveState::Waiting) },
+        }
+    }
+
+    /// Whether `row` waits on a permission card: its current turn's receipts folded now (this machine), else the
+    /// live list's row (another machine, or no index).
+    fn waiting(&self, row: &SessionRow) -> bool {
+        let folded = (row.host.is_none())
+            .then_some(self.index.as_ref())
+            .flatten()
+            .and_then(|idx| idx.turn_receipts(&row.id).ok())
+            .and_then(|receipts| {
+                let strict = xai_grok_traces::live::strict_ids(&row.source);
+                xai_grok_traces::live::fold_session(&row.source, row, &receipts, &[], now_ms(), strict).row
+            });
+        match folded {
+            Some(r) => r.state == LiveState::Waiting,
+            None => self.live_row(&row.id).is_some_and(|r| r.state == LiveState::Waiting),
         }
     }
 
@@ -121,13 +154,13 @@ impl TracesModalState {
         found.cloned().unwrap_or(row)
     }
 
-    /// `J`, `x`, `s` and (when `interrupt_key`) `S` on `row`. `None`: not one of those keys.
-    pub(crate) fn control_key(&mut self, row: Option<SessionRow>, key: &KeyEvent, interrupt_key: bool) -> Option<InputOutcome> {
+    /// `J` jump, `x` stop, `s` steer on `row`. `None`: not one of those keys.
+    pub(crate) fn control_key(&mut self, row: Option<SessionRow>, key: &KeyEvent) -> Option<InputOutcome> {
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return None;
         }
         let code = key.code;
-        if !matches!(code, KeyCode::Char('J' | 'x' | 's')) && !(interrupt_key && code == KeyCode::Char('S')) {
+        if !matches!(code, KeyCode::Char('J' | 'x' | 's')) {
             return None;
         }
         let Some(row) = row else { return Some(InputOutcome::Unchanged) };
@@ -139,17 +172,18 @@ impl TracesModalState {
             // A held key repeats: only a fresh press arms or fires.
             KeyCode::Char('x') if key.kind == KeyEventKind::Repeat => InputOutcome::Unchanged,
             KeyCode::Char('x') if armed => self.act(&row, Act::Stop),
-            KeyCode::Char('x') => match self.check(&row, &Act::Stop) {
+            KeyCode::Char('x') => match self.check(&row, &Act::Stop, false) {
                 Err(why) => self.say(why),
                 Ok(_) => {
                     self.ctl.armed_stop = Some((row.id.clone(), Instant::now()));
                     self.say(format!("x again stops {}'s running turn", clean_name(&row)))
                 }
             },
-            _ => match self.check(&row, &Act::Steer(String::new())) {
+            _ => match self.check(&row, &Act::Steer(String::new()), false) {
                 Err(why) => self.say(why),
                 Ok(_) => {
-                    self.ctl.steer = Some(Steer { row, text: String::new(), interrupt: code == KeyCode::Char('S') });
+                    let word = self.owner(&row).map_or("steer", |o| control::steer_word(&o));
+                    self.ctl.steer = Some(Steer { row, text: String::new(), word });
                     InputOutcome::Changed
                 }
             },
@@ -157,14 +191,14 @@ impl TracesModalState {
     }
 
     /// Any key but `x` disarms a first `x`.
-    pub(super) fn disarm_stop(&mut self, key: &KeyEvent) {
+    pub(crate) fn disarm_stop(&mut self, key: &KeyEvent) {
         if key.code != KeyCode::Char('x') {
             self.ctl.armed_stop = None;
         }
     }
 
-    /// Whether `act` can be done on `row`, without running anything.
-    fn check(&self, row: &SessionRow, act: &Act) -> Result<Plan, String> {
+    /// Whether `act` can be done on `row`, without running anything. `full`: about to act (see [`Self::liveness`]).
+    fn check(&self, row: &SessionRow, act: &Act, full: bool) -> Result<Plan, String> {
         let owner = self.owner(row).ok_or_else(|| {
             if row.parent_id.is_some() { "a subagent: act on the session that started it" } else { "the session is not running" }.to_string()
         })?;
@@ -172,11 +206,11 @@ impl TracesModalState {
             Some(_) => Some(self.target_for(row).ok_or("no ssh target for its machine")?),
             None => None,
         };
-        control::plan(&owner, act, self.liveness(row), target.as_deref())
+        control::plan(&owner, act, self.liveness(row, full), target.as_deref())
     }
 
     fn act(&mut self, row: &SessionRow, act: Act) -> InputOutcome {
-        match self.check(row, &act) {
+        match self.check(row, &act, true) {
             Err(why) => self.say(why),
             Ok(Plan::Copy(text)) => {
                 // The copy's own result is said by the clipboard path; this names what it was for.
@@ -212,21 +246,19 @@ impl TracesModalState {
         InputOutcome::Changed
     }
 
-    /// Keys while the steer line is open: Enter sends, Tab flips queue/interrupt, Esc drops it.
+    /// Keys while the steer line is open: Enter sends, Esc drops it.
     pub(crate) fn steer_key(&mut self, key: &KeyEvent) -> InputOutcome {
         let Some(steer) = self.ctl.steer.as_mut() else { return InputOutcome::Unchanged };
         match key.code {
             KeyCode::Esc => self.ctl.steer = None,
-            KeyCode::Tab | KeyCode::BackTab => steer.interrupt = !steer.interrupt,
             KeyCode::Enter => {
                 let steer = self.ctl.steer.take().expect("steer");
                 let text = steer.text.trim().to_string();
                 if text.is_empty() {
                     return InputOutcome::Changed;
                 }
-                let act = if steer.interrupt { Act::Interrupt(text) } else { Act::Steer(text) };
                 let row = self.fresh(steer.row);
-                return self.act(&row, act);
+                return self.act(&row, Act::Steer(text));
             }
             _ if edit_line(&mut steer.text, key) => {}
             _ => return InputOutcome::Unchanged,
@@ -234,7 +266,7 @@ impl TracesModalState {
         InputOutcome::Changed
     }
 
-    /// Steer from the F3 panel's input: queued after the running turn.
+    /// Steer from the F3 panel's input (queued after the turn when the owner is acpx).
     pub(crate) fn steer_text(&mut self, row: SessionRow, text: String) -> InputOutcome {
         let row = self.fresh(row);
         self.ctl.refresh_acpx(ACPX_KEY_TTL);
@@ -250,7 +282,7 @@ impl TracesModalState {
 
     /// Why steering `row` cannot work, when it cannot.
     pub(crate) fn steer_block(&self, row: &SessionRow) -> Option<String> {
-        self.check(&self.fresh(row.clone()), &Act::Steer(String::new())).err()
+        self.check(&self.fresh(row.clone()), &Act::Steer(String::new()), false).err()
     }
 
     /// The subagents the list holds for `id`.
@@ -267,11 +299,11 @@ impl TracesModalState {
         self.ctl.steer.is_some()
     }
 
-    /// The steer line as drawn: `steer <name> (queued · Tab interrupts): text▏`.
+    /// The steer line as drawn: `steer <name>: text▏`, or `queue <name> (after its turn, via acpx): text▏`.
     pub(crate) fn steer_line(&self) -> Option<String> {
         let s = self.ctl.steer.as_ref()?;
-        let how = if s.interrupt { "stops its turn first · Tab queues" } else { "after its turn · Tab interrupts" };
-        Some(format!("steer {} ({how}): {}▏", clean_name(&s.row), s.text))
+        let how = if s.word == "queue" { " (after its turn, via acpx)" } else { "" };
+        Some(format!("{} {}{how}: {}▏", s.word, clean_name(&s.row), s.text))
     }
 
     /// What the status row shows: the steer line while typed, else the status.

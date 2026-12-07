@@ -187,7 +187,14 @@ pub fn proc_argv(pid: i64) -> Option<Vec<String>> {
     Some(parse_procargs2(&buf))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub fn proc_argv(pid: i64) -> Option<Vec<String>> {
+    let pid32 = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+    let raw = std::fs::read(format!("/proc/{pid32}/cmdline")).ok().filter(|b| !b.is_empty())?;
+    Some(raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn proc_argv(_pid: i64) -> Option<Vec<String>> {
     None
 }
