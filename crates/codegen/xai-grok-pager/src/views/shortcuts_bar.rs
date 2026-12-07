@@ -259,35 +259,21 @@ impl Widget for ShortcutsBar<'_> {
         let effective = compute_effective_hints(self.hints, self.compact.as_ref());
 
         for (i, hint) in effective.iter().enumerate() {
+            // A hint is drawn whole or not at all: no key left hanging without its label.
+            let sep_width: u16 = if i > 0 { 5 } else { 0 };
+            let key_width = hint.bar_key_display().width() as u16;
+            let action_width = hint.label.width() as u16;
+            if x + sep_width + key_width + 1 + action_width > area.x + area.width {
+                break;
+            }
             if i > 0 {
-                let sep = Span::styled("  │  ", sep_style);
-                let sep_width = 5u16;
-                if x + sep_width > area.x + area.width {
-                    break;
-                }
-                buf.set_span(x, area.y, &sep, sep_width);
+                buf.set_span(x, area.y, &Span::styled("  │  ", sep_style), sep_width);
                 x += sep_width;
             }
-
-            let key_width = hint.bar_key_display().width() as u16;
-            if x + key_width > area.x + area.width {
-                break;
-            }
             x = paint_hint_keys(buf, x, area.y, hint, key_style, action_style);
-
-            let colon = Span::styled(":", action_style);
-            if x + 1 > area.x + area.width {
-                break;
-            }
-            buf.set_span(x, area.y, &colon, 1);
+            buf.set_span(x, area.y, &Span::styled(":", action_style), 1);
             x += 1;
-
-            let action_span = Span::styled(hint.label.as_ref(), action_style);
-            let action_width = hint.label.width() as u16;
-            if x + action_width > area.x + area.width {
-                break;
-            }
-            buf.set_span(x, area.y, &action_span, action_width);
+            buf.set_span(x, area.y, &Span::styled(hint.label.as_ref(), action_style), action_width);
             x += action_width;
         }
 
@@ -410,6 +396,22 @@ mod tests {
         let out = compute_effective_hints(&hints, Some(&cfg));
         assert_eq!(out.len(), 1);
         assert_eq!(out.first().map(|h| h.label.as_ref()), Some("shortcuts"));
+    }
+
+    #[test]
+    fn a_hint_that_does_not_fit_is_left_out_whole() {
+        let hints = vec![h("follow", key!('f')), h("copy resume", key!('y'))];
+        // "f:follow" is 8 wide, the separator 5, "y:copy resume" 13: 20 columns fit the first and part of the second.
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        ShortcutsBar::new(&hints).render(area, &mut buf);
+        let row: String = (0..20).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert_eq!(row.trim_end(), "f:follow");
+        let area = Rect::new(0, 0, 26, 1);
+        let mut buf = Buffer::empty(area);
+        ShortcutsBar::new(&hints).render(area, &mut buf);
+        let row: String = (0..26).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert_eq!(row.trim_end(), "f:follow  │  y:copy resume");
     }
 
     #[test]
