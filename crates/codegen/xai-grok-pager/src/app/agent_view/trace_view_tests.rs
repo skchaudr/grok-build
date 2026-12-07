@@ -686,3 +686,134 @@ fn the_panel_beside_the_view_shows_the_viewed_session_not_the_pagers_own() {
     assert!(traces.contains("Esc trace") && !traces.contains("Esc chat"), "{traces}");
     assert!(page(Page::Flows).contains("no flows for this session"));
 }
+
+#[test]
+fn an_ask_carries_the_question_first_then_the_session_and_its_transcript() {
+    let row = xai_grok_traces::SessionRow {
+        id: "claude:s1".into(),
+        source: "claude".into(),
+        title: "fix the build".into(),
+        file_path: "/r/s1.jsonl".into(),
+        ..Default::default()
+    };
+    let msg = standalone_traces::ask_message("why did it retry?", &row, Some(std::path::Path::new("/l/s1.jsonl")));
+    assert_eq!(msg, "why did it retry?\n\nsession: Claude · fix the build\ntranscript: /l/s1.jsonl");
+    let remote = xai_grok_traces::SessionRow { host: Some("sab-air".into()), ..row };
+    assert!(standalone_traces::ask_message("q", &remote, None).ends_with("transcript: sab-air:/r/s1.jsonl (not on this machine)"));
+}
+
+#[test]
+fn the_ask_page_types_sends_and_flips_to_steer_and_esc_stays_in_the_trace() {
+    use crate::views::side_panel::{Event as PanelEvent, Page};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let press = |app: &mut AppView, code: KeyCode, m: KeyModifiers| app.handle_input(&Event::Key(KeyEvent::new(code, m)));
+    let a = agent_mut(&mut app);
+    a.side_panel.open = true;
+    a.side_panel.focused = true;
+    a.side_panel.page = Page::Ask;
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(agent(&app).side_panel.page, Page::Agents, "an empty line lets the arrows turn the page");
+    agent_mut(&mut app).side_panel.page = Page::Ask;
+    for c in "why?".chars() {
+        press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(agent(&app).side_panel.page, Page::Ask, "with text the arrows stay");
+    let out = press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(out, InputOutcome::Action(Action::TracesAsk { ref text }) if text == "why?"), "{out:?}");
+    assert_eq!(agent(&app).side_panel.ask_text(), "");
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+    assert!(agent(&app).side_panel.ask_steer);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(agent(&app).side_panel.page, Page::Agents, "Tab turns the page on Ask as everywhere");
+    agent_mut(&mut app).side_panel.page = Page::Ask;
+    let out = press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert!(matches!(out, InputOutcome::Action(Action::TracesAskNew)), "{out:?}");
+    let _ = PanelEvent::AskNew;
+    let out = press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!matches!(out, InputOutcome::Action(Action::TracesLeaveView)), "Esc gives keys back, it does not leave");
+    assert!(!agent(&app).side_panel.focused && agent(&app).trace_return.is_some());
+}
+
+#[test]
+fn asking_opens_one_ask_session_in_its_folder_and_the_view_stays_on_the_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let ActiveView::Agent(view) = app.active_view else { panic!() };
+    let effects = standalone_traces::ask(&mut app, "why?".into());
+    assert_eq!(app.active_view, ActiveView::Agent(view), "the view stays on the trace");
+    let ask = app.traces_ask_agent.expect("an Ask session");
+    assert_ne!(ask, view);
+    assert!(!effects.iter().any(|e| matches!(e, crate::app::actions::Effect::UnregisterActiveSession { .. })));
+    let cwd = effects.iter().find_map(|e| match e {
+        crate::app::actions::Effect::CreateSession { cwd, .. } => Some(cwd.clone()),
+        _ => None,
+    });
+    assert!(cwd.is_some_and(|c| c.ends_with("traces/ask")), "created in the Ask folder");
+    let queued: Vec<String> = app.agents[&ask].session.pending_prompts.iter().map(|p| p.text.clone()).collect();
+    assert!(queued[0].starts_with("why?\n\nsession: Claude") && queued[0].ends_with(standalone_traces::ASK_IDENTITY), "{queued:?}");
+    let again = standalone_traces::ask(&mut app, "and then?".into());
+    assert_eq!(app.traces_ask_agent, Some(ask), "the same session");
+    assert!(!again.iter().any(|e| matches!(e, crate::app::actions::Effect::CreateSession { .. })));
+    let last = app.agents[&ask].session.pending_prompts.back().map(|p| p.text.clone()).unwrap();
+    assert!(last.starts_with("and then?") && !last.contains("You answer questions"), "the identity goes once");
+}
+
+#[test]
+fn steer_from_the_panel_reaches_the_viewed_agent_and_says_why_when_it_cannot() {
+    use crate::views::side_panel::Page;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let mut me = row(&tmp);
+    me.status = xai_grok_traces::Status::Active;
+    parked(&mut app).set_shown_for_test(vec![me.clone()], std::collections::HashMap::new());
+    let info = agent(&app).side_panel_info();
+    assert!(info.steer_block.as_deref().is_some_and(|w| w.starts_with("read-only")), "{:?}", info.steer_block);
+    me.pane = Some(xai_grok_traces::control::Pane::Rex { server: None, session: None, block: "b9".into() }.encode());
+    parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::new());
+    let a = agent_mut(&mut app);
+    a.side_panel.open = true;
+    a.side_panel.focused = true;
+    a.side_panel.page = Page::Ask;
+    a.side_panel.ask_steer = true;
+    for c in "go".chars() {
+        app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+    }
+    app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+    assert_eq!(parked(&mut app).ran_for_test()[0][0], ["rex", "send", "-b", "b9", "go"].map(String::from));
+    assert!(app.traces_ask_agent.is_none(), "Steer never reaches the Ask session");
+}
+
+
+#[test]
+fn the_ask_page_shows_the_session_line_the_input_and_steer_with_its_reason() {
+    use crate::views::side_panel::Page;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let mut me = row(&tmp);
+    me.title = "fix the build".into();
+    me.status = xai_grok_traces::Status::Active;
+    parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::new());
+    let a = agent_mut(&mut app);
+    a.side_panel.open = true;
+    a.side_panel.focused = true;
+    a.side_panel.page = Page::Ask;
+    let mut page = |a: &mut AgentView, w: u16| {
+        let area = Rect::new(0, 0, w, 16);
+        let mut buf = Buffer::empty(area);
+        let info = a.side_panel_info();
+        a.side_panel.render(&mut buf, area, &info, &crate::theme::Theme::current(), 0);
+        (0..16).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    };
+    let shown = page(a, 60);
+    assert!(shown.contains("Claude · \"fix the build\""), "{shown}");
+    assert!(shown.contains("ask › ▏") && shown.contains("Ask about this session"), "{shown}");
+    assert!(a.side_panel.take_ask_body().is_some(), "room left for the answer");
+    a.side_panel.ask_steer = true;
+    let shown = page(a, 60);
+    assert!(shown.contains("steer › read-only"), "Steer shows why it cannot reach a read-only row\n{shown}");
+    assert!(a.side_panel.take_ask_body().is_none(), "no Ask answer under Steer");
+    let narrow = page(a, 24);
+    assert!(narrow.contains("steer ›"), "24 columns\n{narrow}");
+}

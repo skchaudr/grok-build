@@ -427,6 +427,82 @@ pub(crate) fn next_live(app: &mut AppView, back: bool) -> Vec<Effect> {
     }
 }
 
+/// What the Ask agent is told once, at the end of its first question.
+pub(crate) const ASK_IDENTITY: &str = "You answer questions about agent session traces. Each question names a session: its harness, title and transcript file. Read the transcript file to answer; it may still be growing. Quoted lines, when present, are what the question is about. Questions are unrelated unless they say otherwise. Be brief.";
+
+/// The folder the Ask session works in.
+fn ask_dir() -> std::path::PathBuf {
+    xai_grok_traces::default_db_path().parent().map(|p| p.join("ask")).unwrap_or_else(|| std::env::temp_dir().join("grok-traces-ask"))
+}
+
+/// A question as sent: the question first (the panel pins the first line), then the session and its transcript.
+pub(crate) fn ask_message(question: &str, row: &xai_grok_traces::SessionRow, local: Option<&Path>) -> String {
+    let transcript = match (local, &row.host) {
+        (Some(p), _) if row.source == "grok" => p.parent().unwrap_or(p).display().to_string(),
+        (Some(p), _) => p.display().to_string(),
+        (None, Some(host)) => format!("{host}:{} (not on this machine)", row.file_path.display()),
+        (None, None) => row.file_path.display().to_string(),
+    };
+    format!(
+        "{question}\n\nsession: {} · {}\ntranscript: {transcript}",
+        xai_grok_traces::source_label(&row.source),
+        crate::views::traces_modal::clean_name(row)
+    )
+}
+
+/// The F3 panel's Ask: the question, with the viewed trace, goes to the one Ask session (created on the pager's
+/// connection the first time, in its own folder), and the view stays on the trace.
+pub(crate) fn ask(app: &mut AppView, question: String) -> Vec<Effect> {
+    let ActiveView::Agent(view_id) = app.active_view else { return vec![] };
+    let Some(view) = app.agents.get(&view_id) else { return vec![] };
+    let Some(row) = view.trace_fresh_row() else { return vec![] };
+    let local = view.trace_row.as_ref().and_then(|(_, p)| p.clone());
+    let mut message = ask_message(&question, &row, local.as_deref());
+    let mut effects = Vec::new();
+    let ask_id = match app.traces_ask_agent.filter(|id| app.agents.contains_key(id)) {
+        Some(id) => id,
+        None => {
+            let folder = ask_dir();
+            if let Err(e) = std::fs::create_dir_all(&folder) {
+                tracing::warn!(%e, "traces ask: folder");
+            }
+            // Never reuse a live view's id: the new session would replace it.
+            while app.agents.contains_key(&AgentId(app.next_agent_id)) {
+                app.next_agent_id += 1;
+            }
+            let (id, created) = super::session::lifecycle::dispatch_new_session_inner_with_id(app, None, false);
+            // The trace view has no session of its own to give up, and the Ask session works in its folder.
+            effects.extend(created.into_iter().filter(|e| !matches!(e, Effect::UnregisterActiveSession { .. })).map(|mut e| {
+                if let Effect::CreateSession { cwd, .. } = &mut e {
+                    *cwd = folder.clone();
+                }
+                e
+            }));
+            if let Some(agent) = app.agents.get_mut(&id) {
+                agent.session.cwd = folder;
+            }
+            app.active_view = ActiveView::Agent(view_id);
+            app.traces_ask_agent = Some(id);
+            message.push_str("\n\n");
+            message.push_str(ASK_IDENTITY);
+            id
+        }
+    };
+    if let Some(agent) = app.agents.get_mut(&ask_id) {
+        agent.session.enqueue_prompt(message);
+    }
+    effects.extend(super::queue::maybe_drain_queue_and_note_peek(app, ask_id));
+    effects
+}
+
+/// Ctrl+N on Ask: the next question opens a new Ask session; the old one stays a dashboard row.
+pub(crate) fn ask_new(app: &mut AppView) {
+    app.traces_ask_agent = None;
+    if let Some(agent) = super::ctx::get_active_agent_mut(app) {
+        agent.side_panel.set_note("the next question starts a new Ask session".into());
+    }
+}
+
 /// The row a trace view keeps, with the transcript on this machine when the row is local.
 fn trace_row(row: &xai_grok_traces::SessionRow) -> (xai_grok_traces::SessionRow, Option<std::path::PathBuf>) {
     let local = row.host.is_none().then(|| row.file_path.clone());

@@ -193,6 +193,7 @@ mod trace_view_tests;
 mod model_notice_tests;
 mod rewind;
 mod side_panel;
+pub(crate) use side_panel::paint_ask_answer;
 mod trace_view;
 mod role;
 pub(crate) use role::{AgentRole, ChildLink, ComposerRoute, ViewSurface};

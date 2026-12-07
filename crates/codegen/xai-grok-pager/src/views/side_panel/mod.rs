@@ -42,18 +42,21 @@ pub enum Page {
     Session,
     #[default]
     Traces,
+    /// Ask about the viewed trace, or steer its agent (beside a trace view).
+    Ask,
     Agents,
     Recent,
     Flows,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::Session, Page::Traces, Page::Agents, Page::Recent, Page::Flows];
+    const ALL: [Page; 6] = [Page::Session, Page::Traces, Page::Ask, Page::Agents, Page::Recent, Page::Flows];
 
     fn tab(self) -> &'static str {
         match self {
             Page::Session => "Session",
             Page::Traces => "Traces",
+            Page::Ask => "Ask",
             Page::Agents => "Agents",
             Page::Recent => "Recent",
             Page::Flows => "Flows",
@@ -106,6 +109,12 @@ pub enum Event {
     Copy(String),
     /// Open this trace-index session id.
     Open(String),
+    /// Ask the Ask agent this, about the viewed trace.
+    Ask(String),
+    /// Send this to the viewed session's agent.
+    Steer(String),
+    /// Ctrl+N on Ask: start a new Ask session.
+    AskNew,
 }
 
 /// Cursor and scroll of one page.
@@ -153,6 +162,10 @@ pub struct Info {
     pub turn: Option<TurnRow>,
     /// The panel sits beside a read-only trace view, not a chat.
     pub trace: bool,
+    /// Ask's session line: `claude · "title"`, beside a trace view.
+    pub ask_session: Option<String>,
+    /// Why Steer cannot reach the viewed agent, when it cannot.
+    pub steer_block: Option<String>,
 }
 
 /// What the chat's turn-status row draws from ([`crate::views::turn_status::TurnStatusArgs`]), so the panel's row
@@ -251,9 +264,9 @@ pub struct SidePanel {
     flows: flows::Flows,
     /// Claude's 5-hour limit, from the statusline snapshots `ocq` reads.
     pub five_hour_pct: Option<u8>,
-    view: [View; 5],
+    view: [View; 6],
     /// Rows on each page as of the last frame.
-    len: [usize; 5],
+    len: [usize; 6],
     /// Body height as of the last frame, for PgUp/PgDn.
     page_h: usize,
     /// (copy text, open id) of the highlighted row as of the last frame.
@@ -261,6 +274,11 @@ pub struct SidePanel {
     event: Option<Event>,
     /// A line for the footer (`copied`), cleared by the next key.
     note: Option<String>,
+    /// The Ask page's input line, and whether it steers the viewed agent instead of asking.
+    ask_text: String,
+    pub ask_steer: bool,
+    /// Where the Ask page leaves room for the answer, as of the last frame; the app paints the Ask agent's tail there.
+    ask_body: Option<Rect>,
 }
 
 impl Default for SidePanel {
@@ -275,12 +293,15 @@ impl Default for SidePanel {
             recent: recent::Recent::default(),
             flows: flows::Flows::default(),
             five_hour_pct: None,
-            view: [View::default(); 5],
-            len: [0; 5],
+            view: [View::default(); 6],
+            len: [0; 6],
             page_h: 10,
             selected: None,
             event: None,
             note: None,
+            ask_text: String::new(),
+            ask_steer: false,
+            ask_body: None,
         }
     }
 }
@@ -305,6 +326,9 @@ impl SidePanel {
 
     /// Keys while focused. False lets the key fall through to the chat (unhandled Ctrl chords such as Ctrl+C).
     pub fn handle_key(&mut self, key: &KeyEvent) -> bool {
+        if self.page == Page::Ask {
+            return self.ask_key(key);
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let traces = self.page == Page::Traces;
         self.note = None;
@@ -345,6 +369,65 @@ impl SidePanel {
             _ => {}
         }
         true
+    }
+
+    /// Keys on Ask: they type the line. Enter sends, Ctrl+T flips Ask/Steer, Esc gives keys back to the trace,
+    /// Tab/Shift+Tab turn the page as on every page, `←`/`→` too while the line is empty, Ctrl+N starts a new Ask session.
+    fn ask_key(&mut self, key: &KeyEvent) -> bool {
+        self.note = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('n') if ctrl => self.event = Some(Event::AskNew),
+            KeyCode::Char('u') if ctrl => self.ask_text.clear(),
+            KeyCode::Char('t') if ctrl => self.ask_steer = !self.ask_steer,
+            _ if ctrl => return false,
+            KeyCode::Esc => self.focused = false,
+            KeyCode::Tab => self.turn_page(true),
+            KeyCode::BackTab => self.turn_page(false),
+            KeyCode::Left if self.ask_text.is_empty() => self.turn_page(false),
+            KeyCode::Right if self.ask_text.is_empty() => self.turn_page(true),
+            KeyCode::Backspace => {
+                self.ask_text.pop();
+            }
+            KeyCode::Enter => {
+                let text = std::mem::take(&mut self.ask_text).trim().to_string();
+                if !text.is_empty() {
+                    self.event = Some(if self.ask_steer { Event::Steer(text) } else { Event::Ask(text) });
+                }
+            }
+            KeyCode::Char(c) => self.ask_text.push(c),
+            _ => {}
+        }
+        true
+    }
+
+    /// A paste on Ask goes into the line, newlines as spaces.
+    pub fn ask_paste(&mut self, text: &str) -> bool {
+        if !(self.has_keys() && self.page == Page::Ask) {
+            return false;
+        }
+        self.ask_text.push_str(&text.replace(['\r', '\n'], " "));
+        true
+    }
+
+    /// Adds a quote to the Ask line and shows the page; the keys stay where they were (the block viewer).
+    pub fn ask_quote(&mut self, quote: &str) {
+        if !self.ask_text.is_empty() && !self.ask_text.ends_with(' ') {
+            self.ask_text.push(' ');
+        }
+        self.ask_text.push_str(quote);
+        self.open = true;
+        self.page = Page::Ask;
+        self.ask_steer = false;
+    }
+
+    pub fn ask_text(&self) -> &str {
+        &self.ask_text
+    }
+
+    /// The answer area the last frame left, once.
+    pub fn take_ask_body(&mut self) -> Option<Rect> {
+        self.ask_body.take()
     }
 
     /// The copy or open a key asked for, once.
@@ -509,6 +592,7 @@ impl SidePanel {
         let footer = match (&self.note, self.focused) {
             (Some(note), _) => note.clone(),
             (None, true) if self.page == Page::Traces => format!("Esc {back} · Tab page · h/l fold · y copy"),
+            (None, true) if self.page == Page::Ask => format!("Esc {back} · Enter send · ^T ask/steer · Tab page"),
             (None, true) => format!("Esc {back} · h/l page · j/k row · y copy"),
             (None, false) => "F3 focus panel".to_string(),
         };
@@ -553,6 +637,11 @@ impl SidePanel {
             }
             Page::Agents => jobs::rows(&ctx),
             Page::Recent => self.recent.rows(&ctx),
+            Page::Ask => {
+                self.ask_body = None;
+                self.render_ask(buf, body, info, theme);
+                return;
+            }
             Page::Flows if info.trace => {
                 buf.set_string(body.x, body.y, truncate_str("no flows for this session", w), Style::default().fg(theme.text_secondary));
                 return;
@@ -560,6 +649,66 @@ impl SidePanel {
             Page::Flows => self.flows.rows(&ctx),
         };
         self.draw_rows(buf, body, rows, theme);
+    }
+
+    /// Ask: the session line on top, the answer area, and the input box at the bottom.
+    fn render_ask(&mut self, buf: &mut Buffer, body: Rect, info: &Info, theme: &Theme) {
+        use unicode_width::UnicodeWidthStr;
+        let w = body.width as usize;
+        let dim = Style::default().fg(theme.text_secondary);
+        let Some(session) = info.ask_session.as_deref() else {
+            buf.set_string(body.x, body.y, truncate_str("Ask works beside a trace view: /traces, then open a session", w), dim);
+            return;
+        };
+        if body.height < 5 {
+            return;
+        }
+        buf.set_string(body.x, body.y, truncate_str(session, w), Style::default().fg(theme.text_primary));
+        let input_y = body.y + body.height - 3;
+        let answer = Rect { y: body.y + 1, height: input_y - body.y - 1, ..body };
+        let empty = if self.ask_steer {
+            "Steer: Enter sends this to the agent you are watching."
+        } else {
+            "Ask about this session. Enter in the block viewer adds a quote."
+        };
+        buf.set_string(answer.x, answer.y, truncate_str(empty, w), dim);
+        if !self.ask_steer {
+            self.ask_body = Some(answer);
+        }
+        let border = Style::default().fg(theme.gray_dim);
+        let inner = w.saturating_sub(2);
+        buf.set_string(body.x, input_y, format!("╭{}╮", "─".repeat(inner)), border);
+        buf.set_string(body.x, input_y + 2, format!("╰{}╯", "─".repeat(inner)), border);
+        let (label, text, style) = match (&info.steer_block, self.ask_steer) {
+            (Some(why), true) => ("steer › ", why.clone(), dim),
+            (_, steer) => (
+                if steer { "steer › " } else { "ask › " },
+                format!("{}▏", self.ask_text),
+                Style::default().fg(theme.text_primary),
+            ),
+        };
+        let room = inner.saturating_sub(label.width() + 2);
+        let blocked = self.ask_steer && info.steer_block.is_some();
+        // The end of a typed line stays in view, where the cursor is; a reason keeps its start.
+        let shown: String = if blocked {
+            truncate_str(&text, room)
+        } else {
+            let chars: Vec<char> = text.chars().collect();
+            let mut used = 0;
+            let mut start = chars.len();
+            while start > 0 && used + chars[start - 1].to_string().width() <= room {
+                start -= 1;
+                used += chars[start].to_string().width();
+            }
+            chars[start..].iter().collect()
+        };
+        let line = Line::from(vec![
+            Span::styled("│ ", border),
+            Span::styled(label, Style::default().fg(theme.accent_user).add_modifier(Modifier::BOLD)),
+            Span::styled(shown, style),
+        ]);
+        buf.set_line(body.x, input_y + 1, &line, body.width);
+        buf.set_string(body.x + body.width - 1, input_y + 1, "│", border);
     }
 
     /// Clamps the page's cursor to its rows, scrolls it into view, and draws.
@@ -886,11 +1035,12 @@ mod tests {
         assert!(p.has_keys());
         assert_eq!(p.page, Page::Traces);
         p.handle_key(&key(KeyCode::Tab));
-        assert_eq!(p.page, Page::Agents);
-        for _ in 0..4 {
+        assert_eq!(p.page, Page::Ask);
+        for _ in 0..5 {
             p.handle_key(&key(KeyCode::Right));
         }
-        assert_eq!(p.page, Page::Traces, "off Traces, Right turns a page and five pages wrap");
+        assert_eq!(p.page, Page::Traces, "off Traces, Right turns a page and six pages wrap");
+        p.page = Page::Agents;
         let pages: Vec<Page> = [KeyCode::Tab, KeyCode::Char('l'), KeyCode::Char('h'), KeyCode::BackTab]
             .into_iter()
             .map(|k| {
@@ -898,7 +1048,7 @@ mod tests {
                 p.page
             })
             .collect();
-        assert_eq!(pages, [Page::Agents, Page::Recent, Page::Agents, Page::Traces], "l/Tab forward, h/Shift+Tab back");
+        assert_eq!(pages, [Page::Recent, Page::Flows, Page::Recent, Page::Agents], "l/Tab forward, h/Shift+Tab back");
         p.handle_key(&key(KeyCode::Char('+')));
         assert_eq!(p.width, DEFAULT_WIDTH + STEP);
         p.handle_key(&key(KeyCode::Char('z')));
@@ -989,7 +1139,7 @@ mod tests {
             assert_eq!(p.page, Page::Traces, "{k:?} folds on Traces, it does not turn the page");
         }
         p.handle_key(&key(KeyCode::Tab));
-        assert_eq!(p.page, Page::Agents);
+        assert_eq!(p.page, Page::Ask);
         p.handle_key(&key(KeyCode::BackTab));
         assert_eq!(p.page, Page::Traces);
     }
@@ -1012,13 +1162,14 @@ mod tests {
     #[test]
     fn the_tab_bar_fits_every_panel_width_and_keeps_the_current_page_named() {
         let text = |w| tab_bar(Page::Traces, w, &Theme::current()).spans.iter().map(|s| s.content.to_string()).collect::<String>();
-        for w in [21, 29, 30, 31, 37, 38, 39, 43, 47, 48] {
+        for w in [21, 29, 30, 31, 37, 38, 39, 42, 43, 47, 48, 53, 54] {
             assert!(text(w).chars().count() <= w, "{w}: {:?}", text(w));
             assert!(text(w).contains("Traces"));
         }
-        assert_eq!(text(21), "S Traces A R F");
-        assert!(text(48).starts_with("◀ ") && text(48).ends_with('▸'));
-        assert!(text(38).contains("Session  Traces  Agents  Recent  Flows"));
+        assert_eq!(text(21), "S Traces A A R F");
+        assert!(!text(53).starts_with("◀ "), "{:?}", text(53));
+        assert!(text(54).starts_with("◀ ") && text(54).ends_with('▸'), "{:?}", text(54));
+        assert!(text(43).contains("Session  Traces  Ask  Agents  Recent  Flows"), "{:?}", text(43));
     }
 
     // ---- the chat's status row as the Traces page's last row ----

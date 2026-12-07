@@ -447,6 +447,11 @@ impl AgentView {
         {
             return outcome;
         }
+        if let Event::Paste(text) = ev
+            && self.side_panel.ask_paste(text)
+        {
+            return InputOutcome::Changed;
+        }
         if let Event::Key(key) = ev
             && key.kind == KeyEventKind::Press
         {

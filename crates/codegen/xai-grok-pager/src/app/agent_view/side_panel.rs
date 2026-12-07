@@ -97,6 +97,8 @@ impl AgentView {
             subagents: self.side_panel_subagents(),
             turn: self.side_panel_turn_row(),
             trace: false,
+            ask_session: None,
+            steer_block: None,
         }
     }
 
@@ -159,6 +161,12 @@ impl AgentView {
             subagents,
             turn: None,
             trace: true,
+            ask_session: Some(format!(
+                "{} · \"{}\"",
+                xai_grok_traces::source_label(&row.source),
+                crate::views::traces_modal::clean_name(row)
+            )),
+            steer_block: self.parked_traces().and_then(|s| s.steer_block(row)),
         }
     }
 
@@ -254,6 +262,14 @@ impl AgentView {
                 let run = id.trim_start_matches(crate::views::side_panel::flows::OPEN_PREFIX).to_string();
                 return InputOutcome::Action(Action::OpenAcpx { run: Some(run) });
             }
+            Event::Ask(text) => return InputOutcome::Action(Action::TracesAsk { text }),
+            Event::AskNew => return InputOutcome::Action(Action::TracesAskNew),
+            Event::Steer(text) => {
+                let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
+                if let (Some(row), Some(ActiveModal::Traces { state })) = (row, self.trace_return.as_mut()) {
+                    return state.steer_text(row, text);
+                }
+            }
             Event::Open(id) => {
                 let index = xai_grok_traces::TraceIndex::open(&xai_grok_traces::default_db_path())
                     .map_err(|e| tracing::warn!(%e, "side panel: traces index open failed"))
@@ -286,6 +302,27 @@ impl AgentView {
         self.side_panel
             .poll(native.as_deref(), row.as_ref(), chrono::Utc::now().timestamp_millis())
     }
+}
+
+/// The Ask session's answer in the panel's Ask page: its current turn, or the line saying it waits on a card.
+pub(crate) fn paint_ask_answer(ask: &AgentView, area: Rect, buf: &mut Buffer) {
+    let theme = Theme::current();
+    let waiting = !ask.permission_queue.is_empty();
+    if !waiting && ask.scrollback.is_empty() {
+        return;
+    }
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            buf[(x, y)].reset();
+            buf[(x, y)].set_bg(theme.bg_base);
+        }
+    }
+    if waiting {
+        let line = crate::render::line_utils::truncate_str("Ask is waiting for your answer · Ctrl+\\ to open it", area.width as usize);
+        buf.set_string(area.x, area.y, line, ratatui::style::Style::default().fg(theme.accent_running).bg(theme.bg_base));
+        return;
+    }
+    crate::views::dashboard::peek_tail::paint_peek_live_tail(&ask.scrollback, area, buf);
 }
 
 #[cfg(test)]

@@ -134,6 +134,7 @@ fn focused_agents_page() {
     let mut agent = agent();
     press(&mut agent, KeyCode::F(3));
     press(&mut agent, KeyCode::Tab);
+    press(&mut agent, KeyCode::Tab);
     assert_eq!(agent.side_panel.page, Page::Agents);
     insta::assert_snapshot!(draw(&mut agent, 110, 30));
 }
@@ -142,6 +143,7 @@ fn focused_agents_page() {
 fn focused_recent_page() {
     let mut agent = agent();
     press(&mut agent, KeyCode::F(3));
+    press(&mut agent, KeyCode::Tab);
     press(&mut agent, KeyCode::Tab);
     press(&mut agent, KeyCode::Tab);
     assert_eq!(agent.side_panel.page, Page::Recent);

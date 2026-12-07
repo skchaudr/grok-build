@@ -1226,3 +1226,19 @@ fn arrows_step_the_block_viewer_through_entries_that_have_one() {
     assert_eq!(press(&mut agent, KeyCode::Char('h')), first);
     assert_eq!(press(&mut agent, KeyCode::Left), prompt, "a user prompt opens too");
 }
+
+#[test]
+fn in_a_trace_view_enter_quotes_into_the_panels_ask_line_and_keeps_the_viewer_open() {
+    let mut agent = agent_with_markdown_viewer("hello world");
+    agent.trace_return = Some(crate::views::modal::ActiveModal::Traces {
+        state: Box::new(crate::views::traces_modal::TracesModalState::open(None)),
+    });
+    agent.handle_block_viewer_key(&enter_key());
+    assert!(agent.block_viewer.is_some(), "the viewer stays open for more quotes");
+    assert_eq!(agent.side_panel.page, crate::views::side_panel::Page::Ask);
+    assert!(agent.side_panel.open && !agent.side_panel.focused, "the keys stay in the viewer");
+    assert_eq!(agent.side_panel.ask_text(), "«hello world»");
+    assert!(agent.prompt.text().is_empty(), "nothing lands in the hidden composer");
+    agent.handle_block_viewer_key(&enter_key());
+    assert_eq!(agent.side_panel.ask_text(), "«hello world» «hello world»", "a second Enter adds another");
+}

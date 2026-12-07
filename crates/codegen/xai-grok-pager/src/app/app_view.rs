@@ -913,6 +913,8 @@ pub struct AppView {
     /// Session created for the current home screen. Home stays visible until
     /// the first interaction reveals it; `None` from then on.
     pub home_session_agent: Option<AgentId>,
+    /// The session the F3 panel's Ask talks to, shared by every trace view; `None` until the first question.
+    pub traces_ask_agent: Option<AgentId>,
     /// Welcome husk. Survives reveal, which clears `home_session_agent`.
     /// Not set for `/new`.
     pub optimistic_home_husk: Option<AgentId>,
@@ -1652,6 +1654,7 @@ impl AppView {
             command_tags,
             welcome_prompt_focused: true,
             home_session_agent: None,
+        traces_ask_agent: None,
             optimistic_home_husk: None,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),
@@ -3267,6 +3270,7 @@ impl AppView {
                             && a.is_bare_scrollback()
                             && a.no_input_overlay_pending()
                             && a.no_esc_consumer_pending()
+                            && !a.side_panel.has_keys()
                     })
                 {
                     return InputOutcome::Action(Action::TracesLeaveView);
@@ -5110,6 +5114,7 @@ impl AppView {
             .machine_picker
             .clone()
             .filter(|picker| picker.is_open());
+        let ask_agent = self.traces_ask_agent;
         let Self {
             active_view,
             agents,
@@ -5497,7 +5502,12 @@ impl AppView {
                             {
                                 d.restore_peek_viewport(agents);
                             }
-                            if let Some(agent) = agents.get_mut(&id) {
+                            // The panel's Ask page paints the Ask session's answer, so both are borrowed at once.
+                            let [agent_slot, ask_slot] = match ask_agent.filter(|a| *a != id) {
+                                Some(a) => agents.get_disjoint_mut([&id, &a]),
+                                None => [agents.get_mut(&id), None],
+                            };
+                            if let Some(agent) = agent_slot {
                                 let announcement_banner_h =
                                     crate::views::announcements::session_banner_height(
                                         &self.active_announcements,
@@ -5553,6 +5563,12 @@ impl AppView {
                                         overlay_stop_label: None,
                                     },
                                 );
+                                // The panel's Ask page left room for the answer: the Ask session's current turn goes there.
+                                if let Some(rect) = agent.side_panel.take_ask_body()
+                                    && let Some(ask) = ask_slot.as_deref()
+                                {
+                                    crate::app::agent_view::paint_ask_answer(ask, rect, f.buffer_mut());
+                                }
                                 if let Some(modal) = self.import_claude_modal.as_mut() {
                                     let theme = crate::theme::Theme::current();
                                     crate::views::import_claude_modal::render_import_claude_modal(

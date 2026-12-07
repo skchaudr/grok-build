@@ -1176,6 +1176,10 @@ pub enum Action {
     TracesNextLive {
         back: bool,
     },
+    /// The F3 panel's Ask: send the question, with the viewed trace, to the Ask session.
+    TracesAsk { text: String },
+    /// Ctrl+N on Ask: the next question starts a new Ask session.
+    TracesAskNew,
     /// Copy text from the `/traces` inspector; the outcome shows in its status line.
     TracesCopy {
         text: String,

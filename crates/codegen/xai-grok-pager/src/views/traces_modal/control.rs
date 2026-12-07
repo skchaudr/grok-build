@@ -192,6 +192,18 @@ impl TracesModalState {
         InputOutcome::Changed
     }
 
+    /// Steer from the F3 panel's input: queued after the running turn.
+    pub(crate) fn steer_text(&mut self, row: SessionRow, text: String) -> InputOutcome {
+        let row = self.fresh(row);
+        self.ctl.refresh_acpx();
+        self.act(&row, Act::Steer(text))
+    }
+
+    /// Why steering `row` cannot work, when it cannot.
+    pub(crate) fn steer_block(&self, row: &SessionRow) -> Option<String> {
+        self.check(&self.fresh(row.clone()), &Act::Steer(String::new())).err()
+    }
+
     /// The subagents the list holds for `id`.
     pub(crate) fn children_of(&self, id: &str) -> Vec<SessionRow> {
         self.shown_children.get(id).cloned().unwrap_or_default()

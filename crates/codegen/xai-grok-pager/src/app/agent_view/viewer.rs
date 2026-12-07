@@ -1136,7 +1136,14 @@ impl AgentView {
         log_event(BlockViewerQuoted {
             kind: viewer.kind.telemetry_kind(),
         });
-        self.dismiss_block_viewer();
+        // A trace view quotes into the panel's Ask line and keeps the viewer open, so more Enters keep quoting.
+        if self.trace_return.is_some() {
+            if let Some(viewer) = self.block_viewer.as_mut() {
+                viewer.list_state.visual_mode = false;
+            }
+        } else {
+            self.dismiss_block_viewer();
+        }
         IdleEnterQuote::Quoted(quoted)
     }
 
@@ -1228,6 +1235,10 @@ impl AgentView {
         match self.try_take_idle_enter_quote(key) {
             IdleEnterQuote::NotHandled => {}
             IdleEnterQuote::ConsumedEmpty => return InputOutcome::Changed,
+            IdleEnterQuote::Quoted(quoted) if self.trace_return.is_some() => {
+                self.side_panel.ask_quote(&ask_quote_text(&quoted));
+                return InputOutcome::Changed;
+            }
             IdleEnterQuote::Quoted(quoted) => {
                 self.insert_quoted_reply(&quoted);
                 return InputOutcome::Changed;
@@ -1359,3 +1370,16 @@ impl AgentView {
 #[cfg(test)]
 #[path = "viewer_tests.rs"]
 mod tests;
+
+/// A block-viewer quote for the one-line Ask input: its lines joined, at most 400 characters, in guillemets.
+pub(crate) fn ask_quote_text(quoted: &str) -> String {
+    let joined = quoted
+        .lines()
+        .map(|l| l.trim_start_matches('>').trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let cut: String = joined.chars().take(400).collect();
+    let more = if cut.len() < joined.len() { "…" } else { "" };
+    format!("«{cut}{more}»")
+}
