@@ -252,6 +252,8 @@ pub fn via_of(chain: &str) -> Option<String> {
         "bb-host-daemon.js" => Some("bb"),
         "bb-acp.mjs" | "zed" | "Zed" => Some("zed"),
         "herdr" => Some("herdr"),
+        "grok-fork" | "grok-fork-prime" => Some("grok"),
+        "rex" | "Rex" => Some("rex"),
         _ if e.starts_with("Cursor") => Some("cursor"),
         _ => None,
     })
@@ -1297,6 +1299,9 @@ mod tests {
         assert_eq!(via_of("claude"), None);
         assert_eq!(via_of("herdr"), None, "the harness itself never counts");
         assert_eq!(via_of("claude>herdr>bb-host-daemon.js").as_deref(), Some("herdr"), "nearest first");
+        assert_eq!(via_of("claude>node>grok-fork>zsh>login>rex").as_deref(), Some("grok"), "a pager subagent, inside Rex");
+        assert_eq!(via_of("claude>zsh>login>rex>launchd").as_deref(), Some("rex"));
+        assert_eq!(via_of("claude>grok-fork-prime>launchd").as_deref(), Some("grok"));
     }
 
     #[cfg(target_os = "macos")]

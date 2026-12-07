@@ -97,7 +97,8 @@ fn hook(source: &str) -> ExitCode {
         let mut stdin = io::stdin().lock();
         let _ = (&mut stdin).take(MAX_STDIN_BYTES as u64).read_to_end(&mut buf);
         let _ = io::copy(&mut stdin, &mut io::sink());
-        let receipt = extract(source, &buf);
+        let mut receipt = extract(source, &buf);
+        receipt.pane = xai_grok_traces::control::Pane::from_env(|k| std::env::var(k).ok()).map(|p| p.encode());
         drop(buf);
         if source == "cursor" {
             // Reply before touching the index: an index failure must never change or block it.

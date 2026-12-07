@@ -6,6 +6,7 @@
 
 pub mod bb;
 pub mod cass;
+pub mod control;
 mod classify;
 mod cursor;
 pub mod dpi;

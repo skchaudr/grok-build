@@ -110,6 +110,8 @@ pub struct Receipt {
     pub description: Option<String>,
     /// End receipt: the head of the result, at most `hook::RESULT_CHARS` chars.
     pub result: Option<String>,
+    /// The terminal pane the hook ran in (`control::Pane::encode`), from its environment.
+    pub pane: Option<String>,
 }
 
 impl TraceIndex {
@@ -119,12 +121,12 @@ impl TraceIndex {
         self.conn().execute(
             "INSERT INTO trace_receipts (at_ms, source, event, native_session, path, session_id, tool, cwd,
              detail, tool_use_id, agent_id, harness_pid, harness_start, harness_chain, is_error, duration_ms, parent_tool_use_id,
-             description, result)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+             description, result, pane)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 at, r.source, r.event, r.native_session, r.path, r.session_id, r.tool, r.cwd, r.detail, r.tool_use_id, r.agent_id,
                 r.harness_pid, r.harness_start, r.harness_chain, r.is_error.map(|b| i64::from(b)), r.duration_ms, r.parent_tool_use_id,
-                r.description, r.result
+                r.description, r.result, r.pane
             ],
         )?;
         let id = self.conn().last_insert_rowid();

@@ -607,3 +607,23 @@ fn live_recent_appends_the_newest_ended_roots_after_the_live_rows() {
     assert_eq!(recent_ended(&e.idx, &env0.rows, 1, now).unwrap().len(), 1);
     assert_eq!(recent_ended(&e.idx, &env0.rows, 9, now).unwrap().len(), 2);
 }
+
+#[test]
+fn pane_is_the_newest_receipt_that_named_one_and_travels_to_other_machines() {
+    let mut e = env();
+    let tr = "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<user_query>\\nhi\\n</user_query>\"}]}}\n";
+    write(&e.home.join(".cursor/projects/w-proj/agent-transcripts/zzz/zzz.jsonl"), tr);
+    e.scan();
+    let sess = e.session("cursor");
+    assert_eq!(e.idx.session(&sess.id).unwrap().unwrap().pane, None);
+    let rex = xai_grok_traces::control::Pane::Rex { server: None, session: Some("s1".into()), block: "b1".into() }.encode();
+    e.rcpt("cursor", "preToolUse", 10, |r| {
+        r.session_id = Some(sess.id.clone());
+        r.pane = Some(rex.clone());
+    });
+    e.rcpt("cursor", "postToolUse", 20, |r| r.session_id = Some(sess.id.clone()));
+    let row = e.idx.session(&sess.id).unwrap().unwrap();
+    assert_eq!(row.pane.as_deref(), Some(rex.as_str()), "a later receipt without a pane keeps it");
+    let json = xai_grok_traces::remote::session_to_json(&row);
+    assert_eq!(xai_grok_traces::remote::session_from_json(&json).unwrap().pane, Some(rex));
+}

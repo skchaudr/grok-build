@@ -143,6 +143,8 @@ pub struct SessionRow {
     pub context_window: Option<i64>,
     /// Where the harness was launched from, per `live::via_of`.
     pub via: Option<String>,
+    /// The terminal pane its hooks ran in (`control::Pane::encode`), from the newest receipt that named one.
+    pub pane: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -194,9 +196,12 @@ const SESSION_COLS: &str = "s.id, s.source_id, s.title, s.file_path, s.model, s.
   s.event_count, s.user_count, s.assistant_count, s.tool_count, s.error_count, s.input_tokens, s.output_tokens,
   s.duration_ms, s.status, f.mtime_ms";
 
+/// The pane named by the session's newest receipt that recorded one.
+const PANE: &str = "(SELECT r.pane FROM trace_receipts r WHERE r.session_id = s.id AND r.pane IS NOT NULL ORDER BY r.at_ms DESC, r.id DESC LIMIT 1)";
+
 pub(crate) fn session_cols() -> String {
     format!("{SESSION_COLS}, {}, {}, {PARENT_ID}, s.label, s.agent_type, s.now_text, s.last_event_at, {CHILDREN}, s.failed,
-  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT)
+  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via, {PANE}", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT)
 }
 
 fn terminal_list() -> String {
@@ -250,6 +255,7 @@ pub(crate) fn session_row(r: &Row<'_>, now: i64) -> rusqlite::Result<SessionRow>
         context_tokens: r.get(30)?,
         context_window: r.get(31)?,
         via: r.get(32)?,
+        pane: r.get(33)?,
     })
 }
 
