@@ -88,6 +88,20 @@ impl AgentView {
         self.parked_traces()?.control_line()
     }
 
+    /// The viewed session as the parked list has it now (its status and counts move), else as it was opened.
+    pub(crate) fn trace_fresh_row(&self) -> Option<SessionRow> {
+        let row = self.trace_row.as_ref()?.0.clone();
+        Some(match self.parked_traces() {
+            Some(state) => state.fresh(row),
+            None => row,
+        })
+    }
+
+    /// The viewed session's subagents, from the parked list.
+    pub(crate) fn trace_children(&self, id: &str) -> Vec<SessionRow> {
+        self.parked_traces().map(|s| s.children_of(id)).unwrap_or_default()
+    }
+
     /// `?` is up in this view.
     pub(crate) fn trace_help(&self) -> bool {
         self.parked_traces().is_some_and(|s| s.help)

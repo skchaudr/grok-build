@@ -192,6 +192,11 @@ impl TracesModalState {
         InputOutcome::Changed
     }
 
+    /// The subagents the list holds for `id`.
+    pub(crate) fn children_of(&self, id: &str) -> Vec<SessionRow> {
+        self.shown_children.get(id).cloned().unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub(crate) fn ran_for_test(&self) -> &[Vec<Vec<String>>] {
         &self.ctl.ran

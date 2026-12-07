@@ -37,6 +37,9 @@ impl TokenTotals {
 
 impl AgentView {
     pub(crate) fn side_panel_info(&self) -> Info {
+        if let Some(row) = self.trace_fresh_row() {
+            return self.trace_panel_info(&row);
+        }
         let s = &self.session;
         let mut mode = match self.effective_session_mode() {
             SessionMode::Plan => "plan",
@@ -93,6 +96,69 @@ impl AgentView {
             jobs: self.side_panel_jobs(),
             subagents: self.side_panel_subagents(),
             turn: self.side_panel_turn_row(),
+            trace: false,
+        }
+    }
+
+    /// The panel beside a trace view reads the viewed session's index row, not this pager's own (idle) session.
+    fn trace_panel_info(&self, row: &xai_grok_traces::SessionRow) -> Info {
+        use xai_grok_traces::Status;
+        let status = match row.status {
+            Status::Active => "running",
+            Status::Idle => "idle",
+            Status::Completed => "ended",
+            Status::Unknown => "unknown",
+        };
+        let home = std::env::var("HOME").unwrap_or_default();
+        let cwd = row.cwd.clone().unwrap_or_default();
+        let cwd = match cwd.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() => format!("~{rest}"),
+            _ => cwd,
+        };
+        let count = |n: i64| u64::try_from(n).ok().filter(|n| *n > 0);
+        let num = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
+        let subagents = self
+            .trace_children(&row.id)
+            .into_iter()
+            .map(|k| {
+                let secs = (k.updated_at.unwrap_or(0) - k.started_at.unwrap_or(0)).max(0) as u64 / 1000;
+                Job {
+                    kind: k.agent_type.clone().unwrap_or_default(),
+                    description: k.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| k.title.clone()),
+                    state: match k.status {
+                        Status::Active => JobState::Running,
+                        _ if k.failed => JobState::Failed,
+                        _ => JobState::Done,
+                    },
+                    model: k.model.as_deref().map(xai_grok_traces::follow::short_model),
+                    elapsed: crate::views::dock::fmt_elapsed(secs),
+                }
+            })
+            .collect();
+        Info {
+            title: Some(crate::views::traces_modal::clean_name(row)),
+            session_id: Some(row.id.clone()),
+            cwd,
+            model: row.model.as_deref().map(xai_grok_traces::follow::short_model),
+            effort: None,
+            mode: format!("{} trace · read-only", xai_grok_traces::source_label(&row.source)),
+            context: num(row.context_tokens).zip(num(row.context_window)),
+            rate_limits: Default::default(),
+            five_hour_pct: self.side_panel.five_hour_pct,
+            status: status.to_string(),
+            branch: None,
+            started_ms: row.started_at,
+            turns: count(row.user_count),
+            tool_calls: count(row.tool_count),
+            compactions: None,
+            tokens_in: num(row.input_tokens),
+            tokens_out: num(row.output_tokens),
+            cache_read: None,
+            cache_write: None,
+            jobs: Vec::new(),
+            subagents,
+            turn: None,
+            trace: true,
         }
     }
 
@@ -216,8 +282,9 @@ impl AgentView {
     /// The 1 s traces tick for the panel. True when it should redraw.
     pub(crate) fn poll_side_panel(&mut self) -> bool {
         let native = self.session.session_id.as_ref().map(|id| id.0.to_string());
+        let row = self.trace_fresh_row();
         self.side_panel
-            .poll(native.as_deref(), chrono::Utc::now().timestamp_millis())
+            .poll(native.as_deref(), row.as_ref(), chrono::Utc::now().timestamp_millis())
     }
 }
 

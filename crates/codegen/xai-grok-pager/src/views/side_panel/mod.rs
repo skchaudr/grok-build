@@ -151,6 +151,8 @@ pub struct Info {
     pub subagents: Vec<Job>,
     /// The chat's status row, when it shows an activity: the Traces page draws it as its last row.
     pub turn: Option<TurnRow>,
+    /// The panel sits beside a read-only trace view, not a chat.
+    pub trace: bool,
 }
 
 /// What the chat's turn-status row draws from ([`crate::views::turn_status::TurnStatusArgs`]), so the panel's row
@@ -415,7 +417,8 @@ impl SidePanel {
     }
 
     /// The 1 s traces tick: find this session in the index, then feed the tail. True when the panel should redraw.
-    pub fn poll(&mut self, native: Option<&str>, now_ms: i64) -> bool {
+    /// In a trace view `row` is the viewed session: the page follows it directly instead of looking up `native`.
+    pub fn poll(&mut self, native: Option<&str>, row: Option<&SessionRow>, now_ms: i64) -> bool {
         if !self.open {
             return false;
         }
@@ -424,10 +427,19 @@ impl SidePanel {
         let usage_moved = std::mem::replace(&mut self.five_hour_pct, five_hour) != five_hour;
         let recent = self.page == Page::Recent && self.recent.poll(now_ms);
         let flows = self.page == Page::Flows && self.flows.poll(now_ms);
-        usage_moved | self.poll_traces(native, now_ms) | recent | flows
+        usage_moved | self.poll_traces(native, row, now_ms) | recent | flows
     }
 
-    fn poll_traces(&mut self, native: Option<&str>, now_ms: i64) -> bool {
+    fn poll_traces(&mut self, native: Option<&str>, row: Option<&SessionRow>, now_ms: i64) -> bool {
+        if let Some(row) = row {
+            let following = matches!(&self.traces, Traces::Following(f, _) if f.root.id == row.id);
+            if !following {
+                let db = xai_grok_traces::default_db_path();
+                let index = TraceIndex::open_with(&db, Some(Duration::from_millis(200))).ok();
+                self.traces = Traces::Following(Box::new(Follow::open(db, row.clone())), index);
+                return true;
+            }
+        }
         match &mut self.traces {
             Traces::Idle => match native.filter(|n| !n.is_empty()) {
                 Some(native) => {
@@ -493,10 +505,11 @@ impl SidePanel {
             Style::default().fg(theme.gray_dim),
         );
 
+        let back = if info.trace { "trace" } else { "chat" };
         let footer = match (&self.note, self.focused) {
             (Some(note), _) => note.clone(),
-            (None, true) if self.page == Page::Traces => "Esc chat · Tab page · h/l fold · y copy".to_string(),
-            (None, true) => "Esc chat · h/l page · j/k row · y copy".to_string(),
+            (None, true) if self.page == Page::Traces => format!("Esc {back} · Tab page · h/l fold · y copy"),
+            (None, true) => format!("Esc {back} · h/l page · j/k row · y copy"),
             (None, false) => "F3 focus panel".to_string(),
         };
         let footer_y = inner.y + inner.height - 1;
@@ -540,6 +553,10 @@ impl SidePanel {
             }
             Page::Agents => jobs::rows(&ctx),
             Page::Recent => self.recent.rows(&ctx),
+            Page::Flows if info.trace => {
+                buf.set_string(body.x, body.y, truncate_str("no flows for this session", w), Style::default().fg(theme.text_secondary));
+                return;
+            }
             Page::Flows => self.flows.rows(&ctx),
         };
         self.draw_rows(buf, body, rows, theme);

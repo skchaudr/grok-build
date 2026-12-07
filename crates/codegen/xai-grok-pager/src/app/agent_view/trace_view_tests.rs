@@ -640,3 +640,49 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     press(&mut app, KeyCode::Char('k'));
     assert!(!draw(agent_mut(&mut app), 100).contains("Trace view keys"), "any key closes it");
 }
+
+#[test]
+fn the_panel_beside_the_view_shows_the_viewed_session_not_the_pagers_own() {
+    use crate::views::side_panel::Page;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let mut me = row(&tmp);
+    me.status = xai_grok_traces::Status::Active;
+    me.model = Some("claude-opus-5-5".into());
+    me.user_count = 3;
+    me.input_tokens = Some(1200);
+    let kid = xai_grok_traces::SessionRow {
+        id: "claude:k1".into(),
+        source: "claude".into(),
+        title: "kid".into(),
+        label: Some("review the diff".into()),
+        agent_type: Some("reviewer".into()),
+        parent_id: Some("claude:s1".into()),
+        status: xai_grok_traces::Status::Active,
+        ..Default::default()
+    };
+    parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::from([("claude:s1".to_string(), vec![kid])]));
+    let a = agent_mut(&mut app);
+    let info = a.side_panel_info();
+    assert!(info.trace);
+    assert_eq!((info.session_id.as_deref(), info.status.as_str(), info.model.as_deref()), (Some("claude:s1"), "running", Some("opus-5-5")));
+    assert_eq!((info.turns, info.tokens_in), (Some(3), Some(1200)));
+    assert_eq!(info.subagents.len(), 1, "the session's own subagents");
+    assert_eq!(info.subagents[0].description, "review the diff");
+
+    a.side_panel.open = true;
+    a.side_panel.focused = true;
+    a.poll_side_panel();
+    let mut page = |p: Page| {
+        a.side_panel.page = p;
+        let area = Rect::new(0, 0, 60, 20);
+        let mut buf = Buffer::empty(area);
+        let info = a.side_panel_info();
+        a.side_panel.render(&mut buf, area, &info, &crate::theme::Theme::current(), 0);
+        (0..20).map(|y| (0..60).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    };
+    let traces = page(Page::Traces);
+    assert!(!traces.contains("waiting for this session"), "the Traces page follows the viewed row\n{traces}");
+    assert!(traces.contains("Esc trace") && !traces.contains("Esc chat"), "{traces}");
+    assert!(page(Page::Flows).contains("no flows for this session"));
+}
