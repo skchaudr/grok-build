@@ -1237,8 +1237,8 @@ fn in_a_trace_view_enter_quotes_into_the_panels_ask_line_and_keeps_the_viewer_op
     assert!(agent.block_viewer.is_some(), "the viewer stays open for more quotes");
     assert_eq!(agent.side_panel.page, crate::views::side_panel::Page::Ask);
     assert!(agent.side_panel.open && !agent.side_panel.focused, "the keys stay in the viewer");
-    assert_eq!(agent.side_panel.ask_text(), "«hello world»");
+    assert_eq!(agent.side_panel.ask_text(), "from: Message «hello world»", "the quote names its entry");
     assert!(agent.prompt.text().is_empty(), "nothing lands in the hidden composer");
     agent.handle_block_viewer_key(&enter_key());
-    assert_eq!(agent.side_panel.ask_text(), "«hello world» «hello world»", "a second Enter adds another");
+    assert_eq!(agent.side_panel.ask_text(), "from: Message «hello world» from: Message «hello world»", "a second Enter adds another");
 }

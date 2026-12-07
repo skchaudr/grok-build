@@ -33,6 +33,9 @@ pub(super) fn board_hints() -> Vec<HintItem> {
         shown("1-5", "views", "Jump to a view"),
         hint(key!('R'), "rescan", "Re-index the trace sources"),
         hint(key!(Esc), "close", "Clear the search, else close traces"),
+        shown("j/k ↑/↓", "move", "Move the selection"),
+        shown("PgUp/PgDn", "page", "Move a page"),
+        shown("g/G", "ends", "First / last row"),
     ]
 }
 
@@ -54,6 +57,9 @@ pub(super) fn deck_hints() -> Vec<HintItem> {
         hint(key!('G'), "tail", "Back to the tail"),
         shown("Enter", "inspect", "Inspect the selected row"),
         hint(key!('o'), "events", "Open the session's events"),
+        shown("j/k ↑/↓", "move", "Move the selection"),
+        shown("PgUp/PgDn", "page", "Move a page"),
+        shown("g/G", "ends", "First row / back to the tail"),
     ]
 }
 

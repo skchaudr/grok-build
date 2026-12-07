@@ -170,7 +170,7 @@ fn chain_name(comm: &str, argv: impl FnOnce() -> Option<Vec<String>>, substitute
 
 /// `argv` of a live process via `KERN_PROCARGS2`; `None` on EPERM, a vanished process or a zombie.
 #[cfg(target_os = "macos")]
-fn proc_argv(pid: i64) -> Option<Vec<String>> {
+pub fn proc_argv(pid: i64) -> Option<Vec<String>> {
     let pid32 = i32::try_from(pid).ok().filter(|p| *p > 0)?;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid32];
     let mut size: libc::size_t = 0;
@@ -188,7 +188,7 @@ fn proc_argv(pid: i64) -> Option<Vec<String>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn proc_argv(_pid: i64) -> Option<Vec<String>> {
+pub fn proc_argv(_pid: i64) -> Option<Vec<String>> {
     None
 }
 

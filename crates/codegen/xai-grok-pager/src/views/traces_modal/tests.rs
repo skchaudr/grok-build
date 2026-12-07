@@ -2640,9 +2640,10 @@ fn screen(state: &mut TracesModalState, w: u16, h: u16) -> String {
     (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
+/// A running session in a Rex pane; its harness is this test process, alive by definition.
 fn rex_row(id: &str, source: &str) -> SessionRow {
     let pane = xai_grok_traces::control::Pane::Rex { server: None, session: Some("s1".into()), block: "b1".into() };
-    SessionRow { native_id: Some("n1".into()), pane: Some(pane.encode()), ..live_row(id, source) }
+    SessionRow { native_id: Some("n1".into()), pane: Some(pane.encode()), harness_pid: Some(i64::from(std::process::id())), ..live_row(id, source) }
 }
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -2658,6 +2659,83 @@ fn r_on_a_running_session_never_resumes_it() {
         assert!(!matches!(out, InputOutcome::Action(Action::TracesResume { .. })));
     }
     assert!(state.status.as_deref().is_some_and(|s| s.contains("second writer") && s.contains("J jumps")), "{:?}", state.status);
+    // Quiet for over five minutes (Idle) but its harness still runs: still a second writer.
+    let mut quiet = rex_row("claude:a", "claude");
+    quiet.status = Status::Idle;
+    state.set_shown_for_test(vec![quiet], HashMap::new());
+    state.status = None;
+    for _ in 0..2 {
+        let out = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(!matches!(out, InputOutcome::Action(Action::TracesResume { .. })));
+    }
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("second writer")), "{:?}", state.status);
+}
+
+#[test]
+fn a_quiet_session_whose_harness_runs_is_still_steered_and_one_whose_harness_is_gone_is_not() {
+    let mut state = TracesModalState::open(None);
+    let mut quiet = rex_row("claude:a", "claude");
+    quiet.status = Status::Idle;
+    state.set_shown_for_test(vec![quiet.clone()], HashMap::new());
+    press(&mut state, KeyCode::Char('J'));
+    assert_eq!(state.ctl.ran.len(), 1, "idle at its prompt for over five minutes, still running: {:?}", state.status);
+    let mut gone = quiet;
+    gone.status = Status::Active;
+    gone.harness_pid = None;
+    state.set_shown_for_test(vec![gone], HashMap::new());
+    press(&mut state, KeyCode::Char('s'));
+    assert!(!state.steering(), "written a minute ago but no harness to type into");
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("not running")), "{:?}", state.status);
+}
+
+#[test]
+fn a_session_on_a_permission_card_is_not_typed_into_but_can_be_jumped_to_and_stopped() {
+    let mut state = TracesModalState::open(None);
+    let row = rex_row("claude:a", "claude");
+    let card = LiveRow { session_id: row.id.clone(), state: LiveState::Waiting, ..Default::default() };
+    state.set_live(vec![card], vec![]);
+    state.set_shown_for_test(vec![row], HashMap::new());
+    press(&mut state, KeyCode::Char('s'));
+    assert!(!state.steering() && state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
+    press(&mut state, KeyCode::Char('J'));
+    press(&mut state, KeyCode::Char('x'));
+    press(&mut state, KeyCode::Char('x'));
+    assert_eq!(state.ctl.ran.len(), 2, "jump and stop still go");
+}
+
+#[test]
+fn the_first_x_is_disarmed_by_any_other_key_and_a_held_x_never_stops() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    press(&mut state, KeyCode::Char('x'));
+    press(&mut state, KeyCode::Char('?'));
+    press(&mut state, KeyCode::Char('?'));
+    press(&mut state, KeyCode::Char('x'));
+    assert!(state.ctl.ran.is_empty(), "the help key in between disarmed it");
+    let mut held = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    held.kind = KeyEventKind::Repeat;
+    handle_traces_key(&mut state, &held);
+    assert!(state.ctl.ran.is_empty(), "a repeat is not a second press");
+}
+
+#[test]
+fn esc_on_the_boards_help_closes_the_help_not_the_list() {
+    let mut state = TracesModalState::open(None);
+    assert!(!wants_esc(&state), "the board's own Esc closes the list");
+    press(&mut state, KeyCode::Char('?'));
+    assert!(state.help);
+    assert!(wants_esc(&state), "the help takes Esc, so the modal (and standalone grok traces) stays");
+}
+
+#[test]
+fn a_paste_while_steering_goes_into_the_line() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    assert!(!state.steer_paste("lost"), "no line open");
+    press(&mut state, KeyCode::Char('s'));
+    assert!(state.steer_paste("two\nlines"));
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran[0][0], argv(&["rex", "send", "-b", "b1", "--", "two lines"]));
 }
 
 #[test]
@@ -2679,7 +2757,7 @@ fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
     }
     assert!(screen(&mut state, 100, 12).contains("steer claude:a (after its turn · Tab interrupts): go on"));
     press(&mut state, KeyCode::Enter);
-    assert_eq!(state.ctl.ran[2], [argv(&["rex", "send", "-b", "b1", "go on"]), argv(&["rex", "send-key", "-b", "b1", "enter"])]);
+    assert_eq!(state.ctl.ran[2], [argv(&["rex", "send", "-b", "b1", "--", "go on"]), argv(&["rex", "send-key", "-b", "b1", "enter"])]);
     assert!(!state.steering());
 
     press(&mut state, KeyCode::Char('s'));

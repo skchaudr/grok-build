@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::query::{SessionRow, Status};
+use crate::query::SessionRow;
 
 /// A terminal pane, recorded from the hook's environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +153,9 @@ fn pane_steerable(row: &SessionRow) -> bool {
     matches!(row.source.as_str(), "claude" | "grok")
 }
 
+/// Launchers that run the harness outside any terminal: a pane in its environment is the launcher's, not its input.
+const NO_PANE_VIA: [&str; 3] = ["zed", "cursor", "bb"];
+
 /// Who can act on `row`. acpx wins over a pane: it needs no terminal.
 pub fn owner_of(row: &SessionRow, acpx: &AcpxIndex) -> Owner {
     if row.parent_id.is_some() {
@@ -160,6 +163,9 @@ pub fn owner_of(row: &SessionRow, acpx: &AcpxIndex) -> Owner {
     }
     if let Some(a) = native_session(row).and_then(|n| acpx.get(&n)) {
         return Owner::Acpx(a.clone());
+    }
+    if let Some(via) = row.via.as_deref().filter(|v| NO_PANE_VIA.contains(v)) {
+        return Owner::ReadOnly(format!("started from {via}: no terminal pane to type into"));
     }
     let Some(pane) = row.pane.as_deref().and_then(Pane::decode) else {
         let from = row.via.as_deref().map(|v| format!(" (started from {v})")).unwrap_or_default();
@@ -169,6 +175,38 @@ pub fn owner_of(row: &SessionRow, acpx: &AcpxIndex) -> Owner {
         return Owner::ReadOnly(format!("{} does not take typed messages from traces", crate::source_label(&row.source)));
     }
     Owner::Pane(pane)
+}
+
+/// What is known about the session's harness process when acting on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Liveness {
+    /// The harness process is alive (on another machine: its live list has the row).
+    pub running: bool,
+    /// The harness reads no terminal (`-p`, stream-json, `agent stdio`): its pane is not its input.
+    pub headless: bool,
+    /// It waits on a permission card: Enter typed into it would answer the card.
+    pub waiting: bool,
+}
+
+/// Whether the harness process recorded for `row` on this machine is alive.
+pub fn harness_running(row: &SessionRow) -> bool {
+    match (row.harness_pid, row.harness_start) {
+        (Some(pid), Some(start)) => crate::live::alive(pid, start),
+        (Some(pid), None) => crate::live::alive_pid(pid),
+        (None, _) => false,
+    }
+}
+
+/// Whether the harness recorded for `row` on this machine runs headless, from its argv.
+pub fn harness_headless(row: &SessionRow) -> bool {
+    row.harness_pid.and_then(crate::live::proc_argv).is_some_and(|argv| headless_argv(&argv))
+}
+
+/// `claude -p`, stream-json (the SDK and ACP adapters), `grok -p`, `grok agent stdio`.
+pub fn headless_argv(argv: &[String]) -> bool {
+    let args = argv.get(1..).unwrap_or_default();
+    args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "--input-format" | "--output-format" | "--sdk-url" | "stdio"))
+        || args.iter().any(|a| a.starts_with("--print=") || a.starts_with("--input-format=") || a.starts_with("--output-format="))
 }
 
 /// What the user asked for.
@@ -229,26 +267,26 @@ fn tmux(socket: &Option<String>, rest: &[&str]) -> Vec<String> {
     v
 }
 
-/// Key presses and text for a pane.
+/// Key presses and text for a pane. Text always follows `--`, so a message starting with `-` is not read as a flag.
 fn pane_stop(p: &Pane) -> Vec<Vec<String>> {
     match p {
         Pane::Rex { server, block, .. } => vec![rex(server, &["send-key", "-b", block, "escape"])],
         Pane::Tmux { socket, pane } => vec![tmux(socket, &["send-keys", "-t", pane, "Escape"])],
-        Pane::Herdr { pane } => vec![argv(&["herdr", "pane", "send-keys", "--pane", pane, "Escape"])],
+        Pane::Herdr { pane } => vec![argv(&["herdr", "pane", "send-keys", pane, "Escape"])],
     }
 }
 
 fn pane_type(p: &Pane, text: &str) -> Vec<Vec<String>> {
     match p {
         Pane::Rex { server, block, .. } => {
-            vec![rex(server, &["send", "-b", block, text]), rex(server, &["send-key", "-b", block, "enter"])]
+            vec![rex(server, &["send", "-b", block, "--", text]), rex(server, &["send-key", "-b", block, "enter"])]
         }
         Pane::Tmux { socket, pane } => {
-            vec![tmux(socket, &["send-keys", "-t", pane, "-l", text]), tmux(socket, &["send-keys", "-t", pane, "Enter"])]
+            vec![tmux(socket, &["send-keys", "-t", pane, "-l", "--", text]), tmux(socket, &["send-keys", "-t", pane, "Enter"])]
         }
         Pane::Herdr { pane } => vec![
-            argv(&["herdr", "pane", "send-text", "--pane", pane, text]),
-            argv(&["herdr", "pane", "send-keys", "--pane", pane, "Enter"]),
+            argv(&["herdr", "pane", "send-text", pane, "--", text]),
+            argv(&["herdr", "pane", "send-keys", pane, "Enter"]),
         ],
     }
 }
@@ -280,10 +318,20 @@ fn shell_line(cmds: &[Vec<String>]) -> String {
 }
 
 /// How to carry out `act` on `row`. `Err` says why it cannot be done.
+/// An open acpx record is enough to act through acpx. Typing into a pane needs its harness alive, reading that
+/// terminal, and not on a permission card (Enter would answer it).
 /// A row on another machine runs its commands there over ssh (`ssh_target`); a jump there is copied instead.
-pub fn plan(row: &SessionRow, owner: &Owner, act: &Act, ssh_target: Option<&str>) -> Result<Plan, String> {
-    if row.status != Status::Active {
-        return Err("the session is not running".into());
+pub fn plan(owner: &Owner, act: &Act, live: Liveness, ssh_target: Option<&str>) -> Result<Plan, String> {
+    if let Owner::Pane(_) = owner {
+        if !live.running {
+            return Err("the session is not running: its harness process has exited or was never recorded".into());
+        }
+        if live.headless {
+            return Err("it runs headless (-p, stream-json or stdio): its terminal is not its input".into());
+        }
+        if live.waiting && matches!(act, Act::Steer(_) | Act::Interrupt(_)) {
+            return Err("it waits on a permission card: Enter would answer it · J jumps to it".into());
+        }
     }
     let cmds = match (owner, act) {
         (Owner::ReadOnly(why), _) => return Err(format!("read-only: {why}")),
@@ -308,22 +356,52 @@ pub fn plan(row: &SessionRow, owner: &Owner, act: &Act, ssh_target: Option<&str>
     }
 }
 
-/// Run a plan's commands in order; the first failure stops it. `Ok` carries what to tell the user.
-pub fn run(cmds: &[Vec<String>]) -> Result<(), String> {
+/// How a plan's run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ran {
+    Done,
+    /// The last command was still running after [`RUN_WAIT`] (`acpx prompt --no-wait` on an idle session waits for
+    /// the turn): it is left to finish on its own.
+    StillRunning,
+}
+
+/// How long one command may run before it is left to finish.
+pub const RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run a plan's commands in order; the first failure stops it.
+pub fn run(cmds: &[Vec<String>]) -> Result<Ran, String> {
+    use std::io::Read;
     for c in cmds {
         let Some((bin, args)) = c.split_first() else { continue };
-        let out = std::process::Command::new(bin)
+        let mut child = std::process::Command::new(bin)
             .args(args)
             .stdin(std::process::Stdio::null())
-            .output()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| format!("{bin}: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
+        let deadline = std::time::Instant::now() + RUN_WAIT;
+        let status = loop {
+            match child.try_wait().map_err(|e| format!("{bin}: {e}"))? {
+                Some(status) => break status,
+                None if std::time::Instant::now() >= deadline => {
+                    // Reap it when it ends, so it leaves no zombie.
+                    std::thread::spawn(move || child.wait());
+                    return Ok(Ran::StillRunning);
+                }
+                None => std::thread::park_timeout(std::time::Duration::from_millis(50)),
+            }
+        };
+        if !status.success() {
+            let mut err = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                let _ = e.read_to_string(&mut err);
+            }
             let err = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-            return Err(format!("{bin} failed ({}): {err}", out.status.code().map_or("signal".into(), |c| c.to_string())));
+            return Err(format!("{bin} failed ({}): {err}", status.code().map_or("signal".into(), |c| c.to_string())));
         }
     }
-    Ok(())
+    Ok(Ran::Done)
 }
 
 #[cfg(test)]
@@ -335,15 +413,10 @@ mod tests {
     }
 
     fn row(source: &str, pane: Option<&str>) -> SessionRow {
-        SessionRow {
-            id: format!("{source}:x"),
-            source: source.into(),
-            native_id: Some("abc".into()),
-            status: Status::Active,
-            pane: pane.map(str::to_string),
-            ..Default::default()
-        }
+        SessionRow { id: format!("{source}:x"), source: source.into(), native_id: Some("abc".into()), pane: pane.map(str::to_string), ..Default::default() }
     }
+
+    const LIVE: Liveness = Liveness { running: true, headless: false, waiting: false };
 
     #[test]
     fn the_pane_comes_from_the_hooks_environment_and_round_trips() {
@@ -379,58 +452,113 @@ mod tests {
         let mut kid = row("claude", Some(&pane));
         kid.parent_id = Some("claude:p".into());
         assert_eq!(owner_of(&kid, &acpx).badge(), "read-only");
+        let mut zed = row("claude", Some(&pane));
+        zed.via = Some("zed".into());
+        let Owner::ReadOnly(why) = owner_of(&zed, &AcpxIndex::default()) else { panic!("a pane leaked into Zed's environment is not its input") };
+        assert!(why.contains("started from zed"), "{why}");
     }
 
     #[test]
     fn acpx_acts_by_the_records_command_cwd_and_name() {
         let a = AcpxSession { name: Some("rev".into()), agent_command: "grok agent stdio".into(), cwd: "/w".into(), closed: false };
-        let r = row("grok", None);
         let o = Owner::Acpx(a);
+        // An open record is enough: an idle acpx session at its prompt is the natural one to steer.
+        let idle = Liveness::default();
         let base = ["acpx", "--agent", "grok agent stdio", "--cwd", "/w"];
         let with = |rest: &[&str]| [&base[..], rest].concat().iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(plan(&r, &o, &Act::Stop, None), Ok(Plan::Run(vec![with(&["cancel", "-s", "rev"])])));
-        assert_eq!(plan(&r, &o, &Act::Steer("hi".into()), None), Ok(Plan::Run(vec![with(&["prompt", "-s", "rev", "--no-wait", "--", "hi"])])));
+        assert_eq!(plan(&o, &Act::Stop, idle, None), Ok(Plan::Run(vec![with(&["cancel", "-s", "rev"])])));
+        assert_eq!(plan(&o, &Act::Steer("hi".into()), idle, None), Ok(Plan::Run(vec![with(&["prompt", "-s", "rev", "--no-wait", "--", "hi"])])));
         assert_eq!(
-            plan(&r, &o, &Act::Interrupt("hi".into()), None),
+            plan(&o, &Act::Interrupt("hi".into()), idle, None),
             Ok(Plan::Run(vec![with(&["cancel", "-s", "rev"]), with(&["prompt", "-s", "rev", "--no-wait", "--", "hi"])]))
         );
-        assert!(plan(&r, &o, &Act::Jump, None).unwrap_err().contains("no terminal"));
+        assert!(plan(&o, &Act::Jump, idle, None).unwrap_err().contains("no terminal"));
     }
 
     #[test]
     fn a_pane_is_typed_into_and_focused() {
         let p = Pane::Rex { server: None, session: Some("s".into()), block: "b".into() };
-        let r = row("claude", Some(&p.encode()));
         let o = Owner::Pane(p);
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(plan(&r, &o, &Act::Jump, None), Ok(Plan::Run(vec![v(&["rex", "block", "focus", "-s", "s", "b"])])));
-        assert_eq!(plan(&r, &o, &Act::Stop, None), Ok(Plan::Run(vec![v(&["rex", "send-key", "-b", "b", "escape"])])));
+        assert_eq!(plan(&o, &Act::Jump, LIVE, None), Ok(Plan::Run(vec![v(&["rex", "block", "focus", "-s", "s", "b"])])));
+        assert_eq!(plan(&o, &Act::Stop, LIVE, None), Ok(Plan::Run(vec![v(&["rex", "send-key", "-b", "b", "escape"])])));
         assert_eq!(
-            plan(&r, &o, &Act::Interrupt("go on".into()), None),
+            plan(&o, &Act::Interrupt("-s build ls".into()), LIVE, None),
             Ok(Plan::Run(vec![
                 v(&["rex", "send-key", "-b", "b", "escape"]),
-                v(&["rex", "send", "-b", "b", "go on"]),
+                v(&["rex", "send", "-b", "b", "--", "-s build ls"]),
                 v(&["rex", "send-key", "-b", "b", "enter"]),
-            ]))
+            ])),
+            "text that looks like a flag follows --"
         );
         let herdr = Owner::Pane(Pane::Herdr { pane: "w1:p2".into() });
-        assert!(plan(&r, &herdr, &Act::Jump, None).is_err(), "herdr cannot focus by id");
+        assert!(plan(&herdr, &Act::Jump, LIVE, None).is_err(), "herdr cannot focus by id");
+        // herdr's pane id is positional (`herdr pane send-text <PANE_ID> <TEXT>`).
+        assert_eq!(
+            plan(&herdr, &Act::Interrupt("-x".into()), LIVE, None),
+            Ok(Plan::Run(vec![
+                v(&["herdr", "pane", "send-keys", "w1:p2", "Escape"]),
+                v(&["herdr", "pane", "send-text", "w1:p2", "--", "-x"]),
+                v(&["herdr", "pane", "send-keys", "w1:p2", "Enter"]),
+            ]))
+        );
+        let tmux = Owner::Pane(Pane::Tmux { socket: None, pane: "%1".into() });
+        let Ok(Plan::Run(cmds)) = plan(&tmux, &Act::Steer("-a".into()), LIVE, None) else { panic!() };
+        assert_eq!(cmds[0], v(&["tmux", "send-keys", "-t", "%1", "-l", "--", "-a"]));
     }
 
     #[test]
-    fn nothing_acts_on_an_ended_session_and_another_machine_copies_its_jump() {
+    fn a_pane_is_typed_into_only_while_its_harness_runs_reads_the_terminal_and_has_no_card_up() {
+        let o = Owner::Pane(Pane::Rex { server: None, session: None, block: "b".into() });
+        let steer = Act::Steer("hi".into());
+        let gone = plan(&o, &steer, Liveness::default(), None).unwrap_err();
+        assert!(gone.contains("not running"), "a pane whose harness exited is a shell now: {gone}");
+        let headless = plan(&o, &steer, Liveness { headless: true, ..LIVE }, None).unwrap_err();
+        assert!(headless.contains("headless"), "{headless}");
+        let card = Liveness { waiting: true, ..LIVE };
+        assert!(plan(&o, &steer, card, None).unwrap_err().contains("permission card"), "Enter would answer the card");
+        assert!(plan(&o, &Act::Interrupt("hi".into()), card, None).is_err());
+        assert!(plan(&o, &Act::Stop, card, None).is_ok(), "Esc on a card dismisses it, which is a stop");
+        assert!(plan(&o, &Act::Jump, card, None).is_ok(), "jumping there is how the card gets answered");
+    }
+
+    #[test]
+    fn headless_harnesses_are_told_by_their_argv() {
+        let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        for h in ["claude -p hi", "claude --print", "claude --output-format stream-json --input-format stream-json", "grok agent stdio", "grok -p x", "claude --output-format=json"] {
+            assert!(headless_argv(&a(h)), "{h}");
+        }
+        for t in ["claude", "claude --resume abc", "grok", "claude --model opus", "-p"] {
+            assert!(!headless_argv(&a(t)), "{t}");
+        }
+    }
+
+    #[test]
+    fn another_machine_runs_over_ssh_quoted_and_copies_its_jump() {
         let p = Pane::Tmux { socket: None, pane: "%1".into() };
-        let mut r = row("claude", Some(&p.encode()));
         let o = Owner::Pane(p);
         assert_eq!(
-            plan(&r, &o, &Act::Jump, Some("sab-mini@sab-air")),
+            plan(&o, &Act::Jump, LIVE, Some("sab-mini@sab-air")),
             Ok(Plan::Copy("on sab-mini@sab-air: tmux select-window -t '%1' && tmux select-pane -t '%1' && tmux switch-client -t '%1'".into()))
         );
-        let Ok(Plan::Run(cmds)) = plan(&r, &o, &Act::Stop, Some("sab-mini@sab-air")) else { panic!() };
+        let Ok(Plan::Run(cmds)) = plan(&o, &Act::Stop, LIVE, Some("sab-mini@sab-air")) else { panic!() };
         assert_eq!(cmds[0][..6], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "sab-mini@sab-air"].map(String::from));
         assert_eq!(cmds[0][6], "tmux send-keys -t '%1' Escape");
-        r.status = Status::Completed;
-        assert!(plan(&r, &o, &Act::Steer("x".into()), None).unwrap_err().contains("not running"));
+        // The remote shell sees each argument quoted: metacharacters in a message stay text.
+        let Ok(Plan::Run(cmds)) = plan(&o, &Act::Steer("it's $(rm -rf ~); ok".into()), LIVE, Some("air")) else { panic!() };
+        let line = &cmds[0][6];
+        assert_eq!(shlex::split(line).unwrap(), ["tmux", "send-keys", "-t", "%1", "-l", "--", "it's $(rm -rf ~); ok"], "{line}");
+    }
+
+    #[test]
+    fn run_stops_at_the_first_failure_and_leaves_a_slow_command_running() {
+        let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(run(&[a("true"), a("true")]), Ok(Ran::Done));
+        let err = run(&[a("sh -c exit_3"), a("true")]).unwrap_err();
+        assert!(err.starts_with("sh failed"), "{err}");
+        let t = std::time::Instant::now();
+        assert_eq!(run(&[a("sleep 30")]), Ok(Ran::StillRunning));
+        assert!(t.elapsed() < RUN_WAIT + std::time::Duration::from_secs(2));
     }
 
     #[test]

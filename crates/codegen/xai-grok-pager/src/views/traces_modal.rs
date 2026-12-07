@@ -2020,8 +2020,8 @@ impl TracesModalState {
         if let Some(host) = &row.host {
             return InputOutcome::Action(Action::TracesNotice { text: format!("remote session on {host}: resume it there") });
         }
-        if row.status == Status::Active {
-            // Its harness is still writing the session: a resume would be a second writer.
+        if row.status == Status::Active || self.running(&row) {
+            // Its harness is still running the session: a resume would be a second writer.
             self.set_status("running now: resuming would start a second writer · J jumps to it");
             return InputOutcome::Changed;
         }

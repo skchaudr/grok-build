@@ -24,7 +24,14 @@ pub(crate) fn has_receipt_sql() -> String {
 
 /// Scalar subselect: `col` of `s`'s newest receipt by `(at_ms, id)`, each branch cut to its newest first.
 pub(crate) fn newest_receipt_sql(col: &str) -> String {
-    let branch = |cond: &str| format!("SELECT r.at_ms AS at_ms, r.id AS id, r.event AS event FROM trace_receipts r WHERE {cond} ORDER BY r.at_ms DESC, r.id DESC LIMIT 1");
+    newest_receipt_where(col, "")
+}
+
+/// [`newest_receipt_sql`] over the receipts that also match `and` (`" AND r.pane IS NOT NULL"`).
+pub(crate) fn newest_receipt_where(col: &str, and: &str) -> String {
+    let branch = |cond: &str| {
+        format!("SELECT r.at_ms AS at_ms, r.id AS id, r.event AS event, r.pane AS pane FROM trace_receipts r WHERE {cond}{and} ORDER BY r.at_ms DESC, r.id DESC LIMIT 1")
+    };
     format!(
         "(SELECT {col} FROM (SELECT * FROM ({}) UNION ALL SELECT * FROM ({})) ORDER BY at_ms DESC, id DESC LIMIT 1)",
         branch(BRANCH_KEYED),
@@ -365,6 +372,7 @@ mod tests {
             ("keyed end scan", "SELECT r.id FROM trace_receipts r WHERE r.session_id = 'x' AND r.agent_id IS NULL AND r.event IN ('SessionEnd') ORDER BY r.at_ms DESC, r.id DESC".into()),
             ("unkeyed end scan", "SELECT r.id FROM trace_receipts r WHERE r.session_id IS NULL AND r.source = 'cursor' AND r.native_session = 'x' AND r.agent_id IS NULL AND r.event IN ('sessionEnd') ORDER BY r.at_ms DESC, r.id DESC".into()),
             ("last receipt key", format!("SELECT {}, {} FROM trace_sessions s WHERE s.id = 'x'", newest_receipt_sql("at_ms"), newest_receipt_sql("id"))),
+            ("newest pane", format!("SELECT {} FROM trace_sessions s WHERE s.id = 'x'", newest_receipt_where("pane", " AND r.pane IS NOT NULL"))),
             ("keyed turn receipts", "SELECT r.id FROM trace_receipts r WHERE r.session_id = 'x' AND r.at_ms > 5 ORDER BY r.at_ms, r.id".into()),
             ("unkeyed turn receipts", "SELECT r.id FROM trace_receipts r WHERE r.session_id IS NULL AND r.source = 'cursor' AND r.native_session = 'x' AND r.at_ms > 5 ORDER BY r.at_ms, r.id".into()),
             ("receipt-only groups", "SELECT r.native_session, MIN(r.at_ms), MAX(r.at_ms) FROM trace_receipts r WHERE r.source = 'cursor' AND r.session_id IS NULL AND r.native_session IS NOT NULL GROUP BY r.native_session".into()),

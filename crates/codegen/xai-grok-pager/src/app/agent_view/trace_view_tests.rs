@@ -613,6 +613,7 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     let mut me = row(&tmp);
     me.status = xai_grok_traces::Status::Active;
     me.pane = Some(xai_grok_traces::control::Pane::Rex { server: None, session: None, block: "b9".into() }.encode());
+    me.harness_pid = Some(i64::from(std::process::id()));
     parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::new());
     press(&mut app, KeyCode::Char('J'));
     assert_eq!(parked(&mut app).ran_for_test(), [vec![vec!["rex".to_string(), "block".into(), "focus".into(), "b9".into()]]]);
@@ -629,7 +630,7 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     let shown = draw(agent_mut(&mut app), 100);
     assert!(shown.contains("(after its turn · Tab interrupts): hi"), "{shown}");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "hi"].map(String::from));
+    assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "--", "hi"].map(String::from));
     press(&mut app, KeyCode::Char('s'));
     assert!(!matches!(press(&mut app, KeyCode::Esc), InputOutcome::Action(Action::TracesLeaveView)), "Esc drops the steer line first");
     assert!(!parked(&mut app).steering() && agent(&app).trace_return.is_some());
@@ -730,7 +731,6 @@ fn the_ask_page_types_sends_and_flips_to_steer_and_esc_stays_in_the_trace() {
     agent_mut(&mut app).side_panel.page = Page::Ask;
     let out = press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(matches!(out, InputOutcome::Action(Action::TracesAskNew)), "{out:?}");
-    let _ = PanelEvent::AskNew;
     let out = press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(!matches!(out, InputOutcome::Action(Action::TracesLeaveView)), "Esc gives keys back, it does not leave");
     assert!(!agent(&app).side_panel.focused && agent(&app).trace_return.is_some());
@@ -750,7 +750,7 @@ fn asking_opens_one_ask_session_in_its_folder_and_the_view_stays_on_the_trace() 
         crate::app::actions::Effect::CreateSession { cwd, .. } => Some(cwd.clone()),
         _ => None,
     });
-    assert!(cwd.is_some_and(|c| c.ends_with("traces/ask")), "created in the Ask folder");
+    assert!(cwd.is_some_and(|c| c.starts_with(std::env::temp_dir()) && c.ends_with(format!("grok-traces-ask-test-{}", std::process::id()))), "created in the Ask folder (a temp one under test)");
     let queued: Vec<String> = app.agents[&ask].session.pending_prompts.iter().map(|p| p.text.clone()).collect();
     assert!(queued[0].starts_with("why?\n\nsession: Claude") && queued[0].ends_with(standalone_traces::ASK_IDENTITY), "{queued:?}");
     let again = standalone_traces::ask(&mut app, "and then?".into());
@@ -771,6 +771,7 @@ fn steer_from_the_panel_reaches_the_viewed_agent_and_says_why_when_it_cannot() {
     let info = agent(&app).side_panel_info();
     assert!(info.steer_block.as_deref().is_some_and(|w| w.starts_with("read-only")), "{:?}", info.steer_block);
     me.pane = Some(xai_grok_traces::control::Pane::Rex { server: None, session: None, block: "b9".into() }.encode());
+    me.harness_pid = Some(i64::from(std::process::id()));
     parked(&mut app).set_shown_for_test(vec![me], std::collections::HashMap::new());
     let a = agent_mut(&mut app);
     a.side_panel.open = true;
@@ -781,8 +782,19 @@ fn steer_from_the_panel_reaches_the_viewed_agent_and_says_why_when_it_cannot() {
         app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
     }
     app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
-    assert_eq!(parked(&mut app).ran_for_test()[0][0], ["rex", "send", "-b", "b9", "go"].map(String::from));
+    assert_eq!(parked(&mut app).ran_for_test()[0][0], ["rex", "send", "-b", "b9", "--", "go"].map(String::from));
     assert!(app.traces_ask_agent.is_none(), "Steer never reaches the Ask session");
+    // A steer that cannot go keeps its text and says why.
+    let mut gone = row(&tmp);
+    gone.status = xai_grok_traces::Status::Active;
+    gone.pane = Some(xai_grok_traces::control::Pane::Rex { server: None, session: None, block: "b9".into() }.encode());
+    parked(&mut app).set_shown_for_test(vec![gone], std::collections::HashMap::new());
+    for c in "later".chars() {
+        app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+    }
+    app.handle_input(&Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+    assert_eq!(parked(&mut app).ran_for_test().len(), 1, "nothing ran for a pane whose harness is gone");
+    assert_eq!(agent(&app).side_panel.ask_text(), "later", "the text stays in the line");
 }
 
 

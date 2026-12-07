@@ -267,6 +267,10 @@ impl AgentView {
             Event::Steer(text) => {
                 let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
                 if let (Some(row), Some(ActiveModal::Traces { state })) = (row, self.trace_return.as_mut()) {
+                    if let Some(why) = state.steer_block(&row) {
+                        self.side_panel.ask_restore(text, why);
+                        return InputOutcome::Changed;
+                    }
                     return state.steer_text(row, text);
                 }
             }

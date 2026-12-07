@@ -800,6 +800,11 @@ impl AgentView {
         use crate::views::modal::ActiveModal;
 
         let event = crossterm::event::Event::Paste(text.to_owned());
+        if let Some(ActiveModal::Traces { state }) = self.active_modal.as_mut()
+            && state.steer_paste(text)
+        {
+            return InputOutcome::Changed;
+        }
         if matches!(self.active_modal, Some(ActiveModal::DocPicker { .. })) {
             return self.handle_doc_input(&event);
         }

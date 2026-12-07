@@ -624,6 +624,16 @@ fn pane_is_the_newest_receipt_that_named_one_and_travels_to_other_machines() {
     e.rcpt("cursor", "postToolUse", 20, |r| r.session_id = Some(sess.id.clone()));
     let row = e.idx.session(&sess.id).unwrap().unwrap();
     assert_eq!(row.pane.as_deref(), Some(rex.as_str()), "a later receipt without a pane keeps it");
+    // A receipt matched only by its native session id (written before the row was keyed) counts too.
+    let tmux = xai_grok_traces::control::Pane::Tmux { socket: None, pane: "%4".into() }.encode();
+    let native = sess.native_id.clone().expect("native id");
+    e.rcpt("cursor", "preToolUse", 30, |r| {
+        r.native_session = Some(native);
+        r.pane = Some(tmux.clone());
+    });
+    let row = e.idx.session(&sess.id).unwrap().unwrap();
+    assert_eq!(row.pane.as_deref(), Some(tmux.as_str()), "the newest pane, keyed or not");
+    let rex = tmux;
     let json = xai_grok_traces::remote::session_to_json(&row);
     assert_eq!(xai_grok_traces::remote::session_from_json(&json).unwrap().pane, Some(rex));
 }

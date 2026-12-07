@@ -392,6 +392,7 @@ fn settle(agent: &mut AgentView) {
 /// Esc in the read-only view: put the sessions list back, on the session it was opened from when there is one.
 pub(crate) fn leave_view(app: &mut AppView) {
     let ActiveView::Agent(id) = app.active_view else { return };
+    let ask = app.traces_ask_agent;
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
     let Some(state) = agent.trace_return.take() else { return };
     super::traces_live::stop(id);
@@ -399,7 +400,7 @@ pub(crate) fn leave_view(app: &mut AppView) {
         // The origin may have been closed meanwhile: another session takes the list, else the welcome screen.
         let back = Some(origin)
             .filter(|o| app.agents.contains_key(o))
-            .or_else(|| app.agents.keys().copied().find(|k| *k != id));
+            .or_else(|| app.agents.keys().copied().find(|k| *k != id && Some(*k) != ask));
         match back {
             Some(back) => {
                 app.agents[&back].active_modal = Some(state);
@@ -432,6 +433,9 @@ pub(crate) const ASK_IDENTITY: &str = "You answer questions about agent session 
 
 /// The folder the Ask session works in.
 fn ask_dir() -> std::path::PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("grok-traces-ask-test-{}", std::process::id()));
+    }
     xai_grok_traces::default_db_path().parent().map(|p| p.join("ask")).unwrap_or_else(|| std::env::temp_dir().join("grok-traces-ask"))
 }
 

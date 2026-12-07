@@ -1654,7 +1654,7 @@ impl AppView {
             command_tags,
             welcome_prompt_focused: true,
             home_session_agent: None,
-        traces_ask_agent: None,
+            traces_ask_agent: None,
             optimistic_home_husk: None,
             welcome_tip_typing_dismissed: false,
             pending_effects: Vec::new(),

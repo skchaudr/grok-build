@@ -1236,7 +1236,8 @@ impl AgentView {
             IdleEnterQuote::NotHandled => {}
             IdleEnterQuote::ConsumedEmpty => return InputOutcome::Changed,
             IdleEnterQuote::Quoted(quoted) if self.trace_return.is_some() => {
-                self.side_panel.ask_quote(&ask_quote_text(&quoted));
+                let from = self.block_viewer.as_ref().and_then(|v| self.scrollback.get_by_id(v.entry_id)).map(|e| quote_source(&e.block));
+                self.side_panel.ask_quote(&ask_quote_text(from.as_deref(), &quoted));
                 return InputOutcome::Changed;
             }
             IdleEnterQuote::Quoted(quoted) => {
@@ -1371,8 +1372,39 @@ impl AgentView {
 #[path = "viewer_tests.rs"]
 mod tests;
 
-/// A block-viewer quote for the one-line Ask input: its lines joined, at most 400 characters, in guillemets.
-pub(crate) fn ask_quote_text(quoted: &str) -> String {
+/// What a quote is from: the tool and its target (`Bash cargo test`), or `Thought`, `Message`, `Prompt`.
+pub(crate) fn quote_source(block: &crate::scrollback::block::RenderBlock) -> String {
+    use crate::scrollback::block::RenderBlock as B;
+    let kind = match block {
+        B::UserPrompt(_) => "Prompt",
+        B::AgentMessage(_) => "Message",
+        B::Thinking(_) => "Thought",
+        B::ToolCall(_) | B::BgTask(_) => match block.copy_meta_label() {
+            Some("copy cmd") => "Bash",
+            Some("copy path") if matches!(block, B::ToolCall(crate::scrollback::blocks::ToolCallBlock::Edit(_))) => "Edit",
+            Some("copy path") => "Read",
+            Some("copy url") => "WebFetch",
+            Some("copy query") => "WebSearch",
+            Some("copy pattern") => "Search",
+            _ if matches!(block, B::BgTask(_)) => "Bash",
+            _ => "Tool",
+        },
+        _ => "Entry",
+    };
+    match block.copy_meta() {
+        Some(target) => {
+            let line = target.lines().next().unwrap_or("").trim();
+            let cut: String = line.chars().take(60).collect();
+            let more = if cut.len() < line.len() { "…" } else { "" };
+            format!("{kind} {cut}{more}")
+        }
+        None => kind.to_string(),
+    }
+}
+
+/// A block-viewer quote for the one-line Ask input: `from: <entry>` and its lines joined, at most 400 characters,
+/// in guillemets.
+pub(crate) fn ask_quote_text(from: Option<&str>, quoted: &str) -> String {
     let joined = quoted
         .lines()
         .map(|l| l.trim_start_matches('>').trim())
@@ -1381,5 +1413,8 @@ pub(crate) fn ask_quote_text(quoted: &str) -> String {
         .join(" / ");
     let cut: String = joined.chars().take(400).collect();
     let more = if cut.len() < joined.len() { "…" } else { "" };
-    format!("«{cut}{more}»")
+    match from {
+        Some(from) => format!("from: {from} «{cut}{more}»"),
+        None => format!("«{cut}{more}»"),
+    }
 }

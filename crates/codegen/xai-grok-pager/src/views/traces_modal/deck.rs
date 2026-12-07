@@ -235,6 +235,7 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         })
         .unwrap_or_default();
     let others: Vec<SessionRow> = agents.into_iter().filter(|r| r.id != id).collect();
+    let badge = state.follow_view.as_ref().and_then(|f| state.owner_badge(&state.fresh(f.root.clone())));
     // The status (or the steer line being typed) takes the row above the footer.
     let status = state.status_line();
     let status_h = u16::from(status.is_some());
@@ -246,6 +247,7 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         &title,
         live,
         &source,
+        badge,
         model.as_deref(),
         cwd.as_deref(),
         others.len(),
@@ -290,6 +292,7 @@ fn render_header(
     title: &str,
     live: bool,
     source: &str,
+    badge: Option<&str>,
     model: Option<&str>,
     cwd: Option<&str>,
     others: usize,
@@ -301,18 +304,25 @@ fn render_header(
     } else {
         ("■ ended", theme.gray)
     };
-    let mut meta = vec![source_label(source).to_string()];
-    meta.extend(model.map(short_model));
-    meta.push(board::project(cwd));
-    if others > 0 {
-        meta.push(format!("{others} other live"));
-    }
-    let meta = format!("  {}", meta.join(" · "));
-    // The title gets the room first; the details shorten, then go; the live word stays.
     let lead = "traces  ";
     let title = truncate_str(title, (area.width as usize).saturating_sub(lead.width() + word.width() + 2));
     let meta_room = (area.width as usize).saturating_sub(lead.width() + title.width() + 2 + word.width());
-    let meta = if meta_room >= 6 { truncate_str(&meta, meta_room) } else { String::new() };
+    // The title gets the room first. The details then go in this order: the other-live count, the project, the
+    // model; what is left shortens, and below six columns goes. The live word stays.
+    let fixed: Vec<String> = std::iter::once(source_label(source).to_string()).chain(badge.map(str::to_string)).collect();
+    let optional = [model.map(short_model), Some(board::project(cwd)), (others > 0).then(|| format!("{others} other live"))];
+    let forms: Vec<String> = (0..=optional.len())
+        .rev()
+        .map(|keep| {
+            let parts: Vec<String> = fixed.iter().cloned().chain(optional[..keep].iter().flatten().cloned()).collect();
+            format!("  {}", parts.join(" · "))
+        })
+        .collect();
+    let meta = match forms.iter().find(|m| m.width() <= meta_room) {
+        _ if meta_room < 6 => String::new(),
+        Some(m) => m.clone(),
+        None => truncate_str(forms.last().expect("one form"), meta_room),
+    };
     let rw = word.width() + meta.width();
     let left_w = (area.width as usize).saturating_sub(rw + 2);
     let line = Line::from(vec![
@@ -501,7 +511,7 @@ mod tests {
         let area = Rect::new(0, 0, w, 1);
         let mut buf = Buffer::empty(area);
         let theme = Theme::current();
-        render_header(&mut buf, area, title, true, "claude", Some("claude-opus-5-5"), Some("/Users/x/repos/grok-build"), 2, &theme);
+        render_header(&mut buf, area, title, true, "claude", Some("rex"), Some("claude-opus-5-5"), Some("/Users/x/repos/grok-build"), 2, &theme);
         (0..w).map(|x| buf[(x, 0)].symbol().to_string()).collect()
     }
 
@@ -524,6 +534,14 @@ mod tests {
         assert!(wide.contains("2 other live"), "the details when there is room\n{wide}");
         let narrow = header(title, 40);
         assert!(narrow.contains("● live") && narrow.contains("Grok traces"), "{narrow}");
+        // The details go whole, the other-live count first, then the project, then the model.
+        let short = "fix it";
+        let full = header(short, 100);
+        assert!(full.contains("Claude · rex · opus-5-5 · grok-build · 2 other live"), "{full}");
+        let less = header(short, 70);
+        assert!(less.contains("Claude · rex · opus-5-5 · grok-build") && !less.contains("other live"), "{less}");
+        let least = header(short, 48);
+        assert!(least.contains("Claude · rex") && !least.contains("grok-build"), "the badge stays with the harness\n{least}");
     }
 
     #[test]

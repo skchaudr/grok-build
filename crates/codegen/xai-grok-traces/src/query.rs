@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use crate::index::{Result, TraceIndex, now_ms};
 use crate::lines;
 use crate::live::Boundary;
-use crate::receipts::{RECEIPT_ONLY_PREFIX, has_receipt_sql, in_list, newest_receipt_sql};
+use crate::receipts::{RECEIPT_ONLY_PREFIX, has_receipt_sql, in_list, newest_receipt_sql, newest_receipt_where};
 use crate::normalize::{Kind, Role};
 use crate::roots::Format;
 
@@ -24,6 +24,8 @@ const PARENT_ID: &str = "(SELECT p.id FROM trace_sessions p WHERE p.source_id = 
 const CHILDREN: &str = "(SELECT COUNT(*) FROM trace_sessions c WHERE c.source_id = s.source_id AND c.parent_native = s.native_id)";
 static LAST_RECEIPT_AT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| newest_receipt_sql("at_ms"));
 static LAST_RECEIPT_EVENT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| newest_receipt_sql("event"));
+/// The pane named by the session's newest receipt that recorded one, keyed or not yet keyed.
+static PANE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| newest_receipt_where("pane", " AND r.pane IS NOT NULL"));
 
 /// A gap between two events longer than this counts as this long: the agent was waiting, not working.
 pub const ACTIVE_GAP_CAP_MS: i64 = 5 * 60 * 1000;
@@ -196,12 +198,9 @@ const SESSION_COLS: &str = "s.id, s.source_id, s.title, s.file_path, s.model, s.
   s.event_count, s.user_count, s.assistant_count, s.tool_count, s.error_count, s.input_tokens, s.output_tokens,
   s.duration_ms, s.status, f.mtime_ms";
 
-/// The pane named by the session's newest receipt that recorded one.
-const PANE: &str = "(SELECT r.pane FROM trace_receipts r WHERE r.session_id = s.id AND r.pane IS NOT NULL ORDER BY r.at_ms DESC, r.id DESC LIMIT 1)";
-
 pub(crate) fn session_cols() -> String {
     format!("{SESSION_COLS}, {}, {}, {PARENT_ID}, s.label, s.agent_type, s.now_text, s.last_event_at, {CHILDREN}, s.failed,
-  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via, {PANE}", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT)
+  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via, {}", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT, *PANE)
 }
 
 fn terminal_list() -> String {

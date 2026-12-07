@@ -4,12 +4,17 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use xai_grok_traces::control::{self, AcpxIndex, Act, Owner, Plan};
+use xai_grok_traces::control::{self, AcpxIndex, Act, Liveness, Owner, Plan};
+use xai_grok_traces::live::LiveState;
 
 use super::*;
 
-/// How stale the acpx session records may get before a key or a poll re-reads them.
-const ACPX_TTL: Duration = Duration::from_secs(3);
+/// How stale the acpx session records may get before a poll re-reads them (for the badges). A key re-reads them
+/// when they are older than [`ACPX_KEY_TTL`], so an action never works from a stale record.
+const ACPX_TTL: Duration = Duration::from_secs(30);
+const ACPX_KEY_TTL: Duration = Duration::from_secs(1);
+/// How long a first `x` stays armed.
+const STOP_ARM: Duration = Duration::from_secs(3);
 
 /// The steer line being typed.
 pub(crate) struct Steer {
@@ -22,8 +27,8 @@ pub(crate) struct Steer {
 pub(crate) struct Control {
     acpx: AcpxIndex,
     acpx_at: Option<Instant>,
-    /// The row a first `x` armed; the second `x` stops it.
-    armed_stop: Option<String>,
+    /// The row a first `x` armed, and when; a second `x` on it within [`STOP_ARM`] stops it.
+    armed_stop: Option<(String, Instant)>,
     pub(crate) steer: Option<Steer>,
     /// The last thing jump, stop or steer said, and when: grok's view shows only these, not the list's status.
     note: Option<(String, Instant)>,
@@ -52,8 +57,8 @@ impl Default for Control {
 }
 
 impl Control {
-    fn refresh_acpx(&mut self) {
-        if self.acpx_at.is_some_and(|at| at.elapsed() < ACPX_TTL) || cfg!(test) {
+    fn refresh_acpx(&mut self, ttl: Duration) {
+        if self.acpx_at.is_some_and(|at| at.elapsed() < ttl) || cfg!(test) {
             return;
         }
         self.acpx = AcpxIndex::default_dir().map(|d| AcpxIndex::load(&d)).unwrap_or_default();
@@ -77,9 +82,37 @@ fn act_word(act: &Act) -> &'static str {
 }
 
 impl TracesModalState {
-    /// Who can act on `row`: only running top-level sessions are ever acted on.
+    /// Who can act on `row`, for a top-level session that is open in acpx, running, or recently written.
     pub(crate) fn owner(&self, row: &SessionRow) -> Option<Owner> {
-        (row.status == Status::Active && row.parent_id.is_none()).then(|| control::owner_of(row, &self.ctl.acpx))
+        if row.parent_id.is_some() {
+            return None;
+        }
+        let owner = control::owner_of(row, &self.ctl.acpx);
+        let shown = matches!(owner, Owner::Acpx(_)) || row.status == Status::Active || self.running(row);
+        shown.then_some(owner)
+    }
+
+    /// Whether `row`'s harness is alive: by its pid on this machine, by its machine's live list elsewhere.
+    pub(crate) fn running(&self, row: &SessionRow) -> bool {
+        match &row.host {
+            None => control::harness_running(row),
+            Some(host) => self.remote_live.values().any(|rl| rl.rows.iter().any(|r| r.session_id == row.id && r.host.as_deref() == Some(host))),
+        }
+    }
+
+    /// The live list's row for `id`, local or remote.
+    fn live_row(&self, id: &str) -> Option<&LiveRow> {
+        self.live_rows.iter().chain(self.remote_live.values().flat_map(|rl| rl.rows.iter())).find(|r| r.session_id == id)
+    }
+
+    /// What acting on `row` needs to know about its harness. Headless is read from the process here only.
+    fn liveness(&self, row: &SessionRow) -> Liveness {
+        let running = self.running(row);
+        Liveness {
+            running,
+            headless: running && row.host.is_none() && control::harness_headless(row),
+            waiting: self.live_row(&row.id).is_some_and(|r| r.state == LiveState::Waiting),
+        }
     }
 
     /// The row as the list has it now (status changes under a followed or viewed row).
@@ -94,22 +127,22 @@ impl TracesModalState {
             return None;
         }
         let code = key.code;
-        if code != KeyCode::Char('x') {
-            self.ctl.armed_stop = None;
-        }
         if !matches!(code, KeyCode::Char('J' | 'x' | 's')) && !(interrupt_key && code == KeyCode::Char('S')) {
             return None;
         }
         let Some(row) = row else { return Some(InputOutcome::Unchanged) };
         let row = self.fresh(row);
-        self.ctl.refresh_acpx();
+        self.ctl.refresh_acpx(ACPX_KEY_TTL);
+        let armed = self.ctl.armed_stop.take().is_some_and(|(id, at)| id == row.id && at.elapsed() < STOP_ARM);
         Some(match code {
             KeyCode::Char('J') => self.act(&row, Act::Jump),
-            KeyCode::Char('x') if self.ctl.armed_stop.take().as_deref() == Some(row.id.as_str()) => self.act(&row, Act::Stop),
+            // A held key repeats: only a fresh press arms or fires.
+            KeyCode::Char('x') if key.kind == KeyEventKind::Repeat => InputOutcome::Unchanged,
+            KeyCode::Char('x') if armed => self.act(&row, Act::Stop),
             KeyCode::Char('x') => match self.check(&row, &Act::Stop) {
                 Err(why) => self.say(why),
                 Ok(_) => {
-                    self.ctl.armed_stop = Some(row.id.clone());
+                    self.ctl.armed_stop = Some((row.id.clone(), Instant::now()));
                     self.say(format!("x again stops {}'s running turn", clean_name(&row)))
                 }
             },
@@ -123,6 +156,13 @@ impl TracesModalState {
         })
     }
 
+    /// Any key but `x` disarms a first `x`.
+    pub(super) fn disarm_stop(&mut self, key: &KeyEvent) {
+        if key.code != KeyCode::Char('x') {
+            self.ctl.armed_stop = None;
+        }
+    }
+
     /// Whether `act` can be done on `row`, without running anything.
     fn check(&self, row: &SessionRow, act: &Act) -> Result<Plan, String> {
         let owner = self.owner(row).ok_or_else(|| {
@@ -132,14 +172,15 @@ impl TracesModalState {
             Some(_) => Some(self.target_for(row).ok_or("no ssh target for its machine")?),
             None => None,
         };
-        control::plan(row, &owner, act, target.as_deref())
+        control::plan(&owner, act, self.liveness(row), target.as_deref())
     }
 
     fn act(&mut self, row: &SessionRow, act: Act) -> InputOutcome {
         match self.check(row, &act) {
             Err(why) => self.say(why),
             Ok(Plan::Copy(text)) => {
-                self.ctl.note = Some((format!("copied: {text}"), Instant::now()));
+                // The copy's own result is said by the clipboard path; this names what it was for.
+                self.ctl.note = Some((format!("{}: run it there", text.split(':').next().unwrap_or("on its machine")), Instant::now()));
                 self.copy_note = Some(text.clone());
                 InputOutcome::Action(Action::TracesCopy { text })
             }
@@ -154,7 +195,8 @@ impl TracesModalState {
                 let tx = self.ctl.tx.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(match control::run(&cmds) {
-                        Ok(()) => done,
+                        Ok(control::Ran::Done) => done,
+                        Ok(control::Ran::StillRunning) => format!("{done} (still running: its result was not waited for)"),
                         Err(e) => e,
                     });
                 });
@@ -195,8 +237,15 @@ impl TracesModalState {
     /// Steer from the F3 panel's input: queued after the running turn.
     pub(crate) fn steer_text(&mut self, row: SessionRow, text: String) -> InputOutcome {
         let row = self.fresh(row);
-        self.ctl.refresh_acpx();
+        self.ctl.refresh_acpx(ACPX_KEY_TTL);
         self.act(&row, Act::Steer(text))
+    }
+
+    /// A paste while the steer line is open goes into it, newlines as spaces. False when no line is open.
+    pub(crate) fn steer_paste(&mut self, text: &str) -> bool {
+        let Some(steer) = self.ctl.steer.as_mut() else { return false };
+        steer.text.push_str(&text.replace(['\r', '\n'], " "));
+        true
     }
 
     /// Why steering `row` cannot work, when it cannot.
@@ -238,7 +287,7 @@ impl TracesModalState {
     /// Takes results of finished commands (the last one is said) and expires the note. True when either changed.
     /// Re-reads acpx records when stale.
     pub(crate) fn poll_control(&mut self) -> bool {
-        self.ctl.refresh_acpx();
+        self.ctl.refresh_acpx(ACPX_TTL);
         let expired = self.ctl.note.as_ref().is_some_and(|(_, at)| at.elapsed() >= STATUS_TTL);
         if expired {
             self.ctl.note = None;

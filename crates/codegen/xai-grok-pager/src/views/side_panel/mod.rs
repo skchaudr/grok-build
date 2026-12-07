@@ -279,6 +279,8 @@ pub struct SidePanel {
     pub ask_steer: bool,
     /// Where the Ask page leaves room for the answer, as of the last frame; the app paints the Ask agent's tail there.
     ask_body: Option<Rect>,
+    /// Whether the Ask page is offered: only beside a trace view, as of the last frame.
+    pub ask_shown: bool,
 }
 
 impl Default for SidePanel {
@@ -302,6 +304,7 @@ impl Default for SidePanel {
             ask_text: String::new(),
             ask_steer: false,
             ask_body: None,
+            ask_shown: false,
         }
     }
 }
@@ -401,6 +404,12 @@ impl SidePanel {
         true
     }
 
+    /// A steer the app could not send gives its text back to the line, with the reason in the footer.
+    pub fn ask_restore(&mut self, text: String, why: String) {
+        self.ask_text = text;
+        self.note = Some(why);
+    }
+
     /// A paste on Ask goes into the line, newlines as spaces.
     pub fn ask_paste(&mut self, text: &str) -> bool {
         if !(self.has_keys() && self.page == Page::Ask) {
@@ -417,6 +426,7 @@ impl SidePanel {
         }
         self.ask_text.push_str(quote);
         self.open = true;
+        self.ask_shown = true;
         self.page = Page::Ask;
         self.ask_steer = false;
     }
@@ -439,10 +449,19 @@ impl SidePanel {
         self.note = Some(note);
     }
 
+    /// The pages offered: Ask only beside a trace view.
+    fn pages(&self) -> Vec<Page> {
+        Page::ALL.into_iter().filter(|p| *p != Page::Ask || self.ask_shown).collect()
+    }
+
     fn turn_page(&mut self, forward: bool) {
         let n = Page::ALL.len();
         let at = self.page.idx();
-        self.page = Page::ALL[(if forward { at + 1 } else { at + n - 1 }) % n];
+        let pages = self.pages();
+        self.page = (1..=n)
+            .map(|k| Page::ALL[(if forward { at + k } else { at + n * k - k }) % n])
+            .find(|p| pages.contains(p))
+            .unwrap_or_default();
     }
 
     fn step(&mut self, delta: isize) {
@@ -579,7 +598,11 @@ impl SidePanel {
         };
         let w = inner.width as usize;
 
-        let tabs = tab_bar(self.page, w, theme);
+        self.ask_shown = info.ask_session.is_some();
+        if self.page == Page::Ask && !self.ask_shown {
+            self.page = Page::Traces;
+        }
+        let tabs = tab_bar(self.page, &self.pages(), w, theme);
         buf.set_line(inner.x, inner.y, &tabs, inner.width);
         buf.set_string(
             inner.x,
@@ -754,19 +777,19 @@ impl SidePanel {
 
 /// The page tabs in `w` columns: arrows and padded names when they fit, then bare names two apart, then only the
 /// current page spelled out with the others as their first letters.
-fn tab_bar(page: Page, w: usize, theme: &Theme) -> Line<'static> {
+fn tab_bar(page: Page, pages: &[Page], w: usize, theme: &Theme) -> Line<'static> {
     // Inverse, so the current page reads in every theme whatever its highlight colour is.
     let on = Style::default().fg(theme.bg_base).bg(theme.text_primary).add_modifier(Modifier::BOLD);
     let off = Style::default().fg(theme.text_secondary);
-    let names: usize = Page::ALL.iter().map(|p| p.tab().len()).sum();
+    let names: usize = pages.iter().map(|p| p.tab().len()).sum();
     // Named tabs need two columns between each; the wide form adds a pad each side of a name and the two arrows.
-    let n = Page::ALL.len();
+    let n = pages.len();
     let (wide, short) = (w >= names + 3 * n + 3, w < names + 2 * (n - 1));
     let mut spans = Vec::new();
     if wide {
         spans.push(Span::styled("◀ ", off));
     }
-    for (i, p) in Page::ALL.into_iter().enumerate() {
+    for (i, &p) in pages.iter().enumerate() {
         let sel = p == page;
         if i > 0 {
             spans.push(Span::raw(if short { " " } else if wide { " " } else { "  " }));
@@ -1035,12 +1058,16 @@ mod tests {
         assert!(p.has_keys());
         assert_eq!(p.page, Page::Traces);
         p.handle_key(&key(KeyCode::Tab));
-        assert_eq!(p.page, Page::Ask);
-        for _ in 0..5 {
+        assert_eq!(p.page, Page::Agents, "a normal chat has no Ask page");
+        for _ in 0..4 {
             p.handle_key(&key(KeyCode::Right));
         }
-        assert_eq!(p.page, Page::Traces, "off Traces, Right turns a page and six pages wrap");
-        p.page = Page::Agents;
+        assert_eq!(p.page, Page::Traces, "off Traces, Right turns a page and five pages wrap");
+        p.ask_shown = true;
+        p.handle_key(&key(KeyCode::Tab));
+        assert_eq!(p.page, Page::Ask, "beside a trace view Ask follows Traces");
+        p.handle_key(&key(KeyCode::Tab));
+        assert_eq!(p.page, Page::Agents, "Tab turns the page on Ask too");
         let pages: Vec<Page> = [KeyCode::Tab, KeyCode::Char('l'), KeyCode::Char('h'), KeyCode::BackTab]
             .into_iter()
             .map(|k| {
@@ -1139,7 +1166,7 @@ mod tests {
             assert_eq!(p.page, Page::Traces, "{k:?} folds on Traces, it does not turn the page");
         }
         p.handle_key(&key(KeyCode::Tab));
-        assert_eq!(p.page, Page::Ask);
+        assert_eq!(p.page, Page::Agents);
         p.handle_key(&key(KeyCode::BackTab));
         assert_eq!(p.page, Page::Traces);
     }
@@ -1161,15 +1188,21 @@ mod tests {
 
     #[test]
     fn the_tab_bar_fits_every_panel_width_and_keeps_the_current_page_named() {
-        let text = |w| tab_bar(Page::Traces, w, &Theme::current()).spans.iter().map(|s| s.content.to_string()).collect::<String>();
+        let chat: Vec<Page> = Page::ALL.into_iter().filter(|p| *p != Page::Ask).collect();
+        let text = |pages: &[Page], w| tab_bar(Page::Traces, pages, w, &Theme::current()).spans.iter().map(|s| s.content.to_string()).collect::<String>();
         for w in [21, 29, 30, 31, 37, 38, 39, 42, 43, 47, 48, 53, 54] {
-            assert!(text(w).chars().count() <= w, "{w}: {:?}", text(w));
-            assert!(text(w).contains("Traces"));
+            for pages in [&chat[..], &Page::ALL[..]] {
+                assert!(text(pages, w).chars().count() <= w, "{w}: {:?}", text(pages, w));
+                assert!(text(pages, w).contains("Traces"));
+            }
         }
-        assert_eq!(text(21), "S Traces A A R F");
-        assert!(!text(53).starts_with("◀ "), "{:?}", text(53));
-        assert!(text(54).starts_with("◀ ") && text(54).ends_with('▸'), "{:?}", text(54));
-        assert!(text(43).contains("Session  Traces  Ask  Agents  Recent  Flows"), "{:?}", text(43));
+        assert_eq!(text(&chat, 21), "S Traces A R F");
+        assert!(text(&chat, 48).starts_with("◀ ") && text(&chat, 48).ends_with('▸'));
+        assert!(text(&chat, 38).contains("Session  Traces  Agents  Recent  Flows"));
+        assert_eq!(text(&Page::ALL, 21), "S Traces A A R F");
+        assert!(!text(&Page::ALL, 53).starts_with("◀ "), "{:?}", text(&Page::ALL, 53));
+        assert!(text(&Page::ALL, 54).starts_with("◀ ") && text(&Page::ALL, 54).ends_with('▸'), "{:?}", text(&Page::ALL, 54));
+        assert!(text(&Page::ALL, 43).contains("Session  Traces  Ask  Agents  Recent  Flows"), "{:?}", text(&Page::ALL, 43));
     }
 
     // ---- the chat's status row as the Traces page's last row ----

@@ -452,6 +452,12 @@ impl AgentView {
         {
             return InputOutcome::Changed;
         }
+        if let Event::Paste(text) = ev
+            && let Some(crate::views::modal::ActiveModal::Traces { state }) = self.trace_return.as_mut()
+            && state.steer_paste(text)
+        {
+            return InputOutcome::Changed;
+        }
         if let Event::Key(key) = ev
             && key.kind == KeyEventKind::Press
         {

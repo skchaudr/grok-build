@@ -4,7 +4,12 @@ use super::*;
 /// Esc in a sub-view or an editor is handled here; only the ledger's Esc closes the modal.
 pub fn wants_esc(state: &TracesModalState) -> bool {
     // A kept search is cleared by Esc before Esc leaves the list.
-    state.typing != Typing::No || state.mode != Mode::List || !state.query.is_empty() || state.cass.is_some() || state.steering()
+    state.typing != Typing::No
+        || state.mode != Mode::List
+        || !state.query.is_empty()
+        || state.cass.is_some()
+        || state.steering()
+        || state.help
 }
 
 /// Mouse in the list and the trajectory. A click selects; a click on the selected row (a double-click)
@@ -58,6 +63,7 @@ pub(super) fn traces_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
     if key.code != KeyCode::Char('r') {
         state.resume_armed = None;
     }
+    state.disarm_stop(key);
     if state.steering() {
         return state.steer_key(key);
     }

@@ -667,7 +667,7 @@ impl AgentView {
                 // A trace view leads with the way back and, when others run, the way to the next one.
                 if self.trace_return.is_some() && self.active_subagent.is_none() {
                     let mut lead = vec![HintItem::new(key!(Esc), "back")];
-                    if !self.trace_live_others().is_empty() {
+                    if self.trace_next_live(false).is_some() {
                         lead.push(HintItem::new(key!(Tab), "next live"));
                     }
                     lead.push(HintItem::new(key!('?'), "keys"));
