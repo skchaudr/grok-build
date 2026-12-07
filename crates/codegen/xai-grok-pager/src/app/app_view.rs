@@ -3264,6 +3264,21 @@ impl AppView {
                 {
                     return InputOutcome::Action(Action::TracesLeaveView);
                 }
+                // Tab / Shift+Tab in that view: the next running session on this machine, when there is one.
+                if let Event::Key(key) = ev
+                    && key.kind != KeyEventKind::Release
+                    && matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+                    && self.agents.get(&id).is_some_and(|a| {
+                        a.trace_return.is_some()
+                            && a.active_subagent.is_none()
+                            && a.is_bare_scrollback()
+                            && a.no_input_overlay_pending()
+                            && !a.side_panel.has_keys()
+                            && a.trace_next_live(key.code == KeyCode::BackTab).is_some()
+                    })
+                {
+                    return InputOutcome::Action(Action::TracesNextLive { back: key.code == KeyCode::BackTab });
+                }
                 let prompt_paging = !overlay_active && !self.screen_mode.is_minimal();
                 let ctrl_o_scope = match self.current_ui.ctrl_o_tool_expansion.as_deref() {
                     Some("all_tools") => {

@@ -2594,3 +2594,40 @@ fn the_list_hint_offers_f_for_a_local_row_only() {
     assert!(hint_labels(&state, u16::MAX).contains(&"f follow"));
     assert!(!hint_labels(&list_state("", "", vec![]), u16::MAX).contains(&"f follow"), "nothing selected");
 }
+
+fn live_row(id: &str, source: &str) -> SessionRow {
+    SessionRow { id: id.into(), source: source.into(), title: id.into(), status: Status::Active, ..Default::default() }
+}
+
+#[test]
+fn board_enter_and_f_open_grok_view_for_a_live_row_it_reads_and_the_deck_for_the_rest() {
+    for key in [KeyCode::Enter, KeyCode::Char('f')] {
+        let mut state = TracesModalState::open(None);
+        state.set_shown_for_test(vec![live_row("claude:a", "claude")], HashMap::new());
+        let out = handle_traces_key(&mut state, &KeyEvent::new(key, KeyModifiers::NONE));
+        assert!(
+            matches!(out, InputOutcome::Action(Action::TracesOpenClaude(ref r)) if r.id == "claude:a"),
+            "{key:?} on a live Claude row opens grok's view"
+        );
+        assert_eq!(state.mode, Mode::List, "no follow deck");
+    }
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![live_row("cursor:a", "cursor")], HashMap::new());
+    let out = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!matches!(out, InputOutcome::Action(_)), "grok's view cannot read Cursor");
+}
+
+#[test]
+fn live_others_and_next_live_skip_the_current_session_and_other_machines() {
+    let mut state = TracesModalState::open(None);
+    let mut remote = live_row("sab-air:b", "claude");
+    remote.host = Some("sab-air".into());
+    let mut ended = live_row("claude:d", "claude");
+    ended.status = Status::Completed;
+    state.set_shown_for_test(vec![live_row("claude:a", "claude"), remote, live_row("pi:c", "pi"), ended], HashMap::new());
+    let others: Vec<String> = state.live_others("claude:a").into_iter().map(|r| r.id).collect();
+    assert_eq!(others, ["sab-air:b", "pi:c"], "running only, the current one left out");
+    assert_eq!(state.next_live("claude:a", false).map(|r| r.id).as_deref(), Some("pi:c"));
+    assert_eq!(state.next_live("pi:c", false).map(|r| r.id).as_deref(), Some("claude:a"));
+    assert_eq!(state.next_live("claude:a", true).map(|r| r.id).as_deref(), Some("pi:c"));
+}

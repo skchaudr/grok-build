@@ -664,6 +664,14 @@ impl AgentView {
                 if self.composer_route() == ComposerRoute::Hidden {
                     hints.retain(|hint| hint.label != "prompt");
                 }
+                // A trace view leads with the way back and, when others run, the way to the next one.
+                if self.trace_return.is_some() && self.active_subagent.is_none() {
+                    let mut lead = vec![HintItem::new(key!(Esc), "back")];
+                    if !self.trace_live_others().is_empty() {
+                        lead.push(HintItem::new(key!(Tab), "next live"));
+                    }
+                    hints.splice(0..0, lead);
+                }
                 ShortcutsBarContent::Pane(hints)
             }
         }
@@ -1454,8 +1462,10 @@ impl AgentView {
         };
         let prompt_height =
             prompt_height.max(prompt_style.vpad_top + 1 + prompt_style.info_block(true));
+        // A trace view has no composer; its rows go to the "Also live" strip when other agents are running.
+        let strip_others = self.trace_live_others();
         let prompt_height = if self.composer_route() == ComposerRoute::Hidden {
-            0
+            crate::views::traces_modal::live_strip_rows(area.height, strip_others.len())
         } else {
             prompt_height
         };
@@ -2992,7 +3002,14 @@ impl AgentView {
         };
         let mut prompt_cursor_pos: Option<(u16, u16)> = None;
         let mut prompt_post_flush: Option<crate::terminal::overlay::PostFlush> = None;
-        if permission_view_h > 0 {
+        if self.composer_route() == ComposerRoute::Hidden && !strip_others.is_empty() && layout.prompt.height > 0 {
+            let strip = Rect {
+                x: layout.prompt.x + 2,
+                width: layout.prompt.width.saturating_sub(4),
+                ..layout.prompt
+            };
+            crate::views::traces_modal::render_live_strip(buf, strip, &strip_others, &theme);
+        } else if permission_view_h > 0 {
             let perm_area = layout.prompt;
             if let Some(perm) = self.permission_queue.front() {
                 let followup_text = self.prompt.text();

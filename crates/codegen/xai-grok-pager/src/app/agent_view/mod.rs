@@ -193,6 +193,7 @@ mod trace_view_tests;
 mod model_notice_tests;
 mod rewind;
 mod side_panel;
+mod trace_view;
 mod role;
 pub(crate) use role::{AgentRole, ChildLink, ComposerRoute, ViewSurface};
 mod selection;
@@ -1543,6 +1544,9 @@ pub struct AgentView {
     pub(crate) trace_origin: Option<crate::app::agent::AgentId>,
     /// Live Claude or Pi session: receipts and spans keep feeding this view until Esc.
     pub(crate) trace_live: Option<crate::acp::live_feed::TraceLive>,
+    /// The traces row this read-only view shows, and the local file it was read from: what the side panel,
+    /// jump, stop and steer act on.
+    pub(crate) trace_row: Option<(xai_grok_traces::SessionRow, Option<std::path::PathBuf>)>,
     /// Hit area for the [✗] close button in the subagent frame title bar.
     pub hit_subagent_frame_close: HitArea,
     /// Whether the `/share` slash command is available (mirrors

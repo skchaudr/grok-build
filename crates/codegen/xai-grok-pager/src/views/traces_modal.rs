@@ -1060,6 +1060,32 @@ impl TracesModalState {
         self.mode = Mode::List;
     }
 
+    /// Running sessions other than `current`, each parent then its running subagents: grok's view's "Also live" strip.
+    pub(crate) fn live_others(&self, current: &str) -> Vec<SessionRow> {
+        deck::roster(&self.shown_roots, &self.shown_children).into_iter().filter(|r| r.id != current).collect()
+    }
+
+    /// The running session on this machine after `current` (before it with `back`): Tab in grok's view.
+    pub(crate) fn next_live(&self, current: &str, back: bool) -> Option<SessionRow> {
+        let agents = deck::roster(&self.shown_roots, &self.shown_children);
+        deck::next_local(&agents, current, back).map(|i| agents[i].clone())
+    }
+
+    /// The rows the list shows, set directly by tests that have no index.
+    #[cfg(test)]
+    pub(crate) fn set_shown_for_test(&mut self, roots: Vec<SessionRow>, kids: HashMap<String, Vec<SessionRow>>) {
+        self.shown_roots = roots;
+        self.shown_children = kids;
+    }
+
+    /// Open `row` as Enter on the sessions list does, the list selecting it for when the view closes.
+    pub(crate) fn open_row(&mut self, row: SessionRow) -> InputOutcome {
+        if let Some(b) = self.board.as_mut() {
+            b.select_id(row.id.clone());
+        }
+        board::open(self, row)
+    }
+
     /// Enter on the highlighted call or prompt: its full payload, back to the follow screen on Esc.
     fn follow_inspect(&mut self) -> bool {
         let (Some(index), Some(f)) = (&self.index, &self.follow_view) else { return false };
@@ -2816,3 +2842,14 @@ mod tests;
 
 #[cfg(test)]
 mod live_tests;
+
+/// Rows grok's view gives its "Also live" strip in a screen `height` tall with `others` running elsewhere: a header
+/// and up to five agents, one line when short, none when the stream would get too few.
+pub(crate) fn live_strip_rows(height: u16, others: usize) -> u16 {
+    deck::bands(height, others).1
+}
+
+/// Draw grok's view's "Also live" strip in `area`: the follow deck's strip.
+pub(crate) fn render_live_strip(buf: &mut Buffer, area: Rect, others: &[SessionRow], theme: &Theme) {
+    deck::render_strip(buf, area, None, others, now_ms(), theme);
+}

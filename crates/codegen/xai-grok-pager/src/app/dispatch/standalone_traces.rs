@@ -209,6 +209,7 @@ fn open_feed_in(
         agent
     };
     agent.trace_return = Some(state);
+    agent.trace_row = Some(trace_row(&row));
     // Esc back to the list needs the scrollback focused; in simple mode nothing else moves it there.
     agent.set_active_pane(crate::app::agent_view::AgentPane::Scrollback, true);
     agent.bind_session_id(acp::SessionId::new(session_id.clone()));
@@ -264,6 +265,7 @@ fn open_live_in(app: &mut AppView, row: xai_grok_traces::SessionRow, standalone:
         agent
     };
     agent.trace_return = Some(ActiveModal::Traces { state });
+    agent.trace_row = Some(trace_row(&row));
     agent.set_active_pane(crate::app::agent_view::AgentPane::Scrollback, true);
     agent.bind_session_id(acp::SessionId::new(row.id.clone()));
     if let Some(cwd) = row.cwd.as_deref() {
@@ -411,6 +413,24 @@ pub(crate) fn leave_view(app: &mut AppView) {
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
     agent.clear_trace_content();
     agent.active_modal = Some(state);
+}
+
+/// Tab in a trace view: back to the list, then the next running session on this machine, opened as Enter there opens it.
+pub(crate) fn next_live(app: &mut AppView, back: bool) -> Vec<Effect> {
+    let Some(row) = super::ctx::get_active_agent_mut(app).and_then(|a| a.trace_next_live(back)) else { return vec![] };
+    leave_view(app);
+    let Some(agent) = super::ctx::get_active_agent_mut(app) else { return vec![] };
+    let Some(ActiveModal::Traces { state }) = agent.active_modal.as_mut() else { return vec![] };
+    match state.open_row(row) {
+        crate::app::app_view::InputOutcome::Action(action) => super::dispatch(action, app),
+        _ => vec![],
+    }
+}
+
+/// The row a trace view keeps, with the transcript on this machine when the row is local.
+fn trace_row(row: &xai_grok_traces::SessionRow) -> (xai_grok_traces::SessionRow, Option<std::path::PathBuf>) {
+    let local = row.host.is_none().then(|| row.file_path.clone());
+    (row.clone(), local)
 }
 
 /// A blank top-level view for a past session; nothing is sent for it, and it has no session until the replay binds one.

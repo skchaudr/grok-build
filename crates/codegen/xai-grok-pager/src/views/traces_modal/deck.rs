@@ -143,6 +143,11 @@ fn jump(state: &mut TracesModalState, back: bool) -> InputOutcome {
         return InputOutcome::Unchanged;
     };
     let row = agents[i].clone();
+    // A harness grok's view reads leaves the deck for that view, the one live view for it.
+    if board::grok_action(row.clone()).is_some() {
+        state.leave_follow();
+        return board::open(state, row);
+    }
     if state.open_follow_row(row) {
         InputOutcome::Changed
     } else {
@@ -165,6 +170,10 @@ fn click_strip(state: &mut TracesModalState, y: u16) -> InputOutcome {
     };
     if row.host.is_some() {
         return open_grok_row(state, row);
+    }
+    if board::grok_action(row.clone()).is_some() {
+        state.leave_follow();
+        return board::open(state, row);
     }
     if state.open_follow_row(row) {
         InputOutcome::Changed
@@ -322,7 +331,7 @@ fn render_footer(buf: &mut Buffer, area: Rect, theme: &Theme) {
     ShortcutsBar::new(&hints).render(inner, buf);
 }
 
-fn render_strip(
+pub(super) fn render_strip(
     buf: &mut Buffer,
     area: Rect,
     board: Option<&mut Board>,

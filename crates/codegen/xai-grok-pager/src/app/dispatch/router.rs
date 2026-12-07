@@ -1831,6 +1831,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::standalone_traces::leave_view(app);
             vec![]
         }
+        Action::TracesNextLive { back } => super::standalone_traces::next_live(app, back),
         Action::TracesRescan => match app.active_view {
             ActiveView::Agent(id) => vec![Effect::ScanTraces { agent_id: id }],
             _ => vec![],

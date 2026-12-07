@@ -453,13 +453,14 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
     InputOutcome::Changed
 }
 
-/// A running session on this machine is followed. Anything else opens grok's session view when that harness has one.
+/// A running session on this machine, for the follow deck when grok's view cannot read its harness.
 pub(super) fn enter_follows(row: &SessionRow) -> bool {
     row.host.is_none() && row.status == Status::Active
 }
 
+/// `f`: grok's view for the harnesses it reads (`open`); the follow deck for the rest.
 fn follow_row(state: &mut TracesModalState, row: SessionRow) -> InputOutcome {
-    if state.open_follow_row(row.clone()) {
+    if grok_action(row.clone()).is_none() && state.open_follow_row(row.clone()) {
         InputOutcome::Changed
     } else {
         open(state, row)
@@ -475,18 +476,17 @@ pub(super) fn grok_action(row: SessionRow) -> Option<Action> {
     }
 }
 
-/// Enter: follow a running local session. An ended one, or one on another machine, opens in grok's view.
-fn open(state: &mut TracesModalState, row: SessionRow) -> InputOutcome {
+/// Enter: grok's view, live or ended, for the harnesses it reads; it tails a running session and carries the
+/// "Also live" strip. A running local session of another harness gets the follow deck; anything else its events.
+pub(super) fn open(state: &mut TracesModalState, row: SessionRow) -> InputOutcome {
+    if let Some(action) = grok_action(row.clone()) {
+        return InputOutcome::Action(action);
+    }
     if enter_follows(&row) && state.open_follow_row(row.clone()) {
         return InputOutcome::Changed;
     }
-    match grok_action(row.clone()) {
-        Some(action) => InputOutcome::Action(action),
-        None => {
-            state.open_session(row);
-            InputOutcome::Changed
-        }
-    }
+    state.open_session(row);
+    InputOutcome::Changed
 }
 
 pub fn handle_mouse(state: &mut TracesModalState, mouse: &MouseEvent) -> InputOutcome {

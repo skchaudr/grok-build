@@ -1172,6 +1172,10 @@ pub enum Action {
     TracesOpenGrok(Box<xai_grok_traces::SessionRow>),
     /// Esc in that read-only view: back to the sessions list.
     TracesLeaveView,
+    /// Tab / Shift+Tab in that read-only view: the next running session on this machine.
+    TracesNextLive {
+        back: bool,
+    },
     /// Copy text from the `/traces` inspector; the outcome shows in its status line.
     TracesCopy {
         text: String,

@@ -540,3 +540,57 @@ fn a_pi_row_opens_read_only_through_the_pi_converter() {
     assert!(a.trace_return.is_some());
     assert!(blocks(a).iter().any(|x| matches!(x, RenderBlock::ToolCall(_))), "the bash call is drawn");
 }
+
+/// The list behind the view holds the viewed session and `others`, all running.
+fn with_live(app: &mut AppView, tmp: &tempfile::TempDir, others: &[(&str, &str)]) {
+    let ActiveView::Agent(id) = app.active_view else { panic!("agent view") };
+    let a = app.agents.get_mut(&id).unwrap();
+    let Some(ActiveModal::Traces { state }) = a.trace_return.as_mut() else { panic!("list parked") };
+    let mut me = row(tmp);
+    me.status = xai_grok_traces::Status::Active;
+    let mut roots = vec![me];
+    for (id, source) in others {
+        roots.push(xai_grok_traces::SessionRow {
+            id: (*id).into(),
+            source: (*source).into(),
+            title: format!("{id} title"),
+            status: xai_grok_traces::Status::Active,
+            ..Default::default()
+        });
+    }
+    state.set_shown_for_test(roots, std::collections::HashMap::new());
+}
+
+#[test]
+fn the_view_shows_the_other_live_agents_and_leads_its_hints_with_back_and_next() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let quiet = draw(agent_mut(&mut app), 100);
+    assert!(!quiet.contains("Also live") && !quiet.contains("next live"), "nothing else running\n{quiet}");
+    with_live(&mut app, &tmp, &[("claude:s2", "claude")]);
+    let screen = draw(agent_mut(&mut app), 100);
+    assert!(screen.contains("Also live") && screen.contains("claude:s2 title"), "{screen}");
+    assert!(screen.contains("back") && screen.contains("next live"), "{screen}");
+    assert!(!screen.contains("s1 title"), "the viewed session is not in its own strip\n{screen}");
+}
+
+#[test]
+fn tab_moves_to_the_next_running_session_and_does_nothing_when_there_is_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let tab = Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert!(!matches!(app.handle_input(&tab), InputOutcome::Action(Action::TracesNextLive { .. })), "no other session");
+    // Cursor: grok's view cannot read it, so the list opens it itself and the view hands the list back.
+    with_live(&mut app, &tmp, &[("cursor:s2", "cursor")]);
+    let InputOutcome::Action(Action::TracesNextLive { back: false }) = app.handle_input(&tab) else {
+        panic!("Tab with another session running")
+    };
+    standalone_traces::next_live(&mut app, false);
+    let a = agent(&app);
+    assert!(a.trace_return.is_none() && matches!(a.active_modal, Some(ActiveModal::Traces { .. })), "the list took the session");
+}
+
+fn agent_mut(app: &mut AppView) -> &mut AgentView {
+    let ActiveView::Agent(id) = app.active_view else { panic!("agent view") };
+    app.agents.get_mut(&id).unwrap()
+}

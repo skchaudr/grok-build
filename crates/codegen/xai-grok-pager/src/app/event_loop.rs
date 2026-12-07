@@ -4337,6 +4337,7 @@ fn traces_poll_wanted(app: &AppView) -> bool {
         agent.active_modal,
         Some(crate::views::modal::ActiveModal::Traces { .. } | crate::views::modal::ActiveModal::Acpx { .. })
     ) || agent.trace_live.is_some()
+        || agent.trace_return.is_some()
         || agent.side_panel.open
 }
 
@@ -4355,10 +4356,16 @@ fn acpx_state_mut(app: &mut AppView) -> Option<&mut crate::views::acpx_modal::Ac
     }
 }
 
-/// The open `/traces` modal of the active agent, if any.
+/// The open `/traces` modal of the active agent, or the one parked behind its trace view: the parked list keeps
+/// polling so the view's "Also live" strip and Tab see current rows.
 fn traces_state_mut(app: &mut AppView) -> Option<&mut crate::views::traces_modal::TracesModalState> {
     let ActiveView::Agent(id) = app.active_view else { return None };
-    match app.agents.get_mut(&id)?.active_modal.as_mut()? {
+    let agent = app.agents.get_mut(&id)?;
+    let modal = match agent.active_modal.as_mut() {
+        Some(m) => m,
+        None => agent.trace_return.as_mut()?,
+    };
+    match modal {
         crate::views::modal::ActiveModal::Traces { state } => Some(state.as_mut()),
         _ => None,
     }
