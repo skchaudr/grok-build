@@ -126,7 +126,8 @@ elif [[ -d "$LOCAL_TARGET" && -d "$SHARED_TARGET" ]]; then
   fi
   echo "Cleaning redundant worktree-local Cargo target..."
   cargo clean --manifest-path "$REPO_ROOT/Cargo.toml" --target-dir "$LOCAL_TARGET"
-  rmdir "$LOCAL_TARGET"
+  # `cargo clean` may already have removed the directory itself.
+  if [[ -d "$LOCAL_TARGET" ]]; then rmdir "$LOCAL_TARGET"; fi
 elif [[ ! -d "$SHARED_TARGET" ]]; then
   mkdir -p "$SHARED_TARGET"
 fi
