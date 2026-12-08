@@ -47,13 +47,11 @@ CODEX_MODEL="${GB_CODEX_MODEL:-gpt-5.5}"
 DSH_PROVIDER="${GB_DSH_PROVIDER:-openrouter}"
 DSH_MODEL="${GB_DSH_MODEL:-inception/mercury-2.5}"
 
-# Pinned claude-agent-acp (native subagent sessions), installed by
-# claude-agent-acp-update. Not Zed's npx registry copy. Fall back to
+# claude-agent-acp from PATH (npm global, no version pin; update it with
+# ~/.claude/bin/claude-acp-update). GB_CLAUDE_ACP overrides. Fall back to
 # claude-acp (patched @zed-industries/claude-code-acp 0.16.2).
 if [ -n "${GB_CLAUDE_ACP:-}" ]; then
   CLAUDE_ACP_CMD=$GB_CLAUDE_ACP
-elif [ -x "$HOME/.local/bin/claude-agent-acp" ]; then
-  CLAUDE_ACP_CMD="$HOME/.local/bin/claude-agent-acp"
 elif command -v claude-agent-acp >/dev/null 2>&1; then
   CLAUDE_ACP_CMD=claude-agent-acp
 elif command -v claude-acp >/dev/null 2>&1; then
