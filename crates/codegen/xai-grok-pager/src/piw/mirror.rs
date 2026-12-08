@@ -1425,7 +1425,7 @@ fn extract_top_level_max_steps(text: &str) -> Option<u64> {
         match bytes[i] {
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            _ if depth == 1 && text[i..].starts_with("maxSteps") => {
+            _ if depth == 1 && bytes[i..].starts_with(b"maxSteps") => {
                 let rest = text[i + "maxSteps".len()..].trim_start();
                 let rest = rest
                     .strip_prefix(':')
@@ -2438,5 +2438,12 @@ mod tests {
         assert_eq!(list[0].status, RunStatus::Completed);
         assert_eq!(list[1].run_id, "run-garbage");
         assert_eq!(list[1].status, RunStatus::Unknown);
+    }
+
+    #[test]
+    fn top_level_max_steps_survives_an_ellipsis_before_the_key() {
+        let text = "{\n  note: \"wait\u{2026}\",\n  maxSteps: 12,\n}\n";
+        assert_eq!(extract_top_level_max_steps(text), Some(12));
+        assert_eq!(extract_top_level_max_steps("{\n  note: \"\u{2026}\"\n}\n"), None);
     }
 }
