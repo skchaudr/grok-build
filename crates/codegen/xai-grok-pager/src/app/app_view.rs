@@ -2325,6 +2325,46 @@ impl AppView {
         }
     }
 
+    pub fn show_external_notification(&mut self, message: &str, kind: Option<&str>) {
+        if let Some(session_id) = self.active_external_session_id() {
+            self.external_ui
+                .notifications
+                .entry(session_id)
+                .or_default()
+                .push(ExternalNotification {
+                    message: message.to_string(),
+                    kind: kind.map(str::to_owned),
+                });
+        }
+
+        if kind == Some("info") {
+            if let ActiveView::Agent(id) = self.active_view
+                && let Some(agent) = self.agents.get_mut(&id)
+            {
+                agent
+                    .scrollback
+                    .push_block(crate::scrollback::block::RenderBlock::system(message));
+            } else {
+                // No agent view yet (startup race: Pi's session_start fires
+                // while the host is still bootstrapping). Queue for `tick()`
+                // to flush into the first active agent's scrollback instead
+                // of silently dropping the message.
+                self.external_ui
+                    .pending_system_messages
+                    .push_back(message.to_string());
+            }
+            return;
+        }
+
+        let rendered = match kind {
+            Some("warning") => format!("Warning: {message}"),
+            Some("error") => format!("Error: {message}"),
+            _ => message.to_string(),
+        };
+        self.external_ui.pending_toasts.push_back(rendered);
+    }
+
+
     fn active_external_session_id(&self) -> Option<String> {
         if !self.external_agent {
             return None;
@@ -3811,7 +3851,7 @@ impl AppView {
                     .push(crate::app::actions::Effect::RemoteTuiInput { id, data });
                 return InputOutcome::Changed;
             }
-            if let Some(key) = remote_key_event {
+            if let Some(key) = key_event {
                 if key.code == KeyCode::Esc
                     && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     && key.kind == KeyEventKind::Press

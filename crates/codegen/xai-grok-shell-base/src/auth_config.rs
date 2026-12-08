@@ -7,6 +7,7 @@
 
 use crate::env::{PROD_RELAY_WS_URL, PROD_WS_ORIGIN};
 use serde::{Deserialize, Serialize};
+use xai_grok_config::{Capability, Distribution};
 
 /// Wire value of `principal_type` for team OAuth principals (capitalized by the auth service).
 /// Single source for every comparison site.
@@ -21,11 +22,40 @@ pub const XAI_API_KEY_ENV_VAR: &str = "XAI_API_KEY";
 /// Checked as a fallback when `XAI_API_KEY` is not set, so existing deployments that use the old name keep working.
 pub const LEGACY_XAI_API_KEY_ENV_VAR: &str = "GROK_CODE_XAI_API_KEY";
 
-/// Read the API key from the environment.
+/// Runtime-loaded keys live here instead of the process env: `set_var` races C `getenv` on other threads (DNS, libgit2).
+static RUNTIME_API_KEY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn set_runtime_xai_api_key(key: &str) {
+    *RUNTIME_API_KEY
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key.to_owned());
+}
+
+/// Falls back to the process env; an inherited key can only be removed by the shell that exported it.
+pub fn clear_runtime_xai_api_key() {
+    *RUNTIME_API_KEY
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// `std::env::var` that also sees the runtime key when `name` is `XAI_API_KEY`.
+pub fn read_env_var(name: &str) -> Result<String, std::env::VarError> {
+    if name == XAI_API_KEY_ENV_VAR
+        && let Some(key) = RUNTIME_API_KEY
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    {
+        return Ok(key);
+    }
+    std::env::var(name)
+}
+
+/// Read the API key from the runtime override or the environment.
 ///
 /// Checks `XAI_API_KEY` first, then falls back to the legacy `GROK_CODE_XAI_API_KEY` for backward compatibility.
 pub fn read_xai_api_key_env() -> Result<String, std::env::VarError> {
-    std::env::var(XAI_API_KEY_ENV_VAR).or_else(|_| std::env::var(LEGACY_XAI_API_KEY_ENV_VAR))
+    read_env_var(XAI_API_KEY_ENV_VAR).or_else(|_| std::env::var(LEGACY_XAI_API_KEY_ENV_VAR))
 }
 
 /// Returns `true` if either `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` is set.
@@ -192,7 +222,135 @@ pub fn is_xai_oauth2_issuer(issuer: &str) -> bool {
 /// Matches the key format produced by the original `accounts.x.ai` relay auth.
 pub const LEGACY_AUTH_SCOPE: &str = "https://accounts.x.ai/sign-in";
 
+/// `[grok_com_config]` as a config writes it. A field it omits keeps the value it is merged over,
+/// down to a single field of a provider table: the provider fields' serde default is `None`, so
+/// parsing the section as a [`GrokComConfig`] would drop the default provider instead.
+#[derive(Deserialize)]
+struct GrokComConfigSection {
+    grok_ws_origin: Option<String>,
+    grok_ws_url: Option<String>,
+    token_header: Option<String>,
+    oidc: Option<toml::Value>,
+    oauth2: Option<toml::Value>,
+    auth_provider_command: Option<String>,
+    auth_provider_label: Option<String>,
+    auth_token_ttl: Option<u64>,
+    disable_api_key_auth: Option<bool>,
+    force_login_team_uuid: Option<ForceLoginTeam>,
+    preferred_method: Option<PreferredAuthMethod>,
+}
+impl GrokComConfigSection {
+    fn merge_over(self, base: GrokComConfig) -> Result<GrokComConfig, toml::de::Error> {
+        let oidc = match (self.oidc, base.oidc) {
+            (None, base) => base,
+            (Some(table), None) => Some(table.try_into()?),
+            (Some(table), Some(base)) => {
+                Some(table.try_into::<OidcAuthSection>()?.merge_over(base))
+            }
+        };
+        let oauth2 = match (self.oauth2, base.oauth2) {
+            (None, base) => base,
+            (Some(table), None) => Some(table.try_into()?),
+            (Some(table), Some(base)) => {
+                Some(table.try_into::<OAuth2ProviderSection>()?.merge_over(base))
+            }
+        };
+        Ok(GrokComConfig {
+            grok_ws_origin: self.grok_ws_origin.unwrap_or(base.grok_ws_origin),
+            grok_ws_url: self.grok_ws_url.unwrap_or(base.grok_ws_url),
+            token_header: self.token_header.unwrap_or(base.token_header),
+            oidc,
+            oauth2,
+            auth_provider_command: self.auth_provider_command.or(base.auth_provider_command),
+            auth_provider_label: self.auth_provider_label.or(base.auth_provider_label),
+            auth_token_ttl: self.auth_token_ttl.or(base.auth_token_ttl),
+            disable_api_key_auth: self.disable_api_key_auth.or(base.disable_api_key_auth),
+            force_login_team_uuid: self.force_login_team_uuid.or(base.force_login_team_uuid),
+            preferred_method: self.preferred_method.or(base.preferred_method),
+        })
+    }
+}
+/// `[grok_com_config.oidc]` as a config writes it over a provider the environment already named.
+#[derive(Deserialize)]
+struct OidcAuthSection {
+    issuer: Option<String>,
+    client_id: Option<String>,
+    scopes: Option<Vec<String>>,
+    audience: Option<String>,
+}
+impl OidcAuthSection {
+    fn merge_over(self, base: OidcAuthConfig) -> OidcAuthConfig {
+        OidcAuthConfig {
+            issuer: self.issuer.unwrap_or(base.issuer),
+            client_id: self.client_id.unwrap_or(base.client_id),
+            scopes: self.scopes.unwrap_or(base.scopes),
+            audience: self.audience.or(base.audience),
+        }
+    }
+}
+/// `[grok_com_config.oauth2]` as a config writes it over the default provider.
+#[derive(Deserialize)]
+struct OAuth2ProviderSection {
+    issuer: Option<String>,
+    client_id: Option<String>,
+    scopes: Option<Vec<String>>,
+    principal_type: Option<String>,
+    principal_id: Option<String>,
+    referrer: Option<String>,
+}
+impl OAuth2ProviderSection {
+    fn merge_over(self, base: OAuth2ProviderConfig) -> OAuth2ProviderConfig {
+        OAuth2ProviderConfig {
+            issuer: self.issuer.unwrap_or(base.issuer),
+            client_id: self.client_id.unwrap_or(base.client_id),
+            scopes: self.scopes.unwrap_or(base.scopes),
+            principal_type: self.principal_type.or(base.principal_type),
+            principal_id: self.principal_id.or(base.principal_id),
+            referrer: self.referrer.or(base.referrer),
+        }
+    }
+}
 impl GrokComConfig {
+    /// The login config of an effective `config`, as every process resolves it: `[auth]` folded
+    /// into `[grok_com_config]`, the fields it names merged over [`GrokComConfig::default`],
+    /// identity providers the config names none of taken from the environment, and the login-team
+    /// pin resolved across its tiers.
+    ///
+    /// # Errors
+    /// Returns an error when `[grok_com_config]` does not parse, including a provider table that
+    /// names no provider the default already has and lacks a required field.
+    pub fn from_effective_config(config: &toml::Value) -> Result<GrokComConfig, toml::de::Error> {
+        let config = expand_auth_alias(config);
+        let mut login_config = match config.get("grok_com_config") {
+            Some(section) => GrokComConfigSection::deserialize(section.clone())?
+                .merge_over(GrokComConfig::default())?,
+            None => GrokComConfig::default(),
+        };
+        if login_config.oidc.is_none() {
+            login_config.oidc = OidcAuthConfig::from_env();
+        }
+        if login_config.oidc.is_none() && login_config.oauth2.is_none() {
+            login_config.oauth2 = OAuth2ProviderConfig::from_env();
+        }
+        login_config.pin_login_team();
+        login_config.withhold_account_login(Distribution::current());
+        Ok(login_config)
+    }
+    /// A distribution without account logins has no auth provider command, whatever the config or
+    /// the environment name, so every reader of this config sees none.
+    fn withhold_account_login(&mut self, distribution: Distribution) {
+        if !distribution.allows(Capability::AccountLogin) {
+            self.auth_provider_command = None;
+        }
+    }
+    /// Resolves `force_login_team_uuid` across its tiers; see [`resolve_force_login_team`].
+    pub fn pin_login_team(&mut self) {
+        self.force_login_team_uuid = resolve_force_login_team(
+            force_login_team_from_requirements(),
+            force_login_team_from_env(),
+            self.force_login_team_uuid.take(),
+        );
+    }
     /// Pinning a team (`force_login_team_uuid`) disables `xai.api_key` auth: team membership can't be verified from a bare API key.
     /// The `GROK_DISABLE_API_KEY_AUTH` env lockdown is read at call time and OR-ed in, so a lower-trust user `config.toml` cannot turn it back off.
     /// `requirements.toml` already wins by layer precedence.
@@ -357,6 +515,30 @@ pub fn force_login_team_from_requirements_value(requirements: &toml::Value) -> O
             Some(ForceLoginTeam::AnyOf(vec![]))
         }
     }
+}
+
+/// Read the managed login-team pin each time so even callers outside the config merge honor it.
+pub fn force_login_team_from_requirements() -> Option<ForceLoginTeam> {
+    force_login_team_from_requirements_value(&xai_grok_config::load_merged_requirements()?)
+}
+
+/// Accept the shorter `[auth]` spelling without overriding explicit `[grok_com_config]` keys.
+pub fn expand_auth_alias(config: &toml::Value) -> toml::Value {
+    let mut config = config.clone();
+    if let toml::Value::Table(ref mut table) = config
+        && let Some(auth) = table.remove("auth")
+    {
+        if let Some(gcc) = table.get_mut("grok_com_config") {
+            if let (toml::Value::Table(gcc_table), toml::Value::Table(auth_table)) = (gcc, &auth) {
+                for (k, v) in auth_table {
+                    gcc_table.entry(k.clone()).or_insert(v.clone());
+                }
+            }
+        } else {
+            table.insert("grok_com_config".to_owned(), auth);
+        }
+    }
+    config
 }
 
 /// Resolves the effective login-team pin by tier: `requirements` beats `env` beats `config`.

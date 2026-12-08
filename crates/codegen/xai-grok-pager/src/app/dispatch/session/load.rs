@@ -1461,17 +1461,10 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
             }
         }
         let mut effects = Vec::new();
-        if let Some(switch) = deferred {
+        if deferred.is_some() {
             // Set `model_switch_pending` BEFORE `maybe_drain_queue` so any queued user prompt
             // waits for `SwitchModelComplete` and never runs on the pre-switch model.
             agent.session.model_switch_pending = true;
-            effects.push(Effect::SwitchModel {
-                agent_id,
-                session_id: hydrate_sid.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-            });
         }
         if let Some(directive) = agent.pending_first_prompt.take() {
             agent.session.enqueue_prompt_front(directive);

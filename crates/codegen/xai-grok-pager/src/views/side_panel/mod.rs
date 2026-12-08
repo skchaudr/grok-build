@@ -204,6 +204,7 @@ impl TurnRow {
                 is_bash_turn: self.is_bash_turn,
                 is_pending_user_input: self.is_pending_user_input,
                 goal_verifying: self.goal_verifying,
+                pi_working_message: None,
                 watchers: Watchers::default(),
                 parked: false,
                 flat_background: false,

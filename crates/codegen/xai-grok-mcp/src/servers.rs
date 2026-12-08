@@ -50,7 +50,7 @@ use xai_grok_tools::util::{ProcessGroup, ProcessScope};
 
 pub use crate::tool_name::{
     MCP_QUALIFIED_NAME_MAX_CHARS, McpToolAdmissionError, PROVIDER_TOOL_NAME_MAX_CHARS,
-    parse_mcp_qualified_name, parse_mcp_tool_name, qualify_mcp_tool_name, validate_tool_name,
+    qualify_mcp_tool_name, validate_tool_name,
 };
 
 /// MCP tool name delimiter: server names are qualified as `"server__tool"`.

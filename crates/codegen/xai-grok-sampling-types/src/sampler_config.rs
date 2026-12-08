@@ -3,6 +3,7 @@
 //! Lives beside the sampling data types (not in the sampler runtime) so the shell
 //! can build, read, and persist a `SamplerConfig` without depending on the sampler.
 
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use crate::doom_loop::DoomLoopRecoveryPolicy;
 use crate::origin::OriginClientInfo;
 use crate::types::{
     ApiBackend, CompactionAtTokens, CompactionsRemaining, ConversationGroupId, ReasoningEffort,
+    ReasoningSummary,
 };
 
 /// Which auth header shape a request uses.
@@ -25,9 +27,21 @@ pub enum AuthScheme {
     XApiKey,
 }
 
+/// The shell selects Zstd only for a proxy that advertises it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestCompression {
+    #[default]
+    None,
+    Zstd,
+}
+
 /// Per-request header injection (e.g. OTel `traceparent`).
 pub trait HeaderInjector: Send + Sync + std::fmt::Debug {
     fn inject(&self, headers: &mut reqwest::header::HeaderMap);
+
+    /// Set the remote trace parent before the HTTP span gets any children.
+    fn set_span_parent(&self, _span: &tracing::Span, _traceparent: &str) {}
 }
 
 /// Shared, cheap-to-clone alias for the header injector.
@@ -50,6 +64,8 @@ pub struct SamplerConfig {
     pub api_backend: ApiBackend,
     #[serde(default)]
     pub auth_scheme: AuthScheme,
+    #[serde(default)]
+    pub request_compression: RequestCompression,
     /// Extra request headers applied verbatim. The sampler never inspects the URL to
     /// derive headers. Callers (the session) inject proxy auth and other access
     /// headers here before constructing the config.
@@ -67,6 +83,9 @@ pub struct SamplerConfig {
     /// Total context window size in tokens.
     /// The sampler does not enforce it; the session uses it for compaction decisions.
     pub context_window: u64,
+    /// Provider request-body cap after model defaults are applied.
+    #[serde(default)]
+    pub max_request_bytes: Option<NonZeroU64>,
     pub force_http1: bool,
     pub max_retries: Option<u32>,
     /// Total-attempt ceiling for rate-limited requests.
@@ -78,6 +97,9 @@ pub struct SamplerConfig {
 
     // Reasoning effort
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Explicit Responses API summary preference. None leaves the request default unchanged.
+    #[serde(default)]
+    pub reasoning_summary: Option<ReasoningSummary>,
 
     // Client identity
     pub origin_client: Option<OriginClientInfo>,
@@ -136,17 +158,20 @@ impl Default for SamplerConfig {
             top_p: None,
             api_backend: ApiBackend::default(),
             auth_scheme: AuthScheme::default(),
+            request_compression: RequestCompression::default(),
             extra_headers: IndexMap::new(),
             extra_response_includes: Vec::new(),
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: 0,
+            max_request_bytes: None,
             force_http1: false,
             max_retries: None,
             rate_limit_retry_threshold: None,
             stream_tool_calls: false,
             idle_timeout_secs: None,
             reasoning_effort: None,
+            reasoning_summary: None,
             origin_client: None,
             client_identifier: None,
             deployment_id: None,

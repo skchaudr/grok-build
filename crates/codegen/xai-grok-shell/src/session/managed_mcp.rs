@@ -11,6 +11,11 @@ use xai_grok_workspace::permission::resolution::{
 };
 
 pub(crate) use xai_grok_config::mcp_servers::admit_client_mcp_servers;
+
+/// Vendor block key identity: trailing slash is not a different endpoint.
+fn normalize_url(url: &str) -> String {
+    url.trim_end_matches('/').to_string()
+}
 /// Vendor kill-switch attribution key: normalized URL for Http/Sse (a client re-forwards the same endpoint under any display name), name for Stdio.
 /// Only for [`admit_client_mcp_servers`]; merge/discovery maps key by name.
 fn mcp_vendor_block_key(s: &acp::McpServer) -> String {

@@ -632,19 +632,6 @@ impl AgentView {
     fn clear_scrollback_selection_state(&mut self) {
         self.update_scrollback_selection_state(Default::default(), Default::default());
     }
-    /// Keep [`Self::timeline_hover_preview`] in sync with [`Self::timeline_hover`].
-    /// Called when hover changes (mouse Moved or rail rebuild under a stationary pointer) so render can borrow the cached text.
-
-    pub(crate) fn sync_timeline_hover_preview(&mut self) {
-        self.timeline_hover_preview = match self.timeline_hover {
-            Some(crate::views::timeline::TimelineHit::Tick(marker_idx)) => self
-                .scrollback
-                .timeline_markers()
-                .get(marker_idx)
-                .map(|marker| (marker_idx, marker.preview.clone(), marker.created_at)),
-            _ => None,
-        };
-    }
     /// Shortcut hints for the plan-approval prompt/comment focus states.
     /// Shared by `draw` and the cheatsheet Current section.
     /// `Tab:plan` is omitted when there is nothing to open (empty approval and no line viewer) so the footer never advertises a dead key.

@@ -44,69 +44,6 @@ impl UploadManifest {
         }
     }
 }
-#[derive(Debug, Default)]
-pub(crate) struct ArtifactTrackerInner {
-    pub statuses: HashMap<String, ArtifactStatus>,
-    pub failures: HashMap<String, FailureDetail>,
-    pub skips: HashMap<String, String>,
-}
-pub(crate) type ArtifactTracker = Arc<parking_lot::Mutex<ArtifactTrackerInner>>;
-pub(crate) fn new_artifact_tracker() -> ArtifactTracker {
-    Arc::new(parking_lot::Mutex::new(ArtifactTrackerInner::default()))
-}
-pub(crate) enum ArtifactResult<'a> {
-    Succeeded,
-    /// Handed to the async upload pipeline; see [`ArtifactStatus::Enqueued`].
-    Enqueued,
-    Failed {
-        reason: &'a str,
-        error: Option<&'a str>,
-    },
-}
-pub(crate) fn record_artifact(
-    tracker: &ArtifactTracker,
-    filename: &str,
-    result: ArtifactResult<'_>,
-) {
-    match result {
-        ArtifactResult::Succeeded => {
-            tracker
-                .lock()
-                .statuses
-                .insert(filename.to_owned(), ArtifactStatus::Succeeded);
-        }
-        ArtifactResult::Enqueued => {
-            tracker
-                .lock()
-                .statuses
-                .insert(filename.to_owned(), ArtifactStatus::Enqueued);
-        }
-        ArtifactResult::Failed { reason, error } => {
-            let key = filename.to_owned();
-            let mut inner = tracker.lock();
-            inner.statuses.insert(key.clone(), ArtifactStatus::Failed);
-            inner.failures.insert(
-                key,
-                FailureDetail {
-                    reason: reason.to_owned(),
-                    error: error.map(|s| truncate(s).to_owned()),
-                },
-            );
-        }
-    }
-}
-fn truncate(s: &str) -> &str {
-    match s.char_indices().nth(512) {
-        Some((idx, _)) => s.get(..idx).unwrap_or(""),
-        None => s,
-    }
-}
-pub(crate) fn skip_artifact(tracker: &ArtifactTracker, filename: &str, reason: &str) {
-    let key = filename.to_owned();
-    let mut inner = tracker.lock();
-    inner.statuses.insert(key.clone(), ArtifactStatus::Skipped);
-    inner.skips.insert(key, reason.to_owned());
-}
 /// `fully_uploaded` is `true` iff no artifact has status `Failed`. `Enqueued` counts as non-failure: it is only written after the upload queue accepted the artifact (see [`ArtifactStatus::Enqueued`]).
 /// Timeouts before the queue accepts record `Failed` instead. Treating an accepted artifact as failed would permanently park a turn whose artifacts land moments later.
 pub(crate) fn build_manifest(

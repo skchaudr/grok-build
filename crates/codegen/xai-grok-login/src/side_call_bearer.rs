@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use xai_grok_tools::types::api_key_provider::SideCallBearerError;
+use xai_tool_types::{ApiKeyProvider, SharedApiKeyProvider, SideCallBearerError};
 
 use crate::AuthManager;
 use crate::config::PreferredAuthMethod;
@@ -103,7 +103,7 @@ fn is_foreign_issuer(issuer: &str) -> bool {
 /// Bearer for tools and pager voice; static-key rules are on [`resolve_static_api_key`].
 pub struct SharedAuthKeyProvider(pub Arc<AuthManager>);
 
-impl xai_grok_tools::types::ApiKeyProvider for SharedAuthKeyProvider {
+impl ApiKeyProvider for SharedAuthKeyProvider {
     fn current_api_key(&self) -> Option<String> {
         if prefers_static_api_key(&self.0) {
             return resolve_static_api_key(&self.0);
@@ -170,7 +170,7 @@ pub(crate) fn non_empty_key(key: Option<String>) -> Option<String> {
 /// Per-request bearer for out-of-crate consumers (e.g. pager voice).
 pub fn shared_api_key_provider(
     auth_manager: Arc<AuthManager>,
-) -> xai_grok_tools::types::SharedApiKeyProvider {
+) -> SharedApiKeyProvider {
     Arc::new(SharedAuthKeyProvider(auth_manager))
 }
 

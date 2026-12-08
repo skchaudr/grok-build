@@ -884,7 +884,7 @@ impl BlockViewerPane {
         let label = Style::default().fg(theme.text_secondary);
         let value = Style::default().fg(theme.text_primary);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        if let Some(input) = block.input_json.as_deref() {
+        if let Some(input) = block.input.as_deref() {
             lines.push(Line::from(Span::styled("Input", label)));
             for line in input.lines() {
                 lines.push(Line::from(Span::styled(line.to_string(), value)));

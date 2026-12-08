@@ -1144,7 +1144,7 @@ impl V2ConsolidationStore {
                         .map_err(|error| V2ConsolidationError::Access(Box::new(error)))?;
                     if matches!(
                         outcome,
-                        xai_grok_tools::types::memory_v2::MemoryV2Write::Outside
+                        xai_tool_types::memory_v2::MemoryV2Write::Outside
                     ) {
                         return Err(V2ConsolidationError::Access(Box::new(
                             crate::V2AccessError::EscapesScope(path),

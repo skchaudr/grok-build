@@ -91,7 +91,7 @@ const RENDERING_TOAST: &str = "Rendering diagram\u{2026}";
 fn timeout_for(quality: MermaidRenderQuality) -> Duration {
     match quality {
         MermaidRenderQuality::Terminal => RENDER_TIMEOUT,
-        MermaidRenderQuality::Open => OPEN_RENDER_TIMEOUT,
+        MermaidRenderQuality::Open | MermaidRenderQuality::Svg => OPEN_RENDER_TIMEOUT,
     }
 }
 

@@ -1647,15 +1647,6 @@ pub(in crate::app::dispatch) fn handle_session_created(
         }
         let mut effects =
             deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
-        if let Some(switch) = deferred {
-            effects.push(Effect::SwitchModel {
-                agent_id,
-                session_id: session_id_clone.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-            });
-        }
         let mut drain = if app.reconnect_pending {
             QueueDrain {
                 effects: vec![],
@@ -1804,15 +1795,6 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         }
         let mut effects =
             deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
-        if let Some(switch) = deferred {
-            effects.push(Effect::SwitchModel {
-                agent_id,
-                session_id: session_id_clone.clone(),
-                model_id: switch.model_id,
-                effort: switch.effort,
-                prev_model_id: switch.prev_model_id,
-            });
-        }
         let mut drain = if app.reconnect_pending {
             QueueDrain {
                 effects: vec![],

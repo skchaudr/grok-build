@@ -60,7 +60,7 @@ fn tool_execution_span(
         "tool.execution",
         session_id = %session_id,
         tool_name = %prepared.tool_name,
-        model_id = %prepared.model_id,
+        model_id = prepared.model_id.as_deref().unwrap_or(""),
         // Same value under both names: `tool_call_id` is the join key, `tool_use_id` is kept for existing queries
         tool_use_id = %tool_call_id,
         tool_call_id = %tool_call_id,
