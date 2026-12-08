@@ -4367,6 +4367,15 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             if key!('w', CONTROL).matches(key) && ctx.cwd_has_git_ancestor && !hide_worktree {
                 return InputOutcome::Action(Action::OpenNewWorktreeDialog);
             }
+            // Left on an empty prompt opens the Agent Dashboard, as it does in a session.
+            if key!(Left).matches(key)
+                && ctx.prompt.text().is_empty()
+                && !ctx.prompt.file_search_visible()
+                && !ctx.prompt.slash_open()
+                && ctx.registry.find(ActionId::OpenDashboard).is_some()
+            {
+                return InputOutcome::Action(Action::OpenDashboard);
+            }
             if ctx.registry.matches_id(ActionId::OpenSessions, key) {
                 return InputOutcome::Action(if ctx.external_agent {
                     Action::ShowSessionPicker
