@@ -13,6 +13,9 @@ use serde_json::json;
 use xai_grok_traces::SessionRow;
 
 fn agent() -> AgentView {
+    // `AgentView::new` reads both from the machine's config.toml; pin the defaults the snapshots show.
+    crate::appearance::cache::set_simple_mode(true);
+    crate::appearance::cache::set_vim_mode(false);
     let mut agent = test_fixtures::make_agent();
     let id = acp::ModelId::new("grok-4.5");
     agent.session.models.available = [(
