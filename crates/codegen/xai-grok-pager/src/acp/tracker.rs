@@ -580,6 +580,32 @@ impl Utf8Decoder {
         &self.decoded
     }
 }
+
+/// The text of a notice that claude-agent-acp folds into agent text
+/// (`**Notice:** …`, `**Warning:** …`, `**Error:** …`), with the bold marks removed.
+fn adapter_notice(text: &str) -> Option<String> {
+    ["Notice", "Warning", "Error"].iter().find_map(|level| {
+        let rest = text.strip_prefix(&format!("**{level}:** "))?;
+        Some(format!("{level}: {}", rest.trim_end()))
+    })
+}
+
+#[cfg(test)]
+mod adapter_notice_tests {
+    use super::adapter_notice;
+
+    #[test]
+    fn a_hook_notice_is_recognised_and_plain_text_is_not() {
+        assert_eq!(
+            adapter_notice("**Notice:** Stop says: write the note\n").as_deref(),
+            Some("Notice: Stop says: write the note")
+        );
+        assert_eq!(adapter_notice("**Warning:** low disk").as_deref(), Some("Warning: low disk"));
+        assert_eq!(adapter_notice("ok **Notice:** inline"), None);
+        assert_eq!(adapter_notice("**Bold** start"), None);
+    }
+}
+
 impl AcpUpdateTracker {
     pub fn new() -> Self {
         Self::default()
@@ -1352,6 +1378,15 @@ impl AcpUpdateTracker {
         let text = limits_only.map_or(text, std::borrow::Cow::Owned);
         if text.is_empty() {
             return false;
+        }
+        // claude-agent-acp sends a hook notice as agent text with no separator.
+        // It gets its own system line below the reply, not a tail on the last word.
+        if let Some(notice) = adapter_notice(&text) {
+            if let Some(agent_id) = self.current_agent_msg.take() {
+                scrollback.finish_running(agent_id);
+            }
+            scrollback.push_block(RenderBlock::system(notice));
+            return true;
         }
         if self.current_agent_msg.is_none() && text.trim().is_empty() {
             tracing::warn!(
