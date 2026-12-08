@@ -106,6 +106,10 @@ pub fn format_escape(app: &str, status: ProgramStatus, message: Option<&str>) ->
     out
 }
 
+/// The report sent once at launch: `idle` under the hosted agent's name.
+pub fn startup_escape() -> String {
+    format_escape(app_name(), ProgramStatus::Idle, None)
+}
 fn sanitize_message(message: &str) -> String {
     let replaced: String = message
         .chars()

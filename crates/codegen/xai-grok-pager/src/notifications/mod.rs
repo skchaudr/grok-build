@@ -166,6 +166,14 @@ impl NotificationService {
         if buf.is_empty() { None } else { Some(buf) }
     }
 
+    /// The `idle` program status report for launch, or `None` when reporting is off.
+    /// It does not count as a sent report, so the first tick sends the real state.
+    pub fn startup_program_status(&self) -> Option<String> {
+        self.config
+            .program_status
+            .then(program_status::startup_escape)
+    }
+
     /// Advance the tab title, program status, and progress bar state.
     /// Returns escape sequences to emit (title and progress) as a single `String`, or `None` if nothing changed.
     /// The caller should route these bytes through the frame pipeline's `post_flush_escapes`.

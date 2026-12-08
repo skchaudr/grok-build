@@ -2080,6 +2080,18 @@ pub(crate) async fn run(
     crate::app::signal_handler::set_quit_notify(quit_notify.clone());
     let mut stall_rollup =
         super::event_loop_stall::StallRollup::new(super::event_loop_stall::STALL_REPORT_WINDOW);
+    // Report the starting state before the first turn: the branded tab title (the title written at
+    // launch predates the host brand) and program status `idle` under the hosted agent name (OSC 7501).
+    // Without this a terminal shows no agent icon for a tab that has not run a turn yet. Written straight
+    // to stderr, as `set_terminal_title` does: escapes queued for the first frame did not reach the terminal.
+    crate::app::set_terminal_title("");
+    if let Some(escape) = app.notification_service.startup_program_status() {
+        xai_grok_shell::util::with_locked_stderr(|stderr| {
+            use std::io::Write as _;
+            let _ = stderr.write_all(escape.as_bytes());
+            let _ = stderr.flush();
+        });
+    }
     let loop_entry = std::time::Instant::now();
     loop {
         if !session_load_barrier.is_empty() && acp_peek.is_none() {
