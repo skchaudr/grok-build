@@ -1425,7 +1425,7 @@ fn extract_top_level_max_steps(text: &str) -> Option<u64> {
         match bytes[i] {
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            _ if depth == 1 && text[i..].starts_with("maxSteps") => {
+            _ if depth == 1 && bytes[i..].starts_with(b"maxSteps") => {
                 let rest = text[i + "maxSteps".len()..].trim_start();
                 let rest = rest
                     .strip_prefix(':')
