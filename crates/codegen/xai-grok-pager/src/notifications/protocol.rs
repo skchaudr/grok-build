@@ -54,6 +54,21 @@ fn sanitize_osc_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// Who the notification is from: the host brand ("Claude Code" under a Claude launch), "Grok"
+/// without one. Tests always get "Grok": the brand is process-wide state.
+fn sender_name() -> &'static str {
+    #[cfg(test)]
+    {
+        "Grok"
+    }
+    #[cfg(not(test))]
+    {
+        crate::views::welcome::logo::welcome_brand_override()
+            .map(|brand| brand.title)
+            .filter(|title| !title.chars().any(|c| c == ';' || c.is_control()))
+            .unwrap_or("Grok")
+    }
+}
 /// Build the OSC/BEL payload. `None` means emit nothing.
 fn notification_sequence(
     protocol: NotificationProtocol,
@@ -64,10 +79,12 @@ fn notification_sequence(
     let body = sanitize_osc_text(body);
     Some(match protocol {
         // Body-only protocols fold the title (session name) into the body.
-        // OSC 777 already uses the tab title as subtitle, so keep "Grok".
+        // OSC 777 already uses the tab title as subtitle, so its title is the sender name.
         NotificationProtocol::Osc9 => format!("\x1b]9;{body} \u{b7} {title}\x07").into(),
         NotificationProtocol::Osc99 => format!("\x1b]99;i=grok;{body} \u{b7} {title}\x1b\\").into(),
-        NotificationProtocol::Osc777 => format!("\x1b]777;notify;Grok;{body}\x1b\\").into(),
+        NotificationProtocol::Osc777 => {
+            format!("\x1b]777;notify;{};{body}\x1b\\", sender_name()).into()
+        }
         NotificationProtocol::Bel => Cow::Borrowed("\x07"),
         NotificationProtocol::None => return None,
     })

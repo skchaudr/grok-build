@@ -969,10 +969,17 @@ pub(super) fn row_visible(
         return false;
     }
     // Grok's own approval/plan rows are not Claude's settings; Claude has its own rows.
+    // The Pi rows named here are not `external_only`, so they need their own exclusion.
     if agent == AgentKind::Claude
         && matches!(
             meta.key,
-            "permission_mode" | "remember_tool_approvals" | "plan_mode"
+            "permission_mode"
+                | "remember_tool_approvals"
+                | "plan_mode"
+                | "pi_config_skill"
+                | "pi_config"
+                | "psm_resume_index"
+                | "remote_tui_footer"
         )
     {
         return false;

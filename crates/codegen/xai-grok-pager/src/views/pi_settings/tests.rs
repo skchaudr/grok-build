@@ -725,9 +725,17 @@ mod claude_rows {
     }
 
     #[test]
-    fn grok_approval_and_plan_rows_hide_only_for_a_claude_session() {
+    fn grok_approval_plan_and_pi_rows_hide_only_for_a_claude_session() {
         let registry = SettingsRegistry::defaults();
-        for key in ["permission_mode", "remember_tool_approvals", "plan_mode"] {
+        for key in [
+            "permission_mode",
+            "remember_tool_approvals",
+            "plan_mode",
+            "pi_config_skill",
+            "pi_config",
+            "psm_resume_index",
+            "remote_tui_footer",
+        ] {
             let meta = registry
                 .all()
                 .iter()

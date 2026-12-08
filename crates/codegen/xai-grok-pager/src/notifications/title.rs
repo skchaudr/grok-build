@@ -77,7 +77,7 @@ impl TitleManager {
 
         if !has_parts {
             self.composed.clear();
-            self.composed.push_str("grok");
+            self.composed.push_str(&product_word());
         }
 
         let result = if self.composed != self.last_title {
@@ -120,7 +120,7 @@ fn write_item(
     match item {
         TitleItem::Grok => {
             push_separator(buf, has_parts);
-            buf.push_str("grok");
+            buf.push_str(&product_word());
         }
         TitleItem::Spinner => {
             if !state.is_busy && state.activity.is_none() {
@@ -267,6 +267,20 @@ fn build_title_escape(title: &str) -> String {
     String::from_utf8(buf).expect("crossterm SetTitle produces valid UTF-8")
 }
 
+/// The product word in the tab title: the host brand in lower case ("claude code" under a
+/// Claude launch), "grok" without one. Tests always get "grok": the brand is process-wide state.
+fn product_word() -> String {
+    #[cfg(test)]
+    {
+        "grok".to_owned()
+    }
+    #[cfg(not(test))]
+    {
+        crate::views::welcome::logo::welcome_brand_override()
+            .map(|brand| brand.title.to_lowercase())
+            .unwrap_or_else(|| "grok".to_owned())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
