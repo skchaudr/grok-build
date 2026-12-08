@@ -229,6 +229,7 @@ impl AgentView {
             credit_balance: None,
             auto_topup: None,
             goal_state: None,
+            goal_workspace: Default::default(),
             workflow_blocks: std::collections::HashMap::new(),
             workflow_runs: Vec::new(),
             workflow_run_revisions: std::collections::HashMap::new(),
@@ -340,6 +341,7 @@ impl AgentView {
             inline_media_load_failed: std::collections::HashMap::new(),
             inline_media_ids: std::collections::HashMap::new(),
             inline_media_iterm_emitted: std::collections::HashMap::new(),
+            inline_media_iterm_clear_gen: 0,
             next_inline_media_id: 2,
             inline_video: None,
             video_load_rx: None,
@@ -372,8 +374,15 @@ impl AgentView {
             external_widgets_above_editor: Vec::new(),
             remote_tui_lines: Vec::new(),
             remote_tui_layout: None,
+            remote_tui_image: None,
+            remote_tui_image_active: false,
+            remote_tui_image_owner: None,
+            remote_tui_inline_offset: None,
+            remote_tui_rect: None,
+            remote_tui_last_rect: None,
             external_widgets_below_editor: Vec::new(),
             external_statuses: Vec::new(),
+            external_working_message: None,
             mode_switch_banner: None,
             session_banner_active: false,
             pinned_upgrade_cta_live: false,
@@ -445,8 +454,10 @@ impl AgentView {
             pending_inline_resubmit: None,
             timeline_rail: None,
             side_panel: Default::default(),
+            timeline_frame: None,
+            timeline_formatting: Default::default(),
+            timeline_request: None,
             timeline_hover: None,
-            timeline_hover_preview: None,
             session_agent_name: None,
             subagent_sessions: HashMap::new(),
             subagent_views: HashMap::new(),
@@ -471,6 +482,8 @@ impl AgentView {
             pending_fork_banner: None,
             load_failed: false,
             loading_placeholder_id: None,
+            tree_projection: None,
+            tree_navigation_pending: false,
             pending_recap_entry: None,
             display_name: None,
             machine_name: None,
@@ -809,6 +822,8 @@ impl AgentView {
     }
     /// Enter a `session/load` replay window: the fields coupled to that transition (including `cancel_latency`) reset together in one place.
     pub(crate) fn begin_replay_window(&mut self) {
+        self.scrollback.invalidate_timeline_branch();
+        self.tree_projection = None;
         self.clear_minimal_btw_lifecycle();
         self.session.loading_replay = true;
         self.replayed_terminal_prompts.clear();

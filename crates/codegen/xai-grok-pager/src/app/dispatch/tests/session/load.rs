@@ -70,43 +70,25 @@ fn pi_welcome_resume_lists_every_folder() {
 }
 
 #[test]
-fn external_resume_uses_current_tab_then_loads_all_on_refresh() {
-    use crate::views::modal::ActiveModal;
-
+fn external_resume_offloads_to_ts_session_picker_when_agent_active() {
     let mut app = test_app_with_agent();
     app.external_agent = true;
     app.external_agent_label = Some("pi".into());
+    get_active_agent_mut(&mut app).unwrap().prompt.slash_controller.registry_mut()
+        .set_acp_commands(&[acp::AvailableCommand::new("__pi_resume_session", "Resume a session")]);
     let effects = dispatch(Action::ShowSessionPicker, &mut app);
     assert!(
         matches!(
             &effects[..],
-            [Effect::FetchExternalSessionCatalog { all: false, .. }]
+            [Effect::MentionAction { kind, command, .. }]
+                if kind == "resume" && command == "__pi_resume_session"
         ),
-        "external resume must initially request only the current folder, got {effects:?}"
+        "external resume on active agent must offload to TS __pi_resume_session, got {effects:?}"
     );
     let agent = get_active_agent_mut(&mut app).expect("active agent");
-    let Some(ActiveModal::SessionPicker {
-        source_filter,
-        window,
-        ..
-    }) = agent.active_modal.as_mut()
-    else {
-        panic!("expected external session picker");
-    };
-    assert_eq!(
-        *source_filter,
-        crate::views::session_picker::SourceFilter::External
-    );
-    assert_eq!(window.active_tab, 0);
-    window.active_tab = 1;
-
-    let effects = dispatch(Action::RefreshExternalSessionCatalog, &mut app);
     assert!(
-        matches!(
-            &effects[..],
-            [Effect::FetchExternalSessionCatalog { all: true, .. }]
-        ),
-        "All tab must request the global catalog, got {effects:?}"
+        agent.active_modal.is_none(),
+        "offloaded external resume should not open the legacy Rust SessionPicker modal"
     );
 }
 
@@ -3996,4 +3978,45 @@ fn external_agent_pick_from_welcome_loads_row_in_its_own_cwd() {
         ),
         "expected LoadSession in the row cwd, got {effects:?}"
     );
+}
+
+#[test]
+fn text_tree_projection_uses_native_blocks_and_unsupported_payload_reloads() {
+    let mut app = test_app_with_agent();
+    let id = get_active_agent(&app).unwrap().session.id;
+    app.agents.get_mut(&id).unwrap().session.session_id = Some(acp::SessionId::new("tree-text"));
+    let projection = serde_json::json!({"version":1,"messages":[
+        {"id":"u","role":"user","parts":[{"kind":"user","text":"hello"}]},
+        {"id":"a","role":"assistant","parts":[{"kind":"assistant","text":"world"}]}
+    ]});
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id: id,
+            op: crate::app::actions::PiSessionOp::NavigateTree {
+                entry_id: "a".into(), summarize: false, custom_instructions: None,
+            },
+            reply: Ok(serde_json::json!({
+                "sessionId": "tree-text", "leafId": "a", "textProjection": projection
+            })),
+        }),
+        &mut app,
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.agents[&id].scrollback.len(), 2);
+    assert!(app.agents[&id].tree_projection.is_some());
+    assert!(!app.agents[&id].session.loading_replay);
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id: id,
+            op: crate::app::actions::PiSessionOp::NavigateTree {
+                entry_id: "a".into(), summarize: false, custom_instructions: None,
+            },
+            reply: Ok(serde_json::json!({
+                "sessionId": "tree-text", "leafId": "a", "textProjection": serde_json::json!({"version":99,"messages":[]})
+            })),
+        }),
+        &mut app,
+    );
+    assert!(matches!(effects.as_slice(), [Effect::LoadSession { .. }]));
+    assert!(app.agents[&id].tree_projection.is_none());
 }

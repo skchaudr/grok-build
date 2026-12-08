@@ -30,7 +30,7 @@ mod review;
 mod rewind;
 mod router;
 mod session;
-mod settings;
+pub(crate) mod settings;
 pub mod standalone_traces;
 pub(crate) mod traces_live;
 mod status;

@@ -21,11 +21,13 @@ use xai_grok_telemetry::events::{SubagentModelOverrideRejected, SubagentModelRej
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
 use xai_grok_telemetry::subagent_spawn::{SubagentSpawnPhase, phase_region};
+use xai_grok_tools::implementations::grok_build;
 use xai_grok_tools::implementations::grok_build::task::model_policy;
 use xai_grok_tools::implementations::grok_build::task::types::ActiveAgentMessageSource;
 use xai_grok_tools::implementations::grok_build::task::types::SubagentCapabilityModeExt;
-use xai_grok_tools::implementations::{grok_build, opencode};
 use xai_grok_tools::types::tool::ToolKind;
+#[cfg(feature = "stock-tool-dialects")]
+use xai_grok_tools::implementations::opencode;
 static SUBAGENTS_ACTIVE: xai_grok_telemetry::activity::ActivityGauge =
     xai_grok_telemetry::activity::ActivityGauge::work(
         xai_grok_telemetry::activity::SUBAGENTS_ACTIVE_KEY,
@@ -1308,7 +1310,7 @@ pub(crate) async fn run_shell_child(
             "context_window": effective_sampling_config.context_window,
         })),
     );
-    let attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback> =
+    let attribution_callback: Option<xai_grok_sampling_types::SharedAttributionCallback> =
         effective_sampling_config.attribution_callback.clone();
     let agent_memory_scope = agent_memory_scope_for_mode(definition.memory, ctx.memory_mode);
     let agent_name_for_memory = definition.name.clone();
@@ -1334,10 +1336,16 @@ pub(crate) async fn run_shell_child(
         }
     }
     if let Some(scope) = agent_memory_scope {
+        #[cfg(feature = "stock-tool-dialects")]
         let memory_tools: Vec<xai_grok_tools::registry::types::ToolConfig> = vec![
             (&grok_build::ReadFileTool).into(),
             (&grok_build::SearchReplaceTool).into(),
             (&opencode::OpenCodeWriteTool).into(),
+        ];
+        #[cfg(not(feature = "stock-tool-dialects"))]
+        let memory_tools: Vec<xai_grok_tools::registry::types::ToolConfig> = vec![
+            (&grok_build::ReadFileTool).into(),
+            (&grok_build::SearchReplaceTool).into(),
         ];
         for tc in memory_tools {
             if !definition.tool_config.tools.iter().any(|t| t.id == tc.id) {
@@ -1423,12 +1431,17 @@ pub(crate) async fn run_shell_child(
         &ctx.parent_mcp_configs,
         &ctx.parent_cwd,
     );
+    #[cfg(feature = "stock-mcp")]
     let parent_mcp_pool =
         resolve_inherited_mcp_pool(ctx.parent_mcp_pool.take(), &definition.mcp_inheritance);
+    #[cfg(feature = "stock-mcp")]
     let mcp_inherited_count = parent_mcp_pool
         .as_ref()
         .map(|p| p.len() as u32)
         .unwrap_or(0);
+    #[cfg(not(feature = "stock-mcp"))]
+    let mcp_inherited_count = 0;
+    #[cfg(feature = "stock-mcp")]
     if mcp_inherited_count > 0 {
         tracing::info!(
             subagent_id = %request.id,
@@ -1528,6 +1541,7 @@ pub(crate) async fn run_shell_child(
         agent_mcp_servers,
         vec![],
         Default::default(),
+        #[cfg(feature = "stock-mcp")]
         parent_mcp_pool,
         Vec::new(),
         true,

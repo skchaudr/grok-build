@@ -33,6 +33,31 @@ fn pi_read_result_projects_native_readfile_raw_output() {
 }
 
 #[test]
+fn pi_read_image_result_projects_native_image_content_raw_output() {
+    let raw = normalize_tool_raw_output(
+        "read",
+        Some(&json!({ "path": "/tmp/avdverify/init.png" })),
+        &json!({
+            "content": [
+                { "type": "text", "text": "Read image file [image/png]" },
+                { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+            ],
+        }),
+        false,
+    );
+    assert_eq!(raw.get("type").and_then(Value::as_str), Some("ReadFile"));
+    let image = raw.get("ImageContent").expect("ImageContent variant");
+    assert_eq!(
+        image.get("data").and_then(Value::as_str),
+        Some("iVBORw0KGgo=")
+    );
+    assert_eq!(
+        image.get("mime_type").and_then(Value::as_str),
+        Some("image/png")
+    );
+}
+
+#[test]
 fn pi_bash_result_projects_native_bash_raw_output() {
     let raw = normalize_tool_raw_output(
         "bash",
@@ -74,6 +99,52 @@ fn pi_bash_result_projects_native_bash_raw_output() {
     assert_eq!(
         direct.get("description").and_then(Value::as_str),
         Some("print greeting")
+    );
+    assert!(direct.get("shell_trace").is_none() || direct.get("shell_trace") == Some(&Value::Null));
+}
+
+#[test]
+fn bash_tool_output_projects_shell_trace_without_prompt_leak() {
+    let raw = bash_tool_output(
+        "echo hi && true",
+        Some("test trace"),
+        &json!({
+            "content": [{ "type": "text", "text": "hi\n" }],
+            "details": {
+                "exitCode": 0,
+                "shellTrace": {
+                    "version": 1,
+                    "total_duration_ms": 12,
+                    "exit_code": 0,
+                    "truncated": false,
+                    "nodes": [
+                        {
+                            "id": 0,
+                            "depth": 0,
+                            "kind": "and_or",
+                            "command": "echo hi && true",
+                            "state": "ok",
+                            "exit_code": 0,
+                            "duration_ms": 12
+                        }
+                    ]
+                }
+            }
+        }),
+        false,
+    );
+    let output_for_prompt = raw
+        .get("output_for_prompt")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(output_for_prompt, "hi\n");
+    assert!(!output_for_prompt.contains("total_duration_ms"));
+    let trace = raw.get("shell_trace").expect("shell_trace present");
+    assert_eq!(trace.get("version").and_then(Value::as_u64), Some(1));
+    assert_eq!(trace.get("total_duration_ms").and_then(Value::as_u64), Some(12));
+    assert_eq!(
+        trace.pointer("/nodes/0/command").and_then(Value::as_str),
+        Some("echo hi && true")
     );
 }
 
@@ -240,6 +311,49 @@ fn pi_edit_without_matching_patch_keeps_line_metadata_empty() {
         panic!("edit input must produce ACP Diff content");
     };
     assert!(diff.meta.is_none());
+}
+
+#[test]
+fn pi_edit_old_text_longer_than_patch_context_keeps_real_line_numbers() {
+    // Real case: a 9-line replacement, a ±4-line patch window. The whole `oldText` is absent from the
+    // patch, so anchoring on it used to fall through to line 1 and render the card at 6..16 for a region
+    // that really starts at 329.
+    let old_text = [
+        "    #[test]",
+        "    fn inline_hit_box_rejects_a_frame_beyond_the_visible_widget_area() {",
+        "        let frame_lines = vec![\"one\".to_string(), \"two\".to_string()];",
+        "        assert_eq!(",
+        "            remote_tui_inline_rect(Rect::new(2, 10, 70, 3), 3, &frame_lines),",
+        "            None",
+        "        );",
+        "    }",
+        "}",
+    ]
+    .join("\n");
+    let patch = "--- src/render.rs\n+++ src/render.rs\n@@ -318,8 +324,10 @@\n             remote_tui_inline_rect(Rect::new(2, 10, 70, 3), 3, &frame_lines),\n             None\n         );\n     }\n+\n+    fn painted_buf(area: Rect) -> Buffer {\n }";
+
+    let content = edit_diff_content(
+        "edit",
+        Some(&json!({"path": "src/render.rs", "oldText": old_text, "newText": "replacement\n"})),
+        Some(&json!({ "details": { "patch": patch } })),
+    )
+    .expect("edit input must become a diff");
+    let acp::ToolCallContent::Diff(diff) = &content[0] else {
+        panic!("edit input must produce ACP Diff content");
+    };
+    let meta = diff.meta.as_ref().expect("long oldText must still anchor");
+    assert_eq!(meta.get("old_line").and_then(Value::as_u64), Some(314));
+    assert_eq!(meta.get("new_line").and_then(Value::as_u64), Some(320));
+}
+
+#[test]
+fn goal_tool_names_cover_lifecycle_tools() {
+    assert!(is_goal_tool_name("goal"));
+    assert!(is_goal_tool_name("Goal"));
+    assert!(!is_goal_tool_name("create_goal"));
+    assert!(!is_goal_tool_name("update_goal"));
+    assert!(!is_goal_tool_name("resume_goal"));
+    assert!(!is_goal_tool_name("todo"));
 }
 
 #[test]

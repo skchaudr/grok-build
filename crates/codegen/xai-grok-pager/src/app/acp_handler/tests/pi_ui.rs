@@ -90,6 +90,41 @@ fn open_remote_tui_takes_the_keys_and_the_prompt_stays_untouched() {
 }
 
 #[test]
+fn stale_picker_result_cannot_edit_the_active_session() {
+    let mut app = make_app_with_agent("sess-pi");
+    assert!(!handle_ext_notification(
+        &pi("pi/ui/mention_insert", serde_json::json!({
+            "kind": "skill", "id": "other-skill", "title": "Other",
+            "insertText": "@skill:other-skill", "sessionId": "a-different-session",
+        })),
+        &mut app,
+    ));
+    assert!(test_agent(&app, AgentId(0)).prompt.text().is_empty());
+    assert!(app.pending_effects.is_empty());
+}
+
+#[test]
+fn live_resize_targets_the_session_that_owns_the_picker() {
+    let mut app = make_app_with_agent("sess-pi");
+    assert!(handle_ext_notification(
+        &pi("pi/ui/widget", serde_json::json!({
+            "widgetKey": "__pi_grok_remote_tui_session__",
+            "widgetLines": [r#"{"op":"open","id":"tree-1"}"#],
+            "sessionId": "sess-pi",
+        })),
+        &mut app,
+    ));
+    assert!(app.sync_remote_tui_viewport(114, 39));
+    assert!(!app.sync_remote_tui_viewport(114, 39));
+    assert!(app.pending_effects.iter().any(|effect| matches!(
+        effect,
+        crate::app::actions::Effect::PiUiInput {
+            session_id, method: "pi/ui/remote_tui/resize", params
+        } if session_id.0.as_ref() == "sess-pi" && params == &serde_json::json!({"cols":114,"rows":39})
+    )));
+}
+
+#[test]
 fn a_registered_extension_shortcut_is_dispatched_to_pi() {
     use crossterm::event::{KeyCode, KeyModifiers};
     let mut app = make_app_with_agent("sess-pi");

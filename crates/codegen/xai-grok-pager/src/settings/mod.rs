@@ -26,8 +26,9 @@ pub use registry::{
     CodingDataSharingLock, DynamicEnumSource, EnumChoice, FeatureOverrideState, OwnedEnumChoice,
     PagerLocalSnapshot, PendingWrite, SettingCategory, SettingKey, SettingKind, SettingMeta,
     SettingOwner, SettingValue, SettingsRegistry, StringValidator, canonical_hunk_tracker_mode,
-    canonical_screen_mode, canonical_voice_capture_mode, canonical_voice_stt_language,
-    current_value_for, default_value_for, dynamic_enum_choices, is_consent_chooser,
+    canonical_screen_mode, canonical_tool_call_density, canonical_voice_capture_mode,
+    canonical_voice_stt_language, current_value_for, default_value_for, dynamic_enum_choices,
+    is_consent_chooser,
 };
 
 /// Registers the real `pi_todo` and `pi_subagents` host-feature descriptors in the process registry, so tests of the generic host-feature path see them.

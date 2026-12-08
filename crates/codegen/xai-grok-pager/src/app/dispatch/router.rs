@@ -44,8 +44,9 @@ use super::permissions::{
 };
 use super::prompt::{
     dispatch_accept_word_select_tip, dispatch_clear_prompt, dispatch_open_history_search,
-    dispatch_send_bash_command, dispatch_send_prompt, dispatch_send_prompt_inner,
-    dispatch_show_plan_nudge, dispatch_show_undo_tip, dispatch_show_word_select_tip,
+    dispatch_queue_follow_up, dispatch_send_bash_command, dispatch_send_prompt,
+    dispatch_send_prompt_inner, dispatch_show_plan_nudge, dispatch_show_undo_tip,
+    dispatch_show_word_select_tip,
 };
 use super::queue;
 use super::queue::dispatch_drain_queue;
@@ -76,32 +77,7 @@ use super::session::load::{
 };
 use super::session::modal::{dispatch_rename_session, dispatch_reset_session_title};
 use super::settings::setters::{
-    clear_default_model, clear_fork_secondary_model, clear_recap_model,
-    clear_subagent_model_inheritance, preview_auto_dark_theme, preview_auto_light_theme,
-    preview_theme, set_ask_user_question_timeout_enabled, set_auto_dark_theme,
-    set_auto_light_theme, set_auto_update, set_cancel_turn_key, set_collapsed_edit_blocks,
-    set_combine_queued_prompts, set_compact_mode, set_confirm_before_rewind,
-    set_contextual_hint_export_copy, set_contextual_hint_image_input,
-    set_contextual_hint_plan_mode, set_contextual_hint_send_now,
-    set_contextual_hint_small_screen, set_contextual_hint_ssh_wrap, set_contextual_hint_undo,
-    set_contextual_hint_word_select, set_ctrl_o_tool_expansion, set_default_model,
-    set_default_selected_permission, set_display_refresh_auto_cadence, set_follow_up_behavior,
-    set_claude_option, set_fork_secondary_model, set_group_tool_verbs, set_host_feature_bool,
-    set_hunk_tracker_mode, set_invert_scroll, set_keep_text_selection, set_max_thoughts_width,
-    set_model_slot, set_multiline_mode, set_page_flip_on_send,
-    set_pi_ask_user_question_notifications, set_pi_at_search_hidden, set_pi_bash,
-    set_pi_bash_command_format, set_pi_bash_run_display, set_pi_builtin_tool,
-    set_pi_cache_graph, set_pi_config_skill, set_pi_eval, set_pi_eval_mcp,
-    set_pi_eval_v2_display_mode, set_pi_eval_v2_language, set_pi_eval_v2_only,
-    set_pi_keep_multi_agent, set_pi_tree_file_rollback, set_pi_tree_skip_summary_prompt,
-    set_pi_user_markdown, set_progress_bar, set_prompt_cursor, set_prompt_suggestions,
-    set_psm_resume_index, set_recap_mermaid, set_recap_model, set_remember_tool_approvals,
-    set_remote_tui_footer, set_render_mermaid, set_respect_manual_folds,
-    set_review_file_tree, set_review_include_reads, set_screen_mode, set_scroll_lines,
-    set_scroll_mode, set_scroll_speed, set_session_recap, set_show_other_tool_args,
-    set_show_thinking_blocks, set_show_tips, set_side_by_side_edit, set_simple_mode,
-    set_subagent_model_inheritance, set_theme, set_thinking_border_colors, set_timeline,
-    set_timestamps, set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled,
+    cancel_omp_shell_install, clear_default_model, clear_fork_secondary_model, clear_recap_model, clear_subagent_model_inheritance, preview_auto_dark_theme, preview_auto_light_theme, preview_theme, retry_omp_shell_install, set_ask_user_question_timeout_enabled, set_auto_dark_theme, set_auto_light_theme, set_auto_update, set_cancel_turn_key, set_claude_option, set_codemode_expanded_by_default, set_collapse_thinking_blocks, set_collapsed_edit_blocks, set_combine_queued_prompts, set_compact_mode, set_confirm_before_rewind, set_contextual_hint_export_copy, set_contextual_hint_image_input, set_contextual_hint_plan_mode, set_contextual_hint_send_now, set_contextual_hint_small_screen, set_contextual_hint_ssh_wrap, set_contextual_hint_undo, set_contextual_hint_word_select, set_ctrl_o_tool_expansion, set_default_model, set_default_selected_permission, set_display_refresh_auto_cadence, set_follow_up_behavior, set_fork_secondary_model, set_group_tool_verbs, set_host_feature_bool, set_hunk_tracker_mode, set_invert_scroll, set_keep_text_selection, set_max_thoughts_width, set_model_slot, set_multiline_mode, set_page_flip_on_send, set_pi_ask_user_question_notifications, set_pi_at_search_hidden, set_pi_bash, set_pi_bash_command_format, set_pi_bash_run_display, set_pi_builtin_tool, set_pi_cache_graph, set_pi_config_skill, set_pi_custom_tool_renderer, set_pi_eval, set_pi_eval_mcp, set_pi_eval_v2_display_mode, set_pi_eval_v2_language, set_pi_eval_v2_only, set_pi_keep_multi_agent, set_pi_omp_shell, set_pi_tree_file_rollback, set_pi_tree_skip_summary_prompt, set_pi_user_markdown, set_progress_bar, set_prompt_cursor, set_prompt_suggestions, set_psm_resume_index, set_recap_mermaid, set_recap_model, set_remember_tool_approvals, set_remote_tui_footer, set_render_mermaid, set_respect_manual_folds, set_review_file_tree, set_review_include_reads, set_screen_mode, set_scroll_lines, set_scroll_mode, set_scroll_speed, set_session_recap, set_show_other_tool_args, set_show_thinking_blocks, set_show_tips, set_side_by_side_edit, set_side_by_side_word_highlight, set_simple_mode, set_subagent_model_inheritance, set_theme, set_thinking_border_colors, set_thinking_stream_mode, set_timeline, set_timeline_haptics, set_timestamps, set_tool_call_density, set_tool_card_click_action, set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled,
     set_voice_stt_language, set_write_edit_hover_popups,
 };
 use super::settings::ui::{
@@ -444,6 +420,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SendPrompt(text) => dispatch_send_prompt(app, text),
         Action::RevisePlan(text) => super::prompt::dispatch_revise_plan(app, text),
         Action::SubmitFollowUp(text) => dispatch_send_prompt_inner(app, text, false, true, true),
+        Action::QueueFollowUp(text) => dispatch_queue_follow_up(app, text),
         Action::SendSlashCommandPreservingDraft(text) => {
             dispatch_send_prompt_inner(app, text, false, false, false)
         }
@@ -644,7 +621,26 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::Collapse => {
+            let external_agent = app.external_agent;
             if let Some(agent) = get_active_agent_mut(app) {
+                if external_agent {
+                    let focus_call_id = agent
+                        .scrollback
+                        .selected()
+                        .and_then(|index| agent.scrollback.entry(index))
+                        .filter(|entry| {
+                            entry.display_mode == DisplayMode::Collapsed
+                                && !entry.tool_traces.is_empty()
+                        })
+                        .map(|entry| entry.tool_traces[0].tool_call_id.clone());
+                    if let Some(call_id) = focus_call_id {
+                        return vec![Effect::MentionAction {
+                            kind: "trace".to_owned(),
+                            command: "__pi_trace".to_owned(),
+                            query: call_id,
+                        }];
+                    }
+                }
                 let trace_modal = agent
                     .scrollback
                     .selected()
@@ -828,6 +824,13 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             with_scrollback(app, |s| group_toggled = s.toggle_group_expansion());
             if group_toggled {
                 return vec![];
+            }
+            if let Some(call_id) = super::transcript::custom_tool_render_call_id(app) {
+                return vec![Effect::MentionAction {
+                    kind: "tool_render".to_owned(),
+                    command: "__pi_tool_render".to_owned(),
+                    query: call_id,
+                }];
             }
             dispatch_open_block_viewer(app);
             vec![]
@@ -1078,10 +1081,19 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             let Some((model_id, effort)) = agent.session.models.next_model_selection() else {
                 return vec![];
             };
+            // Usage is counted once the switch succeeds (see `handle_switch_model_complete`).
             let Some(session_id) = agent.session.session_id.clone() else {
+                let prev_model = agent.session.models.current.clone();
+                agent.session.models.set_current(model_id.clone(), effort);
+                let rollback_prev = agent
+                    .session
+                    .deferred_model_switch
+                    .take()
+                    .and_then(|prior| prior.prev_model_id)
+                    .or(prev_model);
                 agent.session.deferred_model_switch =
                     Some(crate::app::agent::DeferredModelSwitch {
-                        prev_model_id: agent.session.models.current.clone(),
+                        prev_model_id: rollback_prev,
                         model_id,
                         effort,
                     });
@@ -1130,6 +1142,23 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
                 return vec![];
             };
             let Some(session_id) = agent.session.session_id.clone() else {
+                let prev_model = agent.session.models.current.clone();
+                agent
+                    .session
+                    .models
+                    .set_current(model_id.clone(), Some(effort));
+                let rollback_prev = agent
+                    .session
+                    .deferred_model_switch
+                    .take()
+                    .and_then(|prior| prior.prev_model_id)
+                    .or(prev_model);
+                agent.session.deferred_model_switch =
+                    Some(crate::app::agent::DeferredModelSwitch {
+                        prev_model_id: rollback_prev,
+                        model_id,
+                        effort: Some(effort),
+                    });
                 return vec![];
             };
             agent.session.model_switch_pending = true;
@@ -1165,6 +1194,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
                 models.current.as_ref() == Some(&choice.model_id)
                     || Some(window.get()) != models.window_after_switch_to(&choice.model_id)
             });
+            // Usage is counted once the switch succeeds (see `handle_switch_model_complete`).
             let Some(session_id) = agent.session.session_id.clone() else {
                 if choice.context_window_selection.is_some() {
                     agent
@@ -1348,12 +1378,20 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetScrollMode(v) => set_scroll_mode(app, v),
         Action::SetInvertScroll(v) => set_invert_scroll(app, v),
         Action::SetScrollLines(v) => set_scroll_lines(app, v),
+        Action::SetShowStatusToolCalls(v) => {
+            super::settings::setters::set_show_status_tool_calls(app, v)
+        }
         Action::SetShowThinkingBlocks(v) => set_show_thinking_blocks(app, v),
+        Action::SetCollapseThinkingBlocks(v) => set_collapse_thinking_blocks(app, v),
+        Action::SetThinkingStreamMode(v) => set_thinking_stream_mode(app, v),
         Action::SetThinkingBorderColors(v) => set_thinking_border_colors(app, v),
-        Action::SetGroupToolVerbs(v) => set_group_tool_verbs(app, v),
-        Action::SetCollapsedEditBlocks(v) => set_collapsed_edit_blocks(app, v),
+        Action::SetToolCallDensity(s) => set_tool_call_density(app, s),
+        Action::SetCodemodeExpandedByDefault(v) => set_codemode_expanded_by_default(app, v),
         Action::SetSideBySideEdit(v) => set_side_by_side_edit(app, v),
+        Action::SetSideBySideWordHighlight(v) => set_side_by_side_word_highlight(app, v),
         Action::SetCtrlOToolExpansion(v) => set_ctrl_o_tool_expansion(app, v),
+        Action::SetToolCardClickAction(v) => set_tool_card_click_action(app, v),
+        Action::SetTimelineHaptics(v) => set_timeline_haptics(app, v),
         Action::SetPiBashRunDisplay(v) => set_pi_bash_run_display(app, v),
         Action::SetPiBashCommandFormat(v) => set_pi_bash_command_format(app, v),
         Action::SetWriteEditHoverPopups(v) => set_write_edit_hover_popups(app, v),
@@ -1422,6 +1460,9 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetRemoteTuiFooter(v) => set_remote_tui_footer(app, v),
         Action::SetPiBuiltinTool { tool, enabled } => set_pi_builtin_tool(app, tool, enabled),
         Action::SetPiBash(enabled) => set_pi_bash(app, enabled),
+        Action::SetPiOmpShell(enabled) => set_pi_omp_shell(app, enabled),
+        Action::OmpShellInstallCancel => cancel_omp_shell_install(app),
+        Action::OmpShellInstallRetry => retry_omp_shell_install(app),
         Action::SetPiEval(version) => set_pi_eval(app, version),
         Action::SetPiEvalV2Language(language) => set_pi_eval_v2_language(app, language),
         Action::SetPiEvalV2DisplayMode(mode) => set_pi_eval_v2_display_mode(app, mode),
@@ -1445,6 +1486,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetShowOtherToolArgs(enabled) => set_show_other_tool_args(app, enabled),
         Action::SetReviewFileTree(enabled) => set_review_file_tree(app, enabled),
         Action::SetReviewIncludeReads(enabled) => set_review_include_reads(app, enabled),
+        Action::SetPiCustomToolRenderer(enabled) => set_pi_custom_tool_renderer(app, enabled),
         Action::SetMaxThoughtsWidth(v) => set_max_thoughts_width(app, v),
         Action::SetShowTips(v) => set_show_tips(app, v),
         Action::SetAutoUpdate(v) => set_auto_update(app, v),
@@ -1684,6 +1726,10 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             });
             vec![]
         }
+        Action::ForkToDashboard(args) if app.is_pi_session() => {
+            super::session::pi_session::dispatch_pi_fork_to(app, args.directive, true)
+        }
+        Action::ForkToDashboard(args) => dispatch_fork(app, args),
         Action::ForkAnswered {
             worktree,
             directive,
@@ -2049,9 +2095,26 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::TaskComplete(result) => dispatch_task_result(result, app),
         Action::ToggleGoalDetail => {
+            if app.external_agent {
+                let has_goal = matches!(
+                    app.active_view,
+                    ActiveView::Agent(id) if app.agents.get(&id).is_some_and(|a| a.goal_state.is_some())
+                );
+                if has_goal {
+                    return vec![Effect::MentionAction {
+                        kind: "goal_detail".to_owned(),
+                        command: "__pi_goal_detail".to_owned(),
+                        query: String::new(),
+                    }];
+                }
+                return vec![];
+            }
             with_active_agent(app, |agent| {
                 if agent.goal_state.is_some() {
                     agent.show_goal_detail = !agent.show_goal_detail;
+                    if agent.show_goal_detail {
+                        agent.goal_workspace.scroll = 0;
+                    }
                 }
             });
             vec![]

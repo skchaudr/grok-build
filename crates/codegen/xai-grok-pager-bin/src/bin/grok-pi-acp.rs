@@ -15,6 +15,8 @@ mod bash_extension;
 mod btw_extension;
 #[path = "grok_pi/cli.rs"]
 mod cli;
+#[path = "grok_pi/config_extension.rs"]
+mod config_extension;
 #[path = "grok_pi/config_skill.rs"]
 mod config_skill;
 #[path = "grok_pi/context_extension.rs"]
@@ -31,6 +33,8 @@ mod home;
 mod host_feature_extension;
 #[path = "grok_pi/loop_extension.rs"]
 mod loop_extension;
+#[path = "grok_pi/mentions_extension.rs"]
+mod mentions_extension;
 #[path = "grok_pi/native_commands_extension.rs"]
 mod native_commands_extension;
 #[path = "grok_pi/pi_version.rs"]
@@ -41,6 +45,8 @@ mod plan_mode_extension;
 mod recap_extension;
 #[path = "grok_pi/remote_tui_extension.rs"]
 mod remote_tui_extension;
+#[path = "grok_pi/review_extension.rs"]
+mod review_extension;
 #[path = "grok_pi/rollback_extension.rs"]
 mod rollback_extension;
 #[path = "grok_pi/rpc_compat_extension.rs"]
@@ -61,6 +67,10 @@ mod todo_extension;
 mod tools_extension;
 #[path = "grok_pi/tree_bridge.rs"]
 mod tree_bridge;
+#[path = "grok_pi/tree_extension.rs"]
+mod tree_extension;
+#[path = "grok_pi/tui_kit.rs"]
+mod tui_kit;
 #[path = "grok_pi/web_config_extension.rs"]
 mod web_config_extension;
 
@@ -218,6 +228,22 @@ async fn run(mut args: Args) -> Result<()> {
         .then(remote_tui_extension::write_remote_tui_extension)
         .transpose()
         .context("failed to create Pi remote-tui extension")?;
+    let mentions_extension = remote_tui_enabled
+        .then(mentions_extension::write_mentions_extension)
+        .transpose()
+        .context("failed to create Pi mentions extension")?;
+    let review_extension = remote_tui_enabled
+        .then(review_extension::write_review_extension)
+        .transpose()
+        .context("failed to create Pi review extension")?;
+    let tree_extension = remote_tui_enabled
+        .then(tree_extension::write_tree_extension)
+        .transpose()
+        .context("failed to create Pi tree extension")?;
+    let config_extension = remote_tui_enabled
+        .then(config_extension::write_config_extension)
+        .transpose()
+        .context("failed to create Pi config extension")?;
     let rpc_compat_extension = bridge
         .then(rpc_compat_extension::write_rpc_compat_extension)
         .transpose()
@@ -318,6 +344,10 @@ async fn run(mut args: Args) -> Result<()> {
         rpc_compat_extension.as_ref().map(|e| e.path()),
         herdr_extension.as_ref().map(|e| e.path()),
         remote_tui_extension.as_ref().map(|e| e.source_path()),
+        mentions_extension.as_ref().map(|e| e.path()),
+        review_extension.as_ref().map(|e| e.path()),
+        tree_extension.as_ref().map(|e| e.path()),
+        config_extension.as_ref().map(|e| e.path()),
         shortcut_manager_extension.as_ref().map(|e| e.source_path()),
         rust_tui_bridge_extension.as_ref().map(|e| e.path()),
     ]
@@ -387,6 +417,10 @@ async fn run(mut args: Args) -> Result<()> {
         ("grok-pi: RPC compatibility", rpc_compat_extension.as_ref().map(|e| e.path())),
         ("grok-pi: Herdr", herdr_extension.as_ref().map(|e| e.path())),
         ("grok-pi: remote TUI", remote_tui_extension.as_ref().map(|e| e.source_path())),
+        ("grok-pi: mentions", mentions_extension.as_ref().map(|e| e.path())),
+        ("grok-pi: review", review_extension.as_ref().map(|e| e.path())),
+        ("grok-pi: tree", tree_extension.as_ref().map(|e| e.path())),
+        ("grok-pi: config", config_extension.as_ref().map(|e| e.path())),
         ("grok-pi: shortcut manager", shortcut_manager_extension.as_ref().map(|e| e.source_path())),
         ("grok-pi: Rust TUI bridge", rust_tui_bridge_extension.as_ref().map(|e| e.path())),
         ("grok-pi: subagents", subagent_extension.as_ref().map(|e| e.source_path())),
@@ -549,11 +583,8 @@ async fn run(mut args: Args) -> Result<()> {
     if let Some(extension) = remote_tui_extension.as_ref() {
         env.push(("PI_GROK_REMOTE_TUI".into(), "1".into()));
         env.push(("PI_GROK_EXTENSION_TUI_COMPAT".into(), "1".into()));
-        let meta = extension
-            .source_path()
-            .with_file_name("active.json")
-            .to_string_lossy()
-            .into_owned();
+        // Source bundles are shared, but each ACP host needs its own transport.
+        let meta = extension.meta_path().to_string_lossy().into_owned();
         env.push(("PI_GROK_REMOTE_TUI_META".into(), meta.clone()));
         unsafe { std::env::set_var("PI_GROK_REMOTE_TUI_META", meta) };
         // stdout is the ACP pipe; the controlling terminal, when there is one, sizes the Remote TUI like

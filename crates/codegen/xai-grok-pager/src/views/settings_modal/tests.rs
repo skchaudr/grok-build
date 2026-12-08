@@ -730,6 +730,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
     assert_eq!(
         settings,
         vec![
+            "tool_call_density",
             "theme",
             "auto_dark_theme",
             "auto_light_theme",
@@ -745,20 +746,24 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "remote_tui_footer",
             "max_thoughts_width",
             "show_thinking_blocks",
+            "collapse_thinking_blocks",
+            "thinking_stream_mode",
             "thinking_border_colors",
+            "show_status_tool_calls",
             "respect_manual_folds",
-            "group_tool_verbs",
-            "collapsed_edit_blocks",
+            "codemode_expanded_by_default",
             "ctrl_o_tool_expansion",
             "show_other_tool_args",
             "simple_mode",
             "vim_mode",
             "prompt_cursor",
             "write_edit_hover_popups",
+            "timeline_haptics",
             "scroll_speed",
             "scroll_mode",
             "scroll_lines",
             "invert_scroll",
+            "tool_card_click_action",
             "keep_text_selection",
             "combine_queued_prompts",
             "follow_up_behavior",
@@ -771,6 +776,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "default_selected_permission",
             "plan_mode",
             "toolset.ask_user_question.timeout_enabled",
+            "toolset.ask_user_question.timeout_secs",
             "pi_config_skill",
             "pi_config",
             "psm_resume_index",
@@ -797,7 +803,7 @@ fn initial_selection_skips_header() {
         panic!("selected row {} missing", s.selected);
     };
     match row {
-        RowEntry::Setting { key, .. } => assert_eq!(*key, "theme"),
+        RowEntry::Setting { key, .. } => assert_eq!(*key, "tool_call_density"),
         RowEntry::Header { .. } | RowEntry::Section { .. } => {
             panic!("selection landed on a non-setting row")
         }

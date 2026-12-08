@@ -60,3 +60,6 @@ serial_test = { workspace = true }
 # The pager's and the shell's defaults, unless a build turns them off.
 default = ["xai-grok-pager/default", "xai-grok-shell/default"]
 default-bazel = []
+# Upstream v0.1.14-beta.8 passthrough: forward the stock MCP runtime selection to the
+# pager and the shell for builds that enable it here instead of their own defaults.
+stock-mcp = ["xai-grok-pager/stock-mcp", "xai-grok-shell/stock-mcp"]

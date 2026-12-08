@@ -118,6 +118,109 @@ impl AgentView {
         }
     }
 
+    /// Emit or clear the HD Kitty/Herdr/iTerm2 image overlay anchored inside an
+    /// active Remote TUI overlay (e.g. TS `@file` explorer). Reuses the bounded
+    /// 64 MB `inline_media_cache`, negative failure cache, and stable `owner_id`
+    /// so steady-state frames transmit zero bytes and closing clears cleanly.
+    pub(super) fn build_remote_tui_image_post_flush(
+        &mut self,
+        overlay_rect: Rect,
+    ) -> Option<PostFlush> {
+        let image = if self.pi_remote_tui.is_open() {
+            self.pi_remote_tui.image.clone()
+        } else {
+            self.remote_tui_image.clone()
+        };
+        let Some(spec) = image else {
+            return self.clear_remote_tui_image_if_active();
+        };
+        let avail_w = overlay_rect.width.saturating_sub(spec.x);
+        let avail_h = overlay_rect.height.saturating_sub(spec.y);
+        let img_rect = Rect::new(
+            overlay_rect.x.saturating_add(spec.x),
+            overlay_rect.y.saturating_add(spec.y),
+            spec.width.min(avail_w),
+            spec.height.min(avail_h),
+        );
+        if img_rect.width < 4 || img_rect.height < 2 {
+            return self.clear_remote_tui_image_if_active();
+        }
+
+        let path = &spec.path;
+        let mut oversized: Option<Vec<u8>> = None;
+        if !self.inline_media_cache.contains_key(path) {
+            let Ok(meta) = std::fs::metadata(path) else {
+                return self.clear_remote_tui_image_if_active();
+            };
+            let stamp = MediaFileStamp::from_metadata(&meta);
+            if let Some(stamp) = stamp
+                && self.inline_media_load_failed.get(path) == Some(&stamp)
+            {
+                return self.clear_remote_tui_image_if_active();
+            }
+            let loaded = std::fs::read(path)
+                .ok()
+                .and_then(|raw| crate::terminal::image::prepare_overlay_image_bytes(&raw));
+            let Some(bytes) = loaded else {
+                match stamp {
+                    Some(stamp) => {
+                        self.inline_media_load_failed.insert(path.clone(), stamp);
+                    }
+                    None => {
+                        self.inline_media_load_failed.remove(path);
+                    }
+                }
+                return self.clear_remote_tui_image_if_active();
+            };
+            self.inline_media_load_failed.remove(path);
+            const INLINE_MEDIA_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+            oversized = cache_inline_media_bytes(
+                &mut self.inline_media_cache,
+                path,
+                bytes,
+                INLINE_MEDIA_CACHE_MAX_BYTES,
+            );
+        }
+
+        let image_data: &[u8] = match &oversized {
+            Some(bytes) => bytes,
+            None => match self.inline_media_cache.get(path) {
+                Some(bytes) => bytes,
+                None => return self.clear_remote_tui_image_if_active(),
+            },
+        };
+        let Some((img_w, img_h)) = crate::prompt_images::decode_image_dimensions(image_data) else {
+            return self.clear_remote_tui_image_if_active();
+        };
+
+        let owner_id = match &self.remote_tui_image_owner {
+            Some((prev_path, id)) if prev_path == path => *id,
+            _ => {
+                let id = overlay::next_owner_id();
+                self.remote_tui_image_owner = Some((path.clone(), id));
+                id
+            }
+        };
+
+        if let Some(esc) =
+            overlay::static_centered_read_viewer(image_data, img_w, img_h, img_rect, owner_id)
+        {
+            self.remote_tui_image_active = true;
+            Some(esc.into())
+        } else {
+            self.clear_remote_tui_image_if_active()
+        }
+    }
+
+    pub(super) fn clear_remote_tui_image_if_active(&mut self) -> Option<PostFlush> {
+        if !self.remote_tui_image_active {
+            return None;
+        }
+        self.remote_tui_image_active = false;
+        self.remote_tui_image_owner = None;
+        overlay::clear().map(PostFlush::from)
+    }
+
     // -- Inline media rendering -----------------------------------------------
 
     /// Build Kitty/iTerm2 escape sequences for an inline media placement.
@@ -216,11 +319,24 @@ impl AgentView {
         let (w, h) = decode_image_dimensions(image_data)
             .unwrap_or((placement.info.width, placement.info.height));
 
+        let clear_gen = crate::terminal::overlay::iterm_clear_gen();
+        if self.inline_media_iterm_clear_gen != clear_gen {
+            self.inline_media_iterm_emitted.clear();
+            self.inline_media_iterm_clear_gen = clear_gen;
+        }
+        let is_iterm = crate::terminal::image::prompt_preview_graphics_protocol()
+            == crate::terminal::image::GraphicsProtocol::ITerm2;
+
         // iTerm2 has no place-only escape; re-emit when placement moves
-        let emit_iterm = self
-            .inline_media_iterm_emitted
-            .get(path)
-            .is_none_or(|last| *last != placement.screen_rect);
+        let prev_iterm_rect = self.inline_media_iterm_emitted.get(path).copied();
+        let moved_iterm = is_iterm && prev_iterm_rect.is_some_and(|last| last != placement.screen_rect);
+        if moved_iterm {
+            // Old grid cells still hold OSC 1337 pixels; request one full clear-and-repaint
+            // so the next draw emits cleanly at the new rect without leaving stale pixels.
+            crate::terminal::overlay::arm_iterm_grid_repaint();
+            return Some(String::new());
+        }
+        let emit_iterm = prev_iterm_rect.is_none();
         let place_esc = crate::terminal::image::place_inline_image(
             image_data,
             w,
@@ -231,10 +347,7 @@ impl AgentView {
             image_id,
             emit_iterm,
         )?;
-        if emit_iterm
-            && crate::terminal::image::detect_graphics_protocol()
-                == crate::terminal::image::GraphicsProtocol::ITerm2
-        {
+        if emit_iterm && is_iterm {
             self.inline_media_iterm_emitted
                 .insert(path.clone(), placement.screen_rect);
         }
@@ -282,7 +395,7 @@ impl AgentView {
         true
     }
 
-    /// Paint each visible Mermaid affordance row (`◇ mermaid [Open Image] [Copy Image Path] [Copy Source]`) and register its click hit-rects.
+    /// Paint each visible Mermaid action row and register its click hit-rects.
     /// Every button is always clickable (`[Open]`/`[Copy path]` render lazily on click).
     /// The painted labels and the hit-rects therefore can't drift.
     pub(super) fn paint_diagram_affordances(
@@ -420,6 +533,9 @@ impl AgentView {
         for &id in self.inline_media_ids.values() {
             clear_esc.push_str(&crate::terminal::image::clear_kitty_image(id));
         }
+        if !self.inline_media_iterm_emitted.is_empty() {
+            crate::terminal::overlay::arm_iterm_grid_repaint();
+        }
         self.inline_media_ids.clear();
         self.inline_media_iterm_emitted.clear();
         self.last_placed_ids.clear();
@@ -486,7 +602,7 @@ impl AgentView {
     }
 
     /// Open a media file in the OS-native default application (Preview, default video player, etc.).
-    /// The `[Open]` button, the inline-image click target, and the Enter-key handler all route here.
+    /// Video `[Open]` buttons and non-graphics fallback paths route here.
     pub(crate) fn open_media_natively(&mut self, path: &std::path::Path) -> bool {
         if crate::app::link_opener::open_path(path) {
             self.show_toast("Opening in default app\u{2026}");
@@ -495,6 +611,16 @@ impl AgentView {
             self.show_toast("Could not open file");
             false
         }
+    }
+
+    /// Open an image file inside the centered TUI popup modal (same pipeline as `read` image preview).
+    /// Falls back to `open_media_natively` on terminals without inline graphics support.
+    pub(crate) fn open_image_preview_modal(&mut self, path: &std::path::Path) -> bool {
+        if let Some(pane) = crate::views::block_viewer::BlockViewerPane::for_image_path(path) {
+            self.install_block_viewer(pane);
+            return true;
+        }
+        self.open_media_natively(path)
     }
 
     /// Start or restart inline video playback.
@@ -542,16 +668,32 @@ impl AgentView {
     ) -> Option<InputOutcome> {
         let pos = ratatui::layout::Position::new(col, row);
 
-        // [Open] button or inline image: open natively. Checked before the play targets so a video's [Open] button opens rather than plays.
+        // Inline image click: open inside the TUI popup modal preview.
+        let image_area_target = self
+            .inline_media_hits
+            .media_areas
+            .iter()
+            .find(|(rect, _)| rect.contains(pos))
+            .map(|(_, path)| path.clone());
+        if let Some(path) = image_area_target {
+            self.open_image_preview_modal(&path);
+            return Some(InputOutcome::Changed);
+        }
+
+        // [Open] button: images open in TUI popup preview; videos open in OS-native player.
+        // Checked before play targets so a video's [Open] button opens rather than plays.
         let open_target = self
             .inline_media_hits
             .open_buttons
             .iter()
-            .chain(self.inline_media_hits.media_areas.iter())
             .find(|(rect, _)| rect.contains(pos))
             .map(|(_, path)| path.clone());
         if let Some(path) = open_target {
-            self.open_media_natively(&path);
+            if crate::prompt_images::ScrollbackImageRef::from_path(&path).is_some() {
+                self.open_image_preview_modal(&path);
+            } else {
+                self.open_media_natively(&path);
+            }
             return Some(InputOutcome::Changed);
         }
 
@@ -638,11 +780,16 @@ impl AgentView {
                     );
                 }
             }
-            AffordanceKind::Open | AffordanceKind::CopyPath => {
-                let action = if matches!(kind, AffordanceKind::Open) {
-                    crate::app::mermaid_worker::MermaidClickAction::Open
-                } else {
-                    crate::app::mermaid_worker::MermaidClickAction::CopyPath
+            AffordanceKind::Open | AffordanceKind::OpenSvg | AffordanceKind::CopyPath => {
+                let action = match kind {
+                    AffordanceKind::Open => crate::app::mermaid_worker::MermaidClickAction::Open,
+                    AffordanceKind::OpenSvg => {
+                        crate::app::mermaid_worker::MermaidClickAction::OpenSvg
+                    }
+                    AffordanceKind::CopyPath => {
+                        crate::app::mermaid_worker::MermaidClickAction::CopyPath
+                    }
+                    AffordanceKind::CopySource => unreachable!(),
                 };
                 self.request_mermaid_render(source, action);
             }

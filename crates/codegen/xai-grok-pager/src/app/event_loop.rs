@@ -34,6 +34,8 @@ pub(crate) fn should_create_home_on_authenticated_startup(app: &AppView) -> bool
 /// `agentInfo.name` that `grok-acpx-acp` answers `initialize` with; it marks acpx mode.
 const ACPX_AGENT_NAME: &str = "acpx";
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(16);
+const REMOTE_TUI_SIZE_PROBE_INTERVAL: Duration = Duration::from_millis(100);
+
 /// A resize queues a forced status-line re-run, and the script is told the width the debounced draw recorded.
 const _: () = assert!(
     RESIZE_DEBOUNCE.as_millis() < crate::app::app_view::SLOW_TICK_INTERVAL.as_millis(),
@@ -630,14 +632,32 @@ impl Presenter {
             sync.written(),
             queued_before,
             |force| {
+                // OSC 1337 images live in the grid. Repaint the old cells even
+                // when the Read viewer was closed and its owner already cleared.
+                let read_viewer_repaint =
+                    crate::terminal::overlay::take_iterm_read_viewer_repaint();
+                let force = force || read_viewer_repaint;
                 if force {
-                    let _ = terminal.clear();
+                    // Queue clear inside BeginSynchronizedUpdate (no separate flush)
+                    // so iTerm2 never paints an intermediate black frame before redraw.
+                    crate::render::draw::queue_synchronized_clear(terminal);
+                    // Clearing rewrites every cell, erasing iTerm2 inline pixels;
+                    // drop overlay ownership so the next preview frame re-emits
+                    // instead of taking the keep path.
                     crate::terminal::overlay::reset_owner();
                     for agent in app.agents.values_mut() {
                         agent.forget_transmitted_inline_media();
                     }
                 }
                 app.draw(terminal);
+                // If drawing hid, cleared, or moved a committed iTerm2 image,
+                // run one immediate atomic clear-and-repaint so stale grid pixels
+                // do not linger while idle without flashing black.
+                if crate::terminal::overlay::take_iterm_read_viewer_repaint() {
+                    crate::render::draw::queue_synchronized_clear(terminal);
+                    crate::terminal::overlay::reset_owner();
+                    app.draw(terminal);
+                }
             },
             || sync.queued(),
         );
@@ -1083,6 +1103,9 @@ pub(crate) async fn run(
     >,
     mut writer_event_rx: tokio::sync::mpsc::UnboundedReceiver<WriterEvent>,
     reader_thread: &mut ReaderThread,
+    // Explicit `--session-dir` from the host CLI, repeated in the OSC 7577 resume command. `None` uses Pi's
+    // default storage root.
+    resume_session_dir: Option<String>,
 ) -> anyhow::Result<RunResult> {
     crate::unified_log::init(connection.tx.clone());
     crate::unified_log::info("pager started", None, None);
@@ -1129,15 +1152,24 @@ pub(crate) async fn run(
     // Host palette entries are placement metadata for commands that may be
     // feature-gated or registered later. The live ACP command catalog is the
     // source of truth: palette construction joins against available commands.
+    let initial_models = if external_agent && connection.models.is_empty() {
+        crate::pi_model_cache::load_initial_pi_models()
+            .map(|cached| Some(cached).into())
+            .unwrap_or(connection.models)
+    } else {
+        connection.models
+    };
     let mut app = {
         let _t = xai_grok_telemetry::instrumentation::timer("startup.app_init.app_view_new");
         AppView::new(
             connection.tx,
-            connection.models,
+            initial_models,
             connection.available_commands,
             terminal.backend_mut().writer_mut().escape_writer(),
         )
     };
+    app.session_dir = resume_session_dir;
+    app.external_agent = external_agent;
     app.cwd = args.session_cwd()?;
     // grok-fork also registers its bundled host features so F2 shows Pi rows in any session.
     let host_features = match &ui_profile {
@@ -1155,7 +1187,14 @@ pub(crate) async fn run(
 
     app.pending_startup = Some(pending_startup);
     app.tracing_rx = Some(tracing_handle.rx);
-    app.last_known_terminal_rows = crossterm::terminal::size().map(|(_, r)| r).unwrap_or(0);
+    // Seed the compact layout and Pi viewport from the terminal after setup.
+    if let Some((cols, rows)) = current_terminal_size() {
+        app.last_known_terminal_rows = rows;
+        app.sync_remote_tui_viewport(cols, rows);
+    }
+    // Leader mode: a live `leader_status_rx` means the pager is connected via a leader
+    // The dashboard itself is NOT gated on this flag (it renders local sessions regardless)
+    // `leader_mode` only controls whether we additionally poll the leader roster (see the roster-poll arm below)
     app.leader_mode = connection.leader_status_rx.is_some();
     app.external_agent = args.launches_external_agent();
     app.agent_info = connection.agent_info.clone();
@@ -1411,7 +1450,7 @@ pub(crate) async fn run(
     app.has_external_auth_provider =
         crate::slash::commands::usage::detect_external_auth_provider(&app.auth_methods);
     if let Some(meta) = connection.auth_meta.as_ref() {
-        match serde_json::from_value::<xai_grok_login::AuthMeta>(meta.clone()) {
+        match serde_json::from_value::<xai_grok_shared::auth_types::AuthMeta>(meta.clone()) {
             Ok(auth_meta) => {
                 app.apply_auth_meta(&auth_meta);
                 if app.needs_team_capability_hydration() {
@@ -1524,23 +1563,12 @@ pub(crate) async fn run(
         )
         .value,
     );
-    crate::appearance::cache::set_group_tool_verbs(
-        xai_grok_shell::util::config::resolve_group_tool_verbs(
+    crate::appearance::cache::set_tool_call_density(
+        xai_grok_shell::util::config::resolve_tool_call_density(
             requirements.as_ref(),
             user_config.as_ref(),
             managed_config.as_ref(),
-            remote_settings.as_ref(),
-        )
-        .value,
-    );
-    crate::appearance::cache::set_collapsed_edit_blocks(
-        xai_grok_shell::util::config::resolve_collapsed_edit_blocks(
-            requirements.as_ref(),
-            user_config.as_ref(),
-            managed_config.as_ref(),
-            remote_settings.as_ref(),
-        )
-        .value,
+        ),
     );
     app.usage_billing_redirect_url = remote_settings
         .as_ref()
@@ -1680,6 +1708,14 @@ pub(crate) async fn run(
     crate::appearance::set_tab_width(initial_config.scrollback.display.tab_width);
     app.set_appearance(initial_config);
     app.current_ui = load_initial_ui_config();
+    if external_agent {
+        match xai_grok_shell::util::config::load_timeline_contents() {
+            Ok(contents) => app.timeline_contents = contents,
+            Err(error) => tracing::warn!(%error, "Failed to read user Timeline contents"),
+        }
+    }
+    // Here rather than from the row's own update: that runs only once an agent view is on screen
+    // A welcome-only session would otherwise be missing from the denominator adoption is measured against
     crate::app::status_line::metrics::global().report_config(&app.current_ui.status_line);
     let show_timeline = crate::appearance::cache::load_show_timeline();
     app.current_ui.show_timeline = Some(show_timeline);
@@ -1773,6 +1809,8 @@ pub(crate) async fn run(
         config_session_bools.auto_update
     };
     app.ask_user_question_timeout_enabled = config_session_bools.ask_user_question_timeout_enabled;
+    app.ask_user_question_timeout_secs = config_session_bools.ask_user_question_timeout_secs;
+    // Prime thread-local caches so first render doesn't hit disk.
     crate::appearance::cache::prime(&app.current_ui);
     crate::appearance::cache::apply_remote_keep_text_selection_default(
         remote_settings
@@ -1826,6 +1864,7 @@ pub(crate) async fn run(
     let (progress_tx, mut progress_rx) =
         tokio::sync::mpsc::unbounded_channel::<effects::RestoreProgressMsg>();
     let mut voice_rx = None::<tokio::sync::mpsc::Receiver<xai_grok_voice::TaggedVoiceEvent>>;
+    #[cfg(feature = "stock-agent")]
     let voice_auth_factory = connection.auth_manager.clone();
     let mut tick_interval = tick_interval;
     let mut animation_tick_at: Option<Instant> = None;
@@ -2064,6 +2103,10 @@ pub(crate) async fn run(
     }
     schedule_tick(&mut animation_tick_at, &app, tick_interval);
     let mut resize_debounce_at: Option<Instant> = None;
+    let mut remote_tui_size_probe = tokio::time::interval(REMOTE_TUI_SIZE_PROBE_INTERVAL);
+    remote_tui_size_probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // Cadences resolved once above (env > auto > 16ms). AppView/Default stays hermetic.
     app.scroll_state.set_redraw_cadence(scroll_cadence);
     const ACP_DRAIN_BATCH_MAX: usize = 32;
     let mut reconnect_reinit: Option<ReconnectReinit> = None;
@@ -2166,28 +2209,37 @@ pub(crate) async fn run(
         }
         if let VoiceState::ColdStart { hold, target } = app.voice_state {
             if app.voice_cmd_tx.is_none() && app.voice_can_start_pipeline() {
-                let stt_routes = crate::voice::build_stt_routes(voice_auth_factory.clone());
-                app.voice_auth = Some(stt_routes.auth.clone());
-                let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(32);
-                let (event_tx, event_rx) = tokio::sync::mpsc::channel(128);
-                let voice_config = app.voice_config.clone();
-                tokio::spawn(xai_grok_voice::run_voice_pipeline(
-                    voice_config,
-                    stt_routes,
-                    cmd_rx,
-                    event_tx,
-                ));
-                app.voice_cmd_tx = Some(cmd_tx);
-                voice_rx = Some(event_rx);
-                tracing::info!("voice pipeline started (/voice or Ctrl+Space)");
-                if matches!(
-                    app.active_view,
-                    ActiveView::Agent(_) | ActiveView::AgentDashboard
-                ) {
-                    app.voice_begin_recording(target, hold);
-                } else {
-                    app.voice_reset();
+                #[cfg(feature = "stock-agent")]
+                {
+                    let stt_routes = crate::voice::build_stt_routes(voice_auth_factory.clone());
+                    app.voice_auth = Some(stt_routes.auth.clone());
+                    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(32);
+                    let (event_tx, event_rx) = tokio::sync::mpsc::channel(128);
+                    let voice_config = app.voice_config.clone();
+                    tokio::spawn(xai_grok_voice::run_voice_pipeline(
+                        voice_config,
+                        stt_routes,
+                        cmd_rx,
+                        event_tx,
+                    ));
+                    app.voice_cmd_tx = Some(cmd_tx);
+                    voice_rx = Some(event_rx);
+                    tracing::info!("voice pipeline started (/voice or Ctrl+Space)");
+                    if matches!(
+                        app.active_view,
+                        ActiveView::Agent(_) | ActiveView::AgentDashboard
+                    ) {
+                        app.voice_begin_recording(target, hold);
+                    } else {
+                        app.voice_reset();
+                    }
+                }
+                #[cfg(not(feature = "stock-agent"))]
+                {
+                    let _ = (hold, target);
+                    app.voice_state = VoiceState::Idle;
                     app.voice_ui_active = false;
+                    app.show_toast("Voice requires the stock agent build.");
                 }
             } else if app.voice_cmd_tx.is_none() {
                 app.voice_reset();
@@ -2503,6 +2555,21 @@ pub(crate) async fn run(
 
             // Biased order: cancel/quit, writer acks/failures, blocked-writer report, timers, ACP,
             // task/progress results, updates, input, slow polls, and the deliberately-last voice STT arm
+            // An active Pi component must follow the live PTY even if the relay
+            // updates its size without a resize event or a focus notification.
+            _ = remote_tui_size_probe.tick(), if app.has_remote_tui_component() => {
+                if let Some((cols, rows)) = current_terminal_size()
+                    && app.sync_remote_tui_viewport(cols, rows)
+                {
+                    app.queue_status_line_resize();
+                    resize_debounce_at = None;
+                    presenter.request(false);
+                    schedule_tick(&mut animation_tick_at, &app, tick_interval);
+                }
+            }
+
+            // Biased order: cancellation/quit, writer acks/failures, active viewport probe, ACP, task/progress results, updates, input, and render/poll timers
+            // All of them precede the deliberately-last voice STT arm (see its note below)
 
             // Without the gate, buffered wheel/key events sat in input_rx until the stream went quiet
             // Gating, not reordering: moving input above ACP would flip the starvation direction (streaming redraws starving behind held keys)
@@ -2773,17 +2840,18 @@ pub(crate) async fn run(
                 dashboard_poll_at = None;
                 let dashboard_open = matches!(app.active_view, ActiveView::AgentDashboard);
                 if dashboard_open {
+                    // External Pi must win over the leader gate: when both are
+                    // set, only Pi's catalog reflects the real session store.
                     let effects = if app.workspace_dashboard_enabled {
                         super::workspace_sync::refresh(&mut app)
-                    } else if leader_status_rx.is_some() {
-                        vec![Effect::FetchRoster]
                     } else if app.external_agent {
                         vec![Effect::FetchExternalSessionCatalog {
                             cwd: app.cwd.clone(),
                             all: false,
                             use_psm_index: app.current_ui.psm_resume_index,
                         }]
-
+                    } else if leader_status_rx.is_some() {
+                        vec![Effect::FetchRoster]
                     } else {
                         vec![Effect::FetchDashboardSessions]
                     };
@@ -2873,7 +2941,7 @@ pub(crate) async fn run(
                     None => std::future::pending::<Result<(), ()>>().await,
                 }
             } => {
-                use crate::acp::leader_bridge::ConnectionStatus;
+                use xai_grok_shell::leader_status::ConnectionStatus;
 
                 let Some(rx) = leader_status_rx.as_mut() else {
                     // Guard: the async block above pends when None, but defensive code should never .unwrap() in production
@@ -3267,6 +3335,7 @@ struct InitialConfigSessionBools {
     show_tips: Option<bool>,
     auto_update: Option<bool>,
     ask_user_question_timeout_enabled: Option<bool>,
+    ask_user_question_timeout_secs: Option<u64>,
 }
 fn load_initial_config_session_bools() -> InitialConfigSessionBools {
     let Ok(root) = xai_grok_shell::config::load_effective_config() else {
@@ -3281,6 +3350,13 @@ fn load_initial_config_session_bools() -> InitialConfigSessionBools {
             .and_then(|t| t.get("ask_user_question"))
             .and_then(|a| a.get("timeout_enabled"))
             .and_then(|v| v.as_bool()),
+        ask_user_question_timeout_secs: root
+            .get("toolset")
+            .and_then(|t| t.get("ask_user_question"))
+            .and_then(|a| a.get("timeout_secs"))
+            .and_then(|v| v.as_integer())
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|&secs| secs > 0),
     }
 }
 /// Sync shell `sessionRecap` into the execution gate and every place that offers `/recap`.
@@ -3498,6 +3574,13 @@ fn normalize_input_event(
         is_startup_replay,
     }
 }
+
+fn current_terminal_size() -> Option<(u16, u16)> {
+    crossterm::terminal::size()
+        .ok()
+        .filter(|&(cols, rows)| cols > 0 && rows > 0)
+}
+
 /// Process a terminal event, then drain any buffered events before returning.
 /// Without draining, each event triggers a separate `draw()` call.
 /// Before processing, [`coalesce_rapid_keys`] fixes paste on terminals without bracketed paste (e.g. Windows PowerShell).
@@ -3540,9 +3623,31 @@ async fn drain_and_process(
     }
     let coalesced = csi_filter.filter(coalesced);
     let coalesced = x10_filter.filter(coalesced);
+    // Focus and input can reach us before a resize, and several queued
+    // resize events can describe a size the terminal has already left.
+    let live_size = if app.external_agent {
+        current_terminal_size()
+    } else {
+        None
+    };
+    if let Some((cols, rows)) = live_size
+        && app.sync_remote_tui_viewport(cols, rows)
+    {
+        app.queue_status_line_resize();
+        needs_draw = true;
+        had_resize = true;
+    }
+
     let coalesced = coalesced
         .into_iter()
-        .map(|event| normalize_input_event(event, live_input_started_at))
+        .map(|mut event| {
+            if matches!(event.event, Event::Resize(_, _))
+                && let Some((cols, rows)) = live_size
+            {
+                event.event = Event::Resize(cols, rows);
+            }
+            normalize_input_event(event, live_input_started_at)
+        })
         .collect::<Vec<_>>();
     let mut handled: u32 = 0;
     let suspend_armed_after_event = std::cell::Cell::new(false);
@@ -4311,6 +4416,21 @@ fn process_effects(
         else {
             continue;
         };
+        use super::actions::Effect;
+        let eff = match eff {
+            Effect::MentionAction { kind, command, query } if app.is_pi_session() => {
+                if let Some(session_id) = app.active_agent().and_then(|agent| agent.session.session_id.clone()) {
+                    Effect::PiUiInput {
+                        session_id,
+                        method: "pi/ui/mention_action",
+                        params: serde_json::json!({ "kind": kind, "command": command, "query": query }),
+                    }
+                } else {
+                    Effect::MentionAction { kind, command, query }
+                }
+            }
+            other => other,
+        };
         let (quit, meta) = effects::execute(eff, tasks, &app.acp_tx, &app.cwd, &flags, progress_tx);
         if let Some((seq, abort_handle)) = meta.auth_abort_handle
             && let super::app_view::AuthState::Authenticating {
@@ -4488,6 +4608,33 @@ mod tests {
     }
     use crate::render::draw::WriterSync;
     use crossterm::event::{KeyEvent, KeyEventState};
+    #[test]
+    fn pi_viewport_tracks_valid_size_changes_between_and_during_overlays() {
+        use crate::app::actions::Effect;
+
+        let mut app = crate::app::app_view::tests::test_app();
+        app.external_agent = true;
+        let _ = app.handle_input(&Event::Resize(120, 40));
+        assert!(matches!(
+            app.pending_effects.as_slice(),
+            [Effect::RemoteTuiResize { cols: 120, rows: 40 }]
+        ));
+        app.pending_effects.clear();
+
+        app.external_ui.remote_tui_id = Some("custom".into());
+        let _ = app.handle_input(&Event::Resize(120, 40));
+        let _ = app.handle_input(&Event::Resize(0, 0));
+        assert!(app.pending_effects.is_empty());
+        assert_eq!(app.last_known_terminal_rows, 40);
+
+        assert!(app.sync_remote_tui_viewport(120, 28));
+        assert_eq!(app.last_known_terminal_rows, 28);
+        assert!(matches!(
+            app.pending_effects.as_slice(),
+            [Effect::RemoteTuiResize { cols: 120, rows: 28 }]
+        ));
+    }
+
     #[test]
     fn typeahead_classification_keeps_text_drops_noise_and_control() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};

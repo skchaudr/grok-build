@@ -3,24 +3,33 @@ pub mod announcement_state;
 pub mod auto_mode;
 pub mod batch_dream;
 pub mod commands;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod compaction_config;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod doom_loop_telemetry;
 pub(crate) mod fork_status;
+#[cfg(feature = "stock-agent")]
 pub mod handle;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod memory_state;
 pub mod merge;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod message_delivery;
+#[cfg(feature = "stock-agent")]
 pub mod notifications;
+#[cfg(feature = "stock-agent")]
 pub mod pending_interaction;
 pub mod prompt_queue;
 pub(crate) mod resume_status;
 pub mod two_pass;
 pub mod user_echo;
 pub mod visibility;
+#[cfg(feature = "stock-agent")]
 pub use self::acp_session::*;
 pub use self::acp_types::*;
 pub use self::commands::*;
 pub use self::fork::{ForkSessionRequest, ForkSessionResponse, fork_session};
+#[cfg(feature = "stock-agent")]
 pub use self::handle::*;
 pub use self::persistence::{
     LocalFeedbackEntry, UserFeedbackEntry, find_local_child_for_remote, resolve_local_session,
@@ -514,19 +523,25 @@ pub(crate) struct RegistryConfig {
     pub deployment_key: Option<String>,
     pub alpha_test_key: Option<String>,
 }
+#[cfg(feature = "stock-agent")]
 pub mod acp_conversion;
+#[cfg(feature = "stock-mcp")]
 pub(crate) mod acp_mcp;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod acp_session;
 pub(crate) mod agent_mcp;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod agent_rebuild;
 pub(crate) mod chat_persistence;
 pub(crate) mod events;
 pub mod export;
 pub mod feedback;
+#[cfg(feature = "stock-agent")]
 pub mod feedback_manager;
 pub(crate) mod file_acceleration;
 pub mod file_system;
 pub mod fork;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod fs_watch;
 pub(crate) mod goal_classifier;
 pub(crate) mod goal_evaluator;
@@ -539,29 +554,40 @@ pub(crate) mod goal_strategist;
 pub(crate) mod goal_summarizer;
 pub mod goal_tracker;
 pub mod helpers;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod image_describe;
 pub(crate) mod image_normalize;
 pub(crate) mod inference_metrics;
 pub(crate) mod long_reasoning_reminder;
 pub use xai_grok_shared::session::info;
 pub mod interrupted_turn;
+#[cfg(feature = "stock-agent")]
 pub mod managed_mcp;
+#[cfg(feature = "stock-mcp")]
 pub(crate) mod mcp_descriptors;
+#[cfg(feature = "stock-mcp")]
 pub(crate) mod mcp_dispatcher;
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-mcp"))]
 mod mcp_dispatcher_e2e_tests;
+#[cfg(feature = "stock-mcp")]
 pub(crate) mod mcp_elicitation;
+#[cfg(feature = "stock-mcp")]
 pub(crate) mod mcp_restart;
+#[cfg(feature = "stock-mcp")]
 pub mod mcp_servers;
 pub mod memory;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod memory_observation;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod normalize_cache;
 pub mod persistence;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod session_create_prefetch;
 pub use xai_grok_shared::placeholder_images;
 pub mod plan_mode;
 pub mod prompt_history;
 pub mod prompt_parser;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod prompt_timing;
 pub(crate) mod replay_events;
 pub mod repo_changes;
@@ -573,21 +599,27 @@ pub(crate) mod slash_authority;
 pub(crate) mod slash_commands;
 pub mod usage_file;
 pub use slash_commands::{PAGER_COMMAND_KEYS, builtin_command};
+#[cfg(feature = "stock-agent")]
 pub(crate) mod repo_status_prefix;
 pub mod storage;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod streaming_capture;
+#[cfg(feature = "stock-agent")]
 pub mod summary;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod telemetry;
 #[cfg(feature = "test-support")]
 pub use telemetry::{complete_projected_call, grep_output, tool_execution_span};
 #[cfg(feature = "test-support")]
 pub mod testkit;
 pub mod tool_definitions_artifact;
+#[cfg(feature = "stock-agent")]
 pub mod tool_index;
 pub mod turn_completion;
 pub mod unified_list;
 pub(crate) mod user_message;
 pub(crate) mod wire_tags;
+pub(crate) mod work_guard;
 /// Workflow engine host (Rhai + journal). Public for grok-pi External runtime seams.
 pub mod workflow;
 pub mod worktree;

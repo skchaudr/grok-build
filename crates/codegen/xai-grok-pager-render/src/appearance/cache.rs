@@ -12,6 +12,10 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use xai_grok_shared::ui_config::ThinkingStreamMode;
+pub use xai_grok_shared::ui_config::TimelineHapticStrength;
+pub use xai_grok_shared::ui_config::ToolCallDensity;
+pub use xai_grok_shared::ui_config::ToolCardClickAction;
 use xai_grok_shared::ui_config::UiConfig;
 
 use super::execute_header_content::ExecuteHeaderContent;
@@ -36,6 +40,8 @@ const PI_EVAL_V2_EFFECTS_FIRST_DEFAULT: bool = true;
 /// PSM resume index + full-text/preview (defaults OFF; opt-in).
 const PSM_RESUME_INDEX_DEFAULT: bool = false;
 const SHOW_THINKING_BLOCKS_DEFAULT: bool = true;
+/// Thinking blocks keep streaming their body until the turn ends (client default).
+const COLLAPSE_THINKING_BLOCKS_DEFAULT: bool = false;
 /// Prompt border follows the selected thinking/reasoning effort by default.
 const THINKING_BORDER_COLORS_DEFAULT: bool = true;
 const GROUP_TOOL_VERBS_DEFAULT: bool = true;
@@ -43,6 +49,8 @@ const GROUP_TOOL_VERBS_DEFAULT: bool = true;
 const WRITE_EDIT_HOVER_POPUPS_DEFAULT: bool = true;
 /// Rollout flag; while it is off, edit blocks render as the legacy expanded diffs.
 const COLLAPSED_EDIT_BLOCKS_DEFAULT: bool = false;
+/// Code Mode cards keep their truncated preview unless the user opts into full expansion.
+const CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT: bool = false;
 /// grok-pi user prompts use the agent markdown renderer by default.
 const PI_USER_MARKDOWN_DEFAULT: bool = true;
 /// "Prompt suggestions" is the ghost text Tab autocompletes.
@@ -337,6 +345,33 @@ pub fn set_psm_resume_index(enabled: bool) {
     PSM_RESUME_INDEX_LOADED.with(|l| l.set(true));
 }
 
+thread_local! {
+    static SHOW_STATUS_TOOLS: Cell<bool> = const { Cell::new(true) };
+    static SHOW_STATUS_TOOLS_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read the visibility policy for tools with dedicated status surfaces.
+pub fn load_show_status_tool_calls() -> bool {
+    SHOW_STATUS_TOOLS_LOADED.with(|loaded| {
+        if !loaded.get() {
+            SHOW_STATUS_TOOLS.with(|value| {
+                value.set(load_bool_from_effective_config(
+                    "show_status_tool_calls",
+                    true,
+                ))
+            });
+            loaded.set(true);
+        }
+    });
+    SHOW_STATUS_TOOLS.with(|value| value.get())
+}
+
+/// Apply the policy for subsequently received calls and history replay.
+pub fn set_show_status_tool_calls(enabled: bool) {
+    SHOW_STATUS_TOOLS.with(|value| value.set(enabled));
+    SHOW_STATUS_TOOLS_LOADED.with(|loaded| loaded.set(true));
+}
+
 // -- Show thinking blocks ----------------------------------------------------
 
 thread_local! {
@@ -366,6 +401,37 @@ pub fn load_show_thinking_blocks() -> bool {
 pub fn set_show_thinking_blocks(enabled: bool) {
     SHOW_THINKING_BLOCKS_CURRENT.with(|c| c.set(enabled));
     SHOW_THINKING_BLOCKS_LOADED.with(|l| l.set(true));
+}
+
+// -- Collapse thinking blocks ------------------------------------------------
+
+thread_local! {
+    static COLLAPSE_THINKING_BLOCKS_CURRENT: Cell<bool> =
+        const { Cell::new(COLLAPSE_THINKING_BLOCKS_DEFAULT) };
+    static COLLAPSE_THINKING_BLOCKS_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read cached `collapse_thinking_blocks`, seeding from `[ui]` on first call.
+/// Settings resolution at startup may override the seeded value.
+pub fn load_collapse_thinking_blocks() -> bool {
+    COLLAPSE_THINKING_BLOCKS_LOADED.with(|loaded| {
+        if !loaded.get() {
+            COLLAPSE_THINKING_BLOCKS_CURRENT.with(|c| {
+                c.set(load_bool_from_effective_config(
+                    "collapse_thinking_blocks",
+                    COLLAPSE_THINKING_BLOCKS_DEFAULT,
+                ))
+            });
+            loaded.set(true);
+        }
+    });
+    COLLAPSE_THINKING_BLOCKS_CURRENT.with(|c| c.get())
+}
+
+/// Replace cached `collapse_thinking_blocks`.
+pub fn set_collapse_thinking_blocks(enabled: bool) {
+    COLLAPSE_THINKING_BLOCKS_CURRENT.with(|c| c.set(enabled));
+    COLLAPSE_THINKING_BLOCKS_LOADED.with(|l| l.set(true));
 }
 
 // -- Thinking-level prompt border colors -------------------------------------
@@ -459,6 +525,93 @@ pub fn set_collapsed_edit_blocks(enabled: bool) {
     COLLAPSED_EDIT_BLOCKS_LOADED.with(|l| l.set(true));
 }
 
+// -- Tool call density --------------------------------------------------------
+
+thread_local! {
+    static TOOL_CALL_DENSITY_CURRENT: Cell<ToolCallDensity> =
+        const { Cell::new(ToolCallDensity::CompactAllGrouped) };
+    static TOOL_CALL_DENSITY_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read the cached tool-call density, seeding from `[ui] tool_call_density` on first call.
+///
+/// A config written before this setting existed maps to the closest level through
+/// [`ToolCallDensity::from_legacy`]; `GROK_COLLAPSED_EDIT_BLOCKS` and
+/// `GROK_GROUP_TOOL_VERBS` map the same way and win over the file, mirroring the
+/// other `GROK_*` UI overrides.
+pub fn load_tool_call_density() -> ToolCallDensity {
+    TOOL_CALL_DENSITY_LOADED.with(|loaded| {
+        if !loaded.get() {
+            TOOL_CALL_DENSITY_CURRENT.with(|c| c.set(seed_tool_call_density()));
+            loaded.set(true);
+        }
+    });
+    TOOL_CALL_DENSITY_CURRENT.with(|c| c.get())
+}
+
+/// Replace cached `tool_call_density`.
+pub fn set_tool_call_density(level: ToolCallDensity) {
+    TOOL_CALL_DENSITY_CURRENT.with(|c| c.set(level));
+    TOOL_CALL_DENSITY_LOADED.with(|l| l.set(true));
+}
+
+fn seed_tool_call_density() -> ToolCallDensity {
+    let root = xai_grok_config::load_effective_config_disk_only().ok();
+    let ui = root.as_ref().and_then(|root| root.get("ui"));
+    let configured = ui
+        .and_then(|ui| ui.get("tool_call_density"))
+        .and_then(|v| v.as_str())
+        .and_then(ToolCallDensity::parse);
+    if let Some(level) = configured {
+        return level;
+    }
+    let legacy_bool = |env: &str, key: &str| {
+        env_flag(env).or_else(|| ui.and_then(|ui| ui.get(key)).and_then(|v| v.as_bool()))
+    };
+    ToolCallDensity::from_legacy(
+        legacy_bool("GROK_COLLAPSED_EDIT_BLOCKS", "collapsed_edit_blocks"),
+        legacy_bool("GROK_GROUP_TOOL_VERBS", "group_tool_verbs"),
+    )
+}
+
+fn env_flag(name: &str) -> Option<bool> {
+    std::env::var(name).ok().and_then(|v| match v.trim() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    })
+}
+
+// -- Code Mode card expansion -------------------------------------------------
+
+thread_local! {
+    static CODEMODE_EXPANDED_BY_DEFAULT_CURRENT: Cell<bool> =
+        const { Cell::new(CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT) };
+    static CODEMODE_EXPANDED_BY_DEFAULT_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read cached `[ui].codemode_expanded_by_default`, defaulting to the existing truncated preview.
+pub fn load_codemode_expanded_by_default() -> bool {
+    CODEMODE_EXPANDED_BY_DEFAULT_LOADED.with(|loaded| {
+        if !loaded.get() {
+            CODEMODE_EXPANDED_BY_DEFAULT_CURRENT.with(|c| {
+                c.set(load_bool_from_effective_config(
+                    "codemode_expanded_by_default",
+                    CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT,
+                ))
+            });
+            loaded.set(true);
+        }
+    });
+    CODEMODE_EXPANDED_BY_DEFAULT_CURRENT.with(|c| c.get())
+}
+
+/// Replace cached `codemode_expanded_by_default`.
+pub fn set_codemode_expanded_by_default(enabled: bool) {
+    CODEMODE_EXPANDED_BY_DEFAULT_CURRENT.with(|c| c.set(enabled));
+    CODEMODE_EXPANDED_BY_DEFAULT_LOADED.with(|l| l.set(true));
+}
+
 // -- Pi user markdown (agent-style user prompts) ------------------------------
 
 thread_local! {
@@ -506,6 +659,19 @@ pub fn load_side_by_side_edit() -> bool {
 
 pub fn set_side_by_side_edit(enabled: bool) {
     SIDE_BY_SIDE_EDIT_CURRENT.store(enabled, Ordering::Relaxed);
+}
+
+/// Default to word-only background in side-by-side diffs.
+pub const SIDE_BY_SIDE_WORD_HIGHLIGHT_DEFAULT: bool = true;
+static SIDE_BY_SIDE_WORD_HIGHLIGHT_CURRENT: AtomicBool =
+    AtomicBool::new(SIDE_BY_SIDE_WORD_HIGHLIGHT_DEFAULT);
+
+pub fn load_side_by_side_word_highlight() -> bool {
+    SIDE_BY_SIDE_WORD_HIGHLIGHT_CURRENT.load(Ordering::Relaxed)
+}
+
+pub fn set_side_by_side_word_highlight(enabled: bool) {
+    SIDE_BY_SIDE_WORD_HIGHLIGHT_CURRENT.store(enabled, Ordering::Relaxed);
 }
 
 // -- Prompt suggestions (tab autocomplete) -----------------------------------
@@ -820,6 +986,118 @@ pub fn set_pi_bash_command_format(value: bool) {
     PI_BASH_COMMAND_FORMAT_LOADED.with(|l| l.set(true));
 }
 
+// -- Pi working message -----------------------------------------------------
+
+thread_local! {
+    static PI_WORKING_MESSAGE_CURRENT: Cell<bool> = const { Cell::new(false) };
+    static PI_WORKING_MESSAGE_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read the F2 `pi_working_message` toggle (default off).
+///
+/// When on, Pi's `ctx.ui.setWorkingMessage()` text may replace selected turn
+/// status activity labels. The Pager reads this every frame so an F2 change is
+/// live without restarting the session.
+pub fn load_pi_working_message() -> bool {
+    PI_WORKING_MESSAGE_LOADED.with(|loaded| {
+        if !loaded.get() {
+            let value = load_bool_from_effective_config("pi_working_message", false);
+            PI_WORKING_MESSAGE_CURRENT.with(|c| c.set(value));
+            loaded.set(true);
+        }
+    });
+    PI_WORKING_MESSAGE_CURRENT.with(|c| c.get())
+}
+
+/// Replace the cached working-message toggle (optimistic modal update or rollback).
+pub fn set_pi_working_message(value: bool) {
+    PI_WORKING_MESSAGE_CURRENT.with(|c| c.set(value));
+    PI_WORKING_MESSAGE_LOADED.with(|l| l.set(true));
+}
+
+// -- Tool-card click action -------------------------------------------------
+
+thread_local! {
+    static TOOL_CARD_CLICK_ACTION_CURRENT: Cell<ToolCardClickAction> = const { Cell::new(ToolCardClickAction::Select) };
+    static TOOL_CARD_CLICK_ACTION_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn load_tool_card_click_action() -> ToolCardClickAction {
+    TOOL_CARD_CLICK_ACTION_LOADED.with(|loaded| {
+        if !loaded.get() {
+            let value = load_str_from_effective_config("tool_card_click_action")
+                .as_deref()
+                .and_then(ToolCardClickAction::from_canonical)
+                .unwrap_or_default();
+            TOOL_CARD_CLICK_ACTION_CURRENT.with(|c| c.set(value));
+            loaded.set(true);
+        }
+    });
+    TOOL_CARD_CLICK_ACTION_CURRENT.with(|c| c.get())
+}
+
+pub fn set_tool_card_click_action(value: ToolCardClickAction) {
+    TOOL_CARD_CLICK_ACTION_CURRENT.with(|c| c.set(value));
+    TOOL_CARD_CLICK_ACTION_LOADED.with(|l| l.set(true));
+}
+
+// -- Thinking stream mode ----------------------------------------------------
+
+thread_local! {
+    static THINKING_STREAM_MODE_CURRENT: Cell<ThinkingStreamMode> =
+        const { Cell::new(ThinkingStreamMode::HeightHold) };
+    static THINKING_STREAM_MODE_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read the cached thinking stream mode (`inline` | `single_line` | `height_hold`).
+pub fn load_thinking_stream_mode() -> ThinkingStreamMode {
+    THINKING_STREAM_MODE_LOADED.with(|loaded| {
+        if !loaded.get() {
+            let value = load_str_from_effective_config("thinking_stream_mode")
+                .as_deref()
+                .and_then(ThinkingStreamMode::from_canonical)
+                .unwrap_or_default();
+            THINKING_STREAM_MODE_CURRENT.with(|c| c.set(value));
+            loaded.set(true);
+        }
+    });
+    THINKING_STREAM_MODE_CURRENT.with(|c| c.get())
+}
+
+/// Replace cached `thinking_stream_mode`.
+pub fn set_thinking_stream_mode(value: ThinkingStreamMode) {
+    THINKING_STREAM_MODE_CURRENT.with(|c| c.set(value));
+    THINKING_STREAM_MODE_LOADED.with(|l| l.set(true));
+}
+
+// -- Timeline tick haptics ---------------------------------------------------
+
+thread_local! {
+    static TIMELINE_HAPTICS_CURRENT: Cell<TimelineHapticStrength> =
+        const { Cell::new(TimelineHapticStrength::Medium) };
+    static TIMELINE_HAPTICS_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read the cached timeline-haptic strength.
+pub fn load_timeline_haptics() -> TimelineHapticStrength {
+    TIMELINE_HAPTICS_LOADED.with(|loaded| {
+        if !loaded.get() {
+            let value = load_str_from_effective_config("timeline_haptics")
+                .as_deref()
+                .and_then(TimelineHapticStrength::from_canonical)
+                .unwrap_or_default();
+            TIMELINE_HAPTICS_CURRENT.with(|c| c.set(value));
+            loaded.set(true);
+        }
+    });
+    TIMELINE_HAPTICS_CURRENT.with(|c| c.get())
+}
+
+pub fn set_timeline_haptics(value: TimelineHapticStrength) {
+    TIMELINE_HAPTICS_CURRENT.with(|c| c.set(value));
+    TIMELINE_HAPTICS_LOADED.with(|l| l.set(true));
+}
+
 // -- Write/Edit hover popups ------------------------------------------------
 
 thread_local! {
@@ -918,12 +1196,36 @@ pub fn prime(ui: &UiConfig) {
             .unwrap_or_default(),
     );
     set_pi_bash_command_format(ui.pi_bash_command_format);
+    set_pi_working_message(ui.pi_working_message);
     set_write_edit_hover_popups(ui.write_edit_hover_popups);
+    set_tool_card_click_action(
+        ui.tool_card_click_action
+            .as_deref()
+            .and_then(ToolCardClickAction::from_canonical)
+            .unwrap_or_default(),
+    );
+    set_thinking_stream_mode(
+        ui.thinking_stream_mode
+            .as_deref()
+            .and_then(ThinkingStreamMode::from_canonical)
+            .unwrap_or_default(),
+    );
+    set_timeline_haptics(
+        ui.timeline_haptics
+            .as_deref()
+            .and_then(TimelineHapticStrength::from_canonical)
+            .unwrap_or_default(),
+    );
     let _ = load_render_mermaid();
     let _ = load_show_thinking_blocks();
     let _ = load_thinking_border_colors();
+    let _ = load_collapse_thinking_blocks();
     let _ = load_group_tool_verbs();
     let _ = load_collapsed_edit_blocks();
+    set_codemode_expanded_by_default(
+        ui.codemode_expanded_by_default
+            .unwrap_or(CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT),
+    );
     set_pi_user_markdown(ui.pi_user_markdown);
     let _ = load_prompt_suggestions();
     // `default_selected_permission` owns its own cache in `permission_cursor`.
@@ -1034,6 +1336,11 @@ mod tests {
                 .unwrap_or(SHOW_THINKING_BLOCKS_DEFAULT)
         );
         assert_eq!(
+            COLLAPSE_THINKING_BLOCKS_DEFAULT,
+            ui.collapse_thinking_blocks
+                .unwrap_or(COLLAPSE_THINKING_BLOCKS_DEFAULT)
+        );
+        assert_eq!(
             THINKING_BORDER_COLORS_DEFAULT,
             ui.thinking_border_colors
                 .unwrap_or(THINKING_BORDER_COLORS_DEFAULT)
@@ -1047,6 +1354,11 @@ mod tests {
             ui.collapsed_edit_blocks
                 .unwrap_or(COLLAPSED_EDIT_BLOCKS_DEFAULT)
         );
+        assert_eq!(
+            CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT,
+            ui.codemode_expanded_by_default
+                .unwrap_or(CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT)
+        );
         assert_eq!(PI_USER_MARKDOWN_DEFAULT, ui.pi_user_markdown);
         // Deliberately asserting on a constant: the rollout contract pins the default off
         #[allow(clippy::assertions_on_constants)]
@@ -1054,6 +1366,10 @@ mod tests {
             assert!(
                 !COLLAPSED_EDIT_BLOCKS_DEFAULT,
                 "collapsed_edit_blocks must default OFF (rollout flag)"
+            );
+            assert!(
+                !CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT,
+                "codemode_expanded_by_default must default OFF"
             );
             assert!(
                 PI_USER_MARKDOWN_DEFAULT,
@@ -1196,6 +1512,18 @@ mod tests {
             assert!(load_collapsed_edit_blocks());
             set_collapsed_edit_blocks(false);
             assert!(!load_collapsed_edit_blocks());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn set_then_load_round_trips_codemode_expanded_by_default() {
+        std::thread::spawn(|| {
+            set_codemode_expanded_by_default(true);
+            assert!(load_codemode_expanded_by_default());
+            set_codemode_expanded_by_default(false);
+            assert!(!load_codemode_expanded_by_default());
         })
         .join()
         .unwrap();
@@ -1441,6 +1769,7 @@ mod tests {
                 show_timestamps: Some(false),
                 simple_mode: Some(false),
                 keep_text_selection: Some("hold".into()),
+                codemode_expanded_by_default: Some(true),
                 ..UiConfig::default()
             };
             prime(&ui);
@@ -1448,6 +1777,7 @@ mod tests {
             assert!(!load_timestamps());
             assert!(!load_simple_mode());
             assert_eq!(load_keep_text_selection(), TextSelection::Hold);
+            assert!(load_codemode_expanded_by_default());
         })
         .join()
         .unwrap();

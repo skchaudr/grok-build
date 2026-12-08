@@ -809,7 +809,7 @@ impl SessionActor {
         acp::Error::auth_required().data(crate::sampling::error::terminal_error_data(
             message,
             Some(401),
-            xai_grok_sampler::SamplingErrorKind::Auth,
+            xai_grok_sampling_types::SamplingErrorKind::Auth,
         ))
     }
     /// Clear [`SUPPRESS_AUTH`] on login/token refresh (credit suppress waits for a 200).
@@ -2012,6 +2012,7 @@ impl SessionActor {
             .tool_bridge()
             .on_skill_discovery_compaction()
             .await;
+        #[cfg(feature = "stock-mcp")]
         self.rearm_failed_server_announcements().await;
         if self
             .tool_bridge_handle()
@@ -2495,6 +2496,6 @@ impl SessionActor {
         );
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-agent"))]
 #[path = "compaction_inline_auto_compact_flow_tests.rs"]
 mod inline_auto_compact_flow_tests;

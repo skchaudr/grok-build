@@ -1,6 +1,20 @@
 use super::*;
 use crate::scrollback::blocks::tool::VerbGroupKind;
 use std::sync::Arc;
+struct HiddenStatusTools(bool);
+impl HiddenStatusTools {
+    fn new() -> Self {
+        let old = crate::appearance::cache::load_show_status_tool_calls();
+        crate::appearance::cache::set_show_status_tool_calls(false);
+        Self(old)
+    }
+}
+impl Drop for HiddenStatusTools {
+    fn drop(&mut self) {
+        crate::appearance::cache::set_show_status_tool_calls(self.0);
+    }
+}
+
 /// Default meta with no timestamps (simulates old grok-shell or tests that don't care about timing).
 fn meta() -> NotificationMeta {
     NotificationMeta::default()
@@ -177,6 +191,68 @@ fn tool_trace_preserves_acp_input_output_usage_and_timing() {
 }
 
 #[test]
+fn repeated_tool_call_id_reconciles_streaming_placeholder_in_place() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    let early = acp::SessionUpdate::ToolCall(
+        acp::ToolCall::new(acp::ToolCallId::new("streamed-write".to_string()), "write")
+            .kind(acp::ToolKind::Edit)
+            .status(acp::ToolCallStatus::InProgress)
+            .content(vec![])
+            .locations(vec![])
+            .raw_input(Some(serde_json::json!({
+                "path": "src/main.rs",
+                "content": "partial"
+            }))),
+    );
+    assert!(tracker.handle_update(early, &meta(), &mut sb));
+    assert!(sb.get(0).is_some());
+    assert!(sb.get(1).is_none());
+
+    let mut tool_meta = acp::Meta::new();
+    tool_meta.insert(
+        "piToolUsage".into(),
+        serde_json::json!({ "input": 101, "output": 23, "cost": 0.01 }),
+    );
+    let canonical = acp::SessionUpdate::ToolCall(
+        acp::ToolCall::new(acp::ToolCallId::new(Arc::from("streamed-write")), "write")
+            .kind(acp::ToolKind::Edit)
+            .status(acp::ToolCallStatus::InProgress)
+            .content(vec![])
+            .locations(vec![])
+            .raw_input(Some(serde_json::json!({
+                "path": "src/main.rs",
+                "content": "complete"
+            })))
+            .meta(Some(tool_meta)),
+    );
+    assert!(tracker.handle_update(canonical, &meta(), &mut sb));
+    assert!(
+        sb.get(1).is_none(),
+        "a repeated tool id must not add a second block"
+    );
+
+    let entry = sb.get(0).expect("original streaming block remains");
+    assert_eq!(entry.tool_traces.len(), 1);
+    assert_eq!(
+        entry.tool_traces[0]
+            .raw_input
+            .as_ref()
+            .and_then(|input| input.get("content"))
+            .and_then(serde_json::Value::as_str),
+        Some("complete")
+    );
+    assert_eq!(
+        entry.tool_traces[0]
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.get("output"))
+            .and_then(serde_json::Value::as_u64),
+        Some(23)
+    );
+}
+
+#[test]
 fn replayed_codemode_completion_durations_use_agent_stamp_delta() {
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
@@ -241,6 +317,7 @@ fn streaming_agent_message() {
 }
 #[test]
 fn agent_output_epoch_tracks_visible_live_output() {
+    let _hidden = HiddenStatusTools::new();
     crate::appearance::cache::set_show_thinking_blocks(true);
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
@@ -983,6 +1060,7 @@ fn tool_update_in_progress(id: &str, output_bytes: &[u8]) -> acp::SessionUpdate 
         total_bytes: output_bytes.len(),
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(id)),
@@ -1013,6 +1091,7 @@ fn tool_update_completed_bash(id: &str, output_bytes: &[u8], exit_code: i32) -> 
         total_bytes: output_bytes.len(),
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(id)),
@@ -1308,6 +1387,7 @@ fn tool_output_bash_serde_roundtrip() {
         total_bytes: 12,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     let value = serde_json::to_value(ToolOutput::Bash(bash)).unwrap();
     assert_eq!(
@@ -1368,6 +1448,7 @@ fn production_execute_sequence() {
         total_bytes: 19,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     });
     let in_progress = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(tc_id)),
@@ -1405,6 +1486,7 @@ fn production_execute_sequence() {
         total_bytes: 40,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     });
     let in_progress2 = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(tc_id)),
@@ -1438,6 +1520,7 @@ fn production_execute_sequence() {
         total_bytes: 46,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     });
     let completed = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(tc_id)),
@@ -1785,6 +1868,9 @@ fn edit_manual_expand_survives_completion() {
 #[test]
 fn execute_manual_expand_survives_progress_and_completion() {
     use crate::scrollback::types::DisplayMode;
+    crate::appearance::cache::set_tool_call_density(
+        crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+    );
     let mut tracker = AcpUpdateTracker::new();
     let mut sb = ScrollbackState::new();
     let tc_id = "toolu_exec_gesture";
@@ -2004,7 +2090,9 @@ fn hunk_lines(edit: &EditToolCallBlock) -> Vec<usize> {
 #[test]
 fn adjacent_same_file_edits_coalesce() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2028,7 +2116,9 @@ fn adjacent_same_file_edits_coalesce() {
 #[test]
 fn overlapping_adjacent_edits_stitch_into_single_hunk() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         for (i, line) in (5..=9).enumerate() {
@@ -2061,7 +2151,9 @@ fn overlapping_adjacent_edits_stitch_into_single_hunk() {
 #[test]
 fn coalesce_disabled_when_collapsed_edit_blocks_off() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(false);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::Detailed,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2080,7 +2172,9 @@ fn coalesce_disabled_when_collapsed_edit_blocks_off() {
 #[test]
 fn three_sequential_edits_chain_into_one() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2097,7 +2191,9 @@ fn three_sequential_edits_chain_into_one() {
 #[test]
 fn different_files_do_not_coalesce() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2110,7 +2206,9 @@ fn different_files_do_not_coalesce() {
 #[test]
 fn intervening_entry_breaks_coalesce_run() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2130,7 +2228,9 @@ fn intervening_entry_breaks_coalesce_run() {
 #[test]
 fn parallel_out_of_order_completion_coalesces() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         tracker.handle_update(edit_tool_start("e1"), &meta(), &mut sb);
@@ -2152,7 +2252,9 @@ fn parallel_out_of_order_completion_coalesces() {
 #[test]
 fn errored_edit_does_not_coalesce() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2177,7 +2279,9 @@ fn errored_edit_does_not_coalesce() {
 #[test]
 fn committed_edit_does_not_coalesce() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2193,7 +2297,9 @@ fn committed_edit_does_not_coalesce() {
 #[test]
 fn untrusted_summary_edit_does_not_coalesce() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -2217,7 +2323,9 @@ fn untrusted_summary_edit_does_not_coalesce() {
 #[test]
 fn replay_precompleted_edits_coalesce_without_hl_queue() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         let replay = NotificationMeta {
@@ -2239,7 +2347,9 @@ fn replay_precompleted_edits_coalesce_without_hl_queue() {
 #[test]
 fn coalesce_repoints_pending_edit_hl_to_survivor() {
     std::thread::spawn(|| {
-        crate::appearance::cache::set_collapsed_edit_blocks(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+        );
         let mut sb = ScrollbackState::new();
         let mut tracker = AcpUpdateTracker::new();
         run_edit(&mut tracker, &mut sb, "e1", "foo.rs", 5);
@@ -4226,6 +4336,7 @@ fn is_bg_plumbing_tool_recognizes_all_name_generations() {
 }
 #[test]
 fn pascal_case_task_tool_call_is_suppressed_from_scrollback() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     tracker.handle_update(
@@ -4244,6 +4355,7 @@ fn pascal_case_task_tool_call_is_suppressed_from_scrollback() {
 }
 #[test]
 fn failed_task_tool_renders_despite_suppression() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     tracker.handle_update(
@@ -4282,6 +4394,7 @@ fn failed_task_tool_renders_despite_suppression() {
 }
 #[test]
 fn failed_bg_plumbing_tool_stays_hidden() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     tracker.handle_update(
@@ -4316,6 +4429,7 @@ fn failed_bg_plumbing_tool_stays_hidden() {
 }
 #[test]
 fn pre_failed_task_tool_renders_despite_suppression() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     let failed_call = acp::SessionUpdate::ToolCall(
@@ -4339,6 +4453,7 @@ fn pre_failed_task_tool_renders_despite_suppression() {
 }
 #[test]
 fn failed_update_racing_ahead_of_suppressed_call_renders() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     let failed = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
@@ -4374,6 +4489,7 @@ fn failed_update_racing_ahead_of_suppressed_call_renders() {
 }
 #[test]
 fn completed_update_racing_ahead_of_suppressed_call_stays_hidden() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     tracker.handle_update(tool_update_completed("tc1"), &meta(), &mut sb);
@@ -4398,6 +4514,7 @@ fn completed_update_racing_ahead_of_suppressed_call_stays_hidden() {
 }
 #[test]
 fn failed_task_tool_render_carries_stashed_title_and_final_error() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     tracker.handle_update(
@@ -4483,6 +4600,7 @@ fn tool_update_in_progress_bg(id: &str, output_bytes: &[u8]) -> acp::SessionUpda
         total_bytes: output_bytes.len(),
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
         acp::ToolCallId::new(Arc::from(id)),
@@ -4746,6 +4864,7 @@ fn completed_other_function_name_preserves_bash_output() {
         total_bytes: 14,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     let tc = acp::ToolCall::new(
         acp::ToolCallId::new(Arc::from("tc1")),
@@ -5492,7 +5611,9 @@ fn cursor_todo_write_suppressed_by_title() {
     assert!(is_todo_tool(&initial_tool_call("tc1", "TodoWrite")));
     assert!(is_todo_tool(&initial_tool_call("tc2", "Updating plan")));
     assert!(is_todo_tool(&initial_tool_call("tc3", "todo_write")));
-    assert!(is_todo_tool(&initial_tool_call("tc4", "todo")));
+    // Pi's merged `todo` tool echoes its own card even when status cards are
+    // hidden; only stock todo shapes stay suppressed.
+    assert!(!is_todo_tool(&initial_tool_call("tc4", "todo")));
 }
 #[test]
 fn todo_write_suppressed_by_variant() {
@@ -5502,6 +5623,7 @@ fn todo_write_suppressed_by_variant() {
 }
 #[test]
 fn pascal_case_todo_write_suppressed_from_scrollback() {
+    let _hidden = HiddenStatusTools::new();
     let mut sb = ScrollbackState::new();
     let mut tracker = AcpUpdateTracker::new();
     for (i, title) in ["TodoWrite", "Updating plan"].iter().enumerate() {
@@ -5516,6 +5638,32 @@ fn pascal_case_todo_write_suppressed_from_scrollback() {
             0,
             "todo tool with title={title:?} must be suppressed"
         );
+    }
+}
+/// Pi session-management tools (`goal`, `todo`, `scheduler_create`) must echo
+/// a scrollback card even when `show_status_tool_calls` is disabled: their
+/// dedicated panes are opt-in surfaces, so suppression left successful calls
+/// with no visible trace (TUI echo bug).
+#[test]
+fn pi_session_tools_render_despite_hidden_status_cards() {
+    let _hidden = HiddenStatusTools::new();
+    for (i, title) in ["goal", "todo", "scheduler_create"].iter().enumerate() {
+        let id = format!("tc-pi-{i}");
+        let mut sb = ScrollbackState::new();
+        let mut tracker = AcpUpdateTracker::new();
+        tracker.handle_update(
+            tool_call(&id, acp::ToolKind::Other, title),
+            &meta(),
+            &mut sb,
+        );
+        assert_eq!(sb.len(), 1, "Pi tool with title={title:?} must echo a card");
+        tracker.handle_update(tool_update_completed(&id), &meta(), &mut sb);
+        assert_eq!(
+            sb.len(),
+            1,
+            "completion must reconcile the existing card, not duplicate it"
+        );
+        assert!(!tracker.suppressed_tools.contains_key(&id));
     }
 }
 /// Every video ToolInput variant must route through `media_gen_block` so `[Open Video]` uses the typed `MediaGenOutput.path`.
@@ -6149,4 +6297,223 @@ fn prime_python_execute_calls_render_code_and_output() {
         }
         other => panic!("expected Python eval card, got {other:?}"),
     }
+}
+
+#[test]
+fn streaming_file_diff_is_foldable_viewable_and_preserves_fold_through_execution() {
+    use crate::scrollback::types::DisplayMode;
+    use crate::views::block_viewer::BlockViewerPane;
+    for (name, old_text) in [("write", None), ("edit", Some("old\n"))] {
+        let mut sb = ScrollbackState::new();
+        let mut tracker = AcpUpdateTracker::new();
+        let id = acp::ToolCallId::new(format!("stream-{name}"));
+        assert!(
+            tracker.handle_update(
+                acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new(id.clone(), name)
+                        .kind(acp::ToolKind::Edit)
+                        .status(acp::ToolCallStatus::InProgress)
+                ),
+                &meta(),
+                &mut sb
+            )
+        );
+        let entry_id = sb.get(0).unwrap().id;
+        let content = |text: &str| {
+            vec![acp::ToolCallContent::Diff(
+                acp::Diff::new("live.rs", text).old_text(old_text.map(str::to_owned)),
+            )]
+        };
+        for text in ["first\n", "first\nsecond\n"] {
+            let update = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                id.clone(),
+                acp::ToolCallUpdateFields::new()
+                    .status(Some(acp::ToolCallStatus::InProgress))
+                    .raw_input(Some(serde_json::json!({"path":"live.rs","content":text})))
+                    .content(Some(content(text))),
+            ));
+            assert!(tracker.handle_update(update, &meta(), &mut sb));
+            let entry = sb.get(0).unwrap();
+            assert_eq!(entry.id, entry_id);
+            assert!(entry.is_running);
+            assert!(entry.is_foldable());
+            assert!(
+                BlockViewerPane::for_edit(entry_id, entry).is_some(),
+                "Enter works before execution starts"
+            );
+            if text == "first\n" {
+                let entry = sb.get_by_id_mut(entry_id).unwrap();
+                entry.set_display_mode(DisplayMode::Collapsed);
+                entry.toggle_fold();
+                assert_eq!(entry.display_mode(), DisplayMode::Expanded);
+            } else {
+                assert_eq!(
+                    entry.display_mode(),
+                    DisplayMode::Expanded,
+                    "stream updates retain user's fold"
+                );
+            }
+        }
+        let canonical = acp::SessionUpdate::ToolCall(
+            acp::ToolCall::new(id.clone(), name)
+                .kind(acp::ToolKind::Edit)
+                .status(acp::ToolCallStatus::InProgress)
+                .content(content("first\nsecond\n")),
+        );
+        assert!(tracker.handle_update(canonical, &meta(), &mut sb));
+        assert!(sb.get(1).is_none());
+        assert_eq!(sb.get(0).unwrap().display_mode(), DisplayMode::Expanded);
+        let finished = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+            id,
+            acp::ToolCallUpdateFields::new().status(Some(acp::ToolCallStatus::Completed)),
+        ));
+        assert!(tracker.handle_update(finished, &meta(), &mut sb));
+        assert_eq!(sb.get(0).unwrap().display_mode(), DisplayMode::Expanded);
+        assert!(BlockViewerPane::for_edit(entry_id, sb.get(0).unwrap()).is_some());
+    }
+}
+
+/// A streaming preview start carries neither raw_input nor content: there is no
+/// one-liner to distrust, so `path_from_title` must not force-expand it over an
+/// explicit collapse override. The summary only becomes (un)trustworthy once
+/// diffs exist; a title-fallback path with real diffs still expands.
+#[test]
+fn streaming_edit_preview_honors_collapse_until_summary_exists() {
+    use crate::scrollback::types::DisplayMode;
+    for (name, old_text) in [("write", None), ("edit", Some("old\n"))] {
+        let mut tracker = AcpUpdateTracker::new();
+        let mut sb = edit_config_scrollback(false);
+        let id = acp::ToolCallId::new(format!("preview-{name}"));
+        assert!(
+            tracker.handle_update(
+                acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new(id.clone(), name)
+                        .kind(acp::ToolKind::Edit)
+                        .status(acp::ToolCallStatus::InProgress)
+                ),
+                &meta(),
+                &mut sb
+            )
+        );
+        {
+            let entry = sb.get(0).expect("preview card exists");
+            let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block else {
+                panic!("expected Edit block, got {:?}", entry.block);
+            };
+            assert!(
+                !edit.summary_untrusted,
+                "{name}: an empty preview has no summary to distrust"
+            );
+            assert_eq!(
+                entry.display_mode,
+                DisplayMode::Collapsed,
+                "{name}: preview must honor the collapse override"
+            );
+        }
+
+        // First delta brings path + content together (the adapter only emits
+        // Edit updates once a diff is renderable).
+        let text = "first\n";
+        let content = vec![acp::ToolCallContent::Diff(
+            acp::Diff::new("live.rs", text).old_text(old_text.map(str::to_owned)),
+        )];
+        let delta = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+            id.clone(),
+            acp::ToolCallUpdateFields::new()
+                .status(Some(acp::ToolCallStatus::InProgress))
+                .raw_input(Some(serde_json::json!({"path":"live.rs"})))
+                .content(Some(content.clone())),
+        ));
+        assert!(tracker.handle_update(delta, &meta(), &mut sb));
+        assert_eq!(
+            sb.get(0).unwrap().display_mode(),
+            DisplayMode::Collapsed,
+            "{name}: a path-bearing delta keeps the fold"
+        );
+
+        let canonical = acp::SessionUpdate::ToolCall(
+            acp::ToolCall::new(id.clone(), name)
+                .kind(acp::ToolKind::Edit)
+                .status(acp::ToolCallStatus::InProgress)
+                .raw_input(Some(serde_json::json!({"path":"live.rs"})))
+                .content(content),
+        );
+        assert!(tracker.handle_update(canonical, &meta(), &mut sb));
+        assert!(sb.get(1).is_none());
+        assert_eq!(
+            sb.get(0).unwrap().display_mode(),
+            DisplayMode::Collapsed,
+            "{name}: the canonical call keeps the fold"
+        );
+
+        let finished = acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+            id,
+            acp::ToolCallUpdateFields::new().status(Some(acp::ToolCallStatus::Completed)),
+        ));
+        assert!(tracker.handle_update(finished, &meta(), &mut sb));
+        assert_eq!(
+            sb.get(0).unwrap().display_mode(),
+            DisplayMode::Collapsed,
+            "{name}: completion must not snap the card open"
+        );
+    }
+}
+
+/// Title-fallback with real diffs is still a summary the one-liner cannot
+/// truthfully compress: the untrusted escape keeps expanding it.
+#[test]
+fn title_fallback_preview_with_diffs_still_expands() {
+    use crate::scrollback::types::DisplayMode;
+    let mut tracker = AcpUpdateTracker::new();
+    let mut sb = edit_config_scrollback(false);
+    let id = acp::ToolCallId::new("title-fallback-preview");
+    assert!(
+        tracker.handle_update(
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new(id.clone(), "write")
+                    .kind(acp::ToolKind::Edit)
+                    .status(acp::ToolCallStatus::InProgress)
+                    .content(vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                        "live.rs", "new\n"
+                    ))])
+            ),
+            &meta(),
+            &mut sb
+        )
+    );
+    let entry = sb.get(0).expect("card exists");
+    let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block else {
+        panic!("expected Edit block, got {:?}", entry.block);
+    };
+    assert!(edit.summary_untrusted);
+    assert_eq!(entry.display_mode, DisplayMode::Expanded);
+}
+
+#[test]
+fn status_tool_visibility_preserves_waits_and_replay() {
+    for replay in [false, true] {
+        for visible in [false, true] {
+            crate::appearance::cache::set_show_status_tool_calls(visible);
+            let mut sb = ScrollbackState::new();
+            let mut tracker = AcpUpdateTracker::new();
+            let meta = NotificationMeta {
+                is_replay: replay,
+                ..Default::default()
+            };
+            tracker.handle_update(
+                tool_call("tc", acp::ToolKind::Other, "Task"),
+                &meta,
+                &mut sb,
+            );
+            assert_eq!(sb.len(), usize::from(visible));
+            assert!(tracker.blocking_waits.contains_key("tc"));
+            // Changing the preference during a call affects subsequent calls only.
+            crate::appearance::cache::set_show_status_tool_calls(!visible);
+            tracker.handle_update(tool_update_completed("tc"), &meta, &mut sb);
+            assert_eq!(sb.len(), usize::from(visible));
+            assert!(!tracker.blocking_waits.contains_key("tc"));
+            assert!(!tracker.suppressed_tools.contains_key("tc"));
+        }
+    }
+    crate::appearance::cache::set_show_status_tool_calls(true);
 }

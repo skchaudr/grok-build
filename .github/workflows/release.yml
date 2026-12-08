@@ -10,6 +10,11 @@ on:
         description: "Existing release tag (vX.Y.Z or vX.Y.Z-beta.N)"
         required: true
         type: string
+      targets:
+        description: "Platforms to build (comma-separated keys; empty = macos-arm64 for beta, all six for stable). Keys: macos-arm64, macos-x86_64, linux-x86_64, linux-aarch64, windows-x86_64, windows-aarch64."
+        required: false
+        default: ""
+        type: string
 
 env:
   # One canonical tag drives version stamping, changelog extraction and publishing.
@@ -20,12 +25,68 @@ permissions:
   contents: write
 
 jobs:
-  validate-changelog:
-    name: Validate changelog
-    runs-on: ubuntu-latest
+  # Beta tags default to macOS ARM64 only, including on tag pushes; stable
+  # tags default to all six. Explicit dispatch targets override either default.
+  # The single source of truth is scripts/release-targets.json.
+  prepare-matrix:
+    name: Resolve build matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      assets: ${{ steps.resolve.outputs.assets }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.GROK_PI_RELEASE_TAG }}
+
+      - name: Resolve requested targets
+        id: resolve
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.targets }}
+          RELEASE_TAG: ${{ env.GROK_PI_RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+
+          with open("scripts/release-targets.json", encoding="utf-8") as fh:
+              all_targets = json.load(fh)
+
+          requested_raw = os.environ.get("REQUESTED", "").strip()
+          if not requested_raw and "-beta." in os.environ["RELEASE_TAG"]:
+              requested_raw = "macos-arm64"
+          if not requested_raw:
+              selected = all_targets
+          else:
+              wanted = [k.strip() for k in requested_raw.split(",") if k.strip()]
+              known = {t["key"] for t in all_targets}
+              unknown = [k for k in wanted if k not in known]
+              if unknown:
+                  print(
+                      "Unknown target key(s): " + ", ".join(unknown) +
+                      ". Known: " + ", ".join(sorted(known)),
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              by_key = {t["key"]: t for t in all_targets}
+              selected = [by_key[k] for k in wanted]
+
+          print("matrix=" + json.dumps({"include": selected}, separators=(",", ":")))
+          # The release notes must advertise exactly what this run publishes:
+          # a single-platform beta ships one archive, not six.
+          print("assets=" + ",".join(t["asset"] for t in selected))
+          print("Selected " + str(len(selected)) + " target(s): " +
+                ", ".join(t["key"] for t in selected), file=sys.stderr)
+          PY
+
+  validate-changelog:
+    name: Validate changelog
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
         with:
           # Manual dispatch must inspect the existing release tag, not main.
           ref: ${{ env.GROK_PI_RELEASE_TAG }}
@@ -43,102 +104,72 @@ jobs:
 
           ver="${ref#v}"
           python3 scripts/extract-changelog-section.py --self-test
-          python3 scripts/extract-changelog-section.py \
-            "$ver" CHANGELOG.MD \
-            --strict \
-            -o "$RUNNER_TEMP/release-notes.md"
+          # Stable releases must document their own section; the beta train
+          # is folded on top when the publish job extracts the final notes.
+          validate_args=("$ver" CHANGELOG.MD --strict -o "$RUNNER_TEMP/release-notes.md")
+          if [[ "$ver" != *-beta.* ]]; then
+            validate_args+=(--with-prereleases)
+          fi
+          python3 scripts/extract-changelog-section.py "${validate_args[@]}"
           echo "Validated CHANGELOG.MD section [$ver] for $ref"
 
   build:
     name: ${{ matrix.name }}
-    needs: validate-changelog
+    needs: [validate-changelog, prepare-matrix]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # ── macOS ────────────────────────────────────────────────────────
-          - name: macOS ARM64
-            runner: macos-14
-            timeout: 150
-            target: aarch64-apple-darwin
-            asset: grok-pi-macos-aarch64.tar.gz
-            bin: grok-pi
-            cross: false
-          - name: macOS Intel
-            runner: macos-14
-            timeout: 150
-            target: x86_64-apple-darwin
-            asset: grok-pi-macos-x86_64.tar.gz
-            bin: grok-pi
-            # Apple Silicon runners can cross-compile Intel with the right target.
-            cross: true
-
-          # ── Linux ────────────────────────────────────────────────────────
-          - name: Linux x64
-            runner: ubuntu-latest
-            timeout: 90
-            target: x86_64-unknown-linux-gnu
-            asset: grok-pi-linux-x86_64.tar.gz
-            bin: grok-pi
-            cross: false
-          - name: Linux ARM64
-            # Build natively on an arm64-hosted runner. Cross-compiling the
-            # large release-dist profile (codegen-units=1 + thin LTO) from a
-            # shared 16 GB x64 runner OOM-kills the job (exit 143).
-            runner: ubuntu-24.04-arm
-            timeout: 90
-            target: aarch64-unknown-linux-gnu
-            asset: grok-pi-linux-aarch64.tar.gz
-            bin: grok-pi
-            cross: false
-
-          # ── Windows ──────────────────────────────────────────────────────
-          - name: Windows x64
-            runner: windows-latest
-            timeout: 90
-            target: x86_64-pc-windows-msvc
-            asset: grok-pi-windows-x86_64.zip
-            bin: grok-pi.exe
-            cross: false
-          - name: Windows ARM64
-            # Build natively on GitHub's Windows ARM64 image instead of spending
-            # an hour cross-compiling ARM64 on an x64 runner. Pin VS2026 while
-            # the windows-11-arm label is migrating to that image.
-            runner: windows-11-vs2026-arm
-            timeout: 90
-            target: aarch64-pc-windows-msvc
-            asset: grok-pi-windows-aarch64.zip
-            bin: grok-pi.exe
-            cross: false
+      # Resolved from scripts/release-targets.json by `prepare-matrix`.
+      # Beta tag pushes build macOS ARM64 only, never Intel, Linux or Windows.
+      matrix: ${{ fromJSON(needs.prepare-matrix.outputs.matrix) }}
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.GROK_PI_RELEASE_TAG }}
 
-      - name: Install Rust 1.94.0
-        uses: dtolnay/rust-toolchain@1.94.0
+      - name: Read repository Rust version
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install repository Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.channel }}
           targets: ${{ matrix.target }}
 
-      - name: Cache Rust build
-        if: runner.os != 'Linux'
+      - name: Verify active Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustup target list --installed | grep -Fx -- '${{ matrix.target }}'
+
+      # Tag caches are isolated from other tags. Restore only from the trusted
+      # main-branch cache created by macos-release-cache-warm.yml. Do not save
+      # caches from release tags (previously 1.4–2.1 GB per target per tag).
+      - name: Restore macOS release dependencies
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@v2
+        env:
+          # Exactly the same release flags are used by the main-branch warmer.
+          CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_DIST_LTO: "off"
+          CARGO_PROFILE_RELEASE_DIST_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_DIST_STRIP: "none"
+          CARGO_INCREMENTAL: "0"
         with:
-          # Cache local workspace crates on the slower macOS/Windows builders.
-          # Six ~2 GiB target caches exceed GitHub's per-repository cache quota,
-          # so Linux builds intentionally skip the persistent target cache.
-          cache-workspace-crates: true
-          # Do not spend additional time uploading multi-GiB target caches after
-          # a failed build; failed caches are also poor inputs for later releases.
-          cache-on-failure: false
-          # Bump the prefix when changing cache contents so GitHub does not keep
-          # serving an older immutable cache entry without workspace artifacts.
-          prefix-key: "v4-release"
-          shared-key: release-${{ matrix.target }}
+          shared-key: grok-pi-release-dist-${{ matrix.target }}
+          cache-workspace-crates: "true"
+          cache-bin: "false"
+          save-if: "false"
 
       - name: Install protoc on Linux
         if: runner.os == 'Linux'
@@ -189,25 +220,60 @@ jobs:
           # Keep the grok-pi product version independent from Grok's
           # release-only GROK_VERSION stamp.
           GROK_PI_VERSION: ${{ steps.version.outputs.version }}
-          # beta.9 macOS ARM64/Intel hit the 90-minute job limit during
-          # codegen of the large xai-grok-pager crate. CGU=1 + Thin LTO
-          # + DWARF=1 costs 50+ minutes in that final library alone.
-          # Parallelize LLVM codegen and skip LTO/debug info on macOS only.
-          # Linux/Windows keep the original release-dist profile unchanged.
-          CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS: ${{ runner.os == 'macOS' && '16' || '1' }}
-          CARGO_PROFILE_RELEASE_DIST_LTO: ${{ runner.os == 'macOS' && 'off' || 'thin' }}
-          CARGO_PROFILE_RELEASE_DIST_DEBUG: ${{ runner.os == 'macOS' && '0' || '1' }}
+          # Optimize build throughput across all six targets. The old
+          # CGU=1/Thin LTO/DWARF profile cost 26-59 minutes per cold build
+          # in beta.2; macOS has already used these faster settings.
+          # Keep production hardening (panic=abort, linker flags, sandbox).
+          CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_DIST_LTO: "off"
+          CARGO_PROFILE_RELEASE_DIST_DEBUG: "0"
+          # Strip Linux distribution symbols (Linux archives were >100 MB).
+          # Other targets keep their existing symbol-stripping behavior.
+          CARGO_PROFILE_RELEASE_DIST_STRIP: ${{ runner.os == 'Linux' && 'symbols' || 'none' }}
+          CARGO_INCREMENTAL: "0"
         run: |
+          set -uo pipefail
           echo "Release tag: ${GROK_PI_RELEASE_TAG}; pinned source commit: $(git rev-parse HEAD)"
           echo "Release target: ${{ matrix.target }}"
-          echo "Cargo profile: codegen-units=${CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS}, lto=${CARGO_PROFILE_RELEASE_DIST_LTO}, debug=${CARGO_PROFILE_RELEASE_DIST_DEBUG}"
+          echo "Cargo profile: codegen-units=${CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS}, lto=${CARGO_PROFILE_RELEASE_DIST_LTO}, debug=${CARGO_PROFILE_RELEASE_DIST_DEBUG}, strip=${CARGO_PROFILE_RELEASE_DIST_STRIP}"
+          echo "Disk space before build:"
+          df -h . || true
+          started=$SECONDS
           cargo build \
             --locked \
+            --timings \
             --profile release-dist \
             -p xai-grok-pager-bin \
             --bin grok-pi \
-            --features release-dist \
+            --no-default-features \
+            --features release-dist,sandbox-enforce \
             --target "${{ matrix.target }}"
+          build_status=$?
+          duration=$((SECONDS - started))
+          echo "Cargo exit status: ${build_status}; build duration: ${duration}s"
+          echo "Disk space after build:"
+          df -h . || true
+          du -sh target 2>/dev/null || true
+          du -sh "target/${{ matrix.target }}/release-dist" 2>/dev/null || true
+          {
+            echo "### ${{ matrix.name }} — release build"
+            echo ""
+            echo "- Cargo exit status: ${build_status}"
+            echo "- Build duration: ${duration}s"
+            echo "- CGU: ${CARGO_PROFILE_RELEASE_DIST_CODEGEN_UNITS}, LTO: ${CARGO_PROFILE_RELEASE_DIST_LTO}, debug: ${CARGO_PROFILE_RELEASE_DIST_DEBUG}, strip: ${CARGO_PROFILE_RELEASE_DIST_STRIP}"
+            echo ""
+            echo 'Run the cargo-timings artifact for the per-crate compile critical path.'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          exit "${build_status}"
+
+      - name: Upload compiler timing report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-timings-${{ matrix.target }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Package Unix binary
         if: runner.os != 'Windows'
@@ -217,7 +283,9 @@ jobs:
           mkdir -p dist
           src="target/${{ matrix.target }}/release-dist/${{ matrix.bin }}"
           test -f "$src"
-          # Stage a clean name so tarball root contains just `grok-pi`.
+          # Stage a clean name so tarball root contains only `grok-pi`.
+          # `grok-pi-shell-host` is published independently on `omp-shell-host-latest`
+          # and downloaded on demand when the user enables OMP Shell in F2 settings.
           stage="$(mktemp -d)"
           cp "$src" "$stage/grok-pi"
           chmod 755 "$stage/grok-pi"
@@ -241,7 +309,7 @@ jobs:
           Get-Item "dist/${{ matrix.asset }}" | Format-List Name, Length
 
       - name: Upload release asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -249,20 +317,22 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: build
+    needs: [build, prepare-matrix]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out release scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.GROK_PI_RELEASE_TAG }}
 
       - name: Download release binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
+          # Keep build-timings-* diagnostics out of the user-facing release.
+          pattern: grok-pi-*
           merge-multiple: true
 
       - name: Add installer scripts
@@ -275,6 +345,11 @@ jobs:
       - name: Extract CHANGELOG for this tag
         id: notes
         shell: bash
+        env:
+          # Comma-separated asset filenames resolved by `prepare-matrix`, i.e.
+          # exactly the archives this run builds. Empty on legacy reruns that
+          # only pass a tag, in which case the extractor keeps its full list.
+          RELEASE_ASSETS: ${{ needs.prepare-matrix.outputs.assets }}
         run: |
           set -euo pipefail
           ref="${GROK_PI_RELEASE_TAG}"
@@ -296,10 +371,26 @@ jobs:
             --strict
             --with-install
           )
+          # A stable release summarizes the beta train that led to it: fold in
+          # every `X.Y.Z-beta.N` section of the same core version so beta
+          # users' fixes are documented in the final notes. A beta tag still
+          # emits exactly its own section.
+          if [[ "$ver" != *-beta.* ]]; then
+            extract_args+=(--with-prereleases)
+          fi
           if [[ -z "${RELEASE_NOTES_SINCE+x}" && "$ver" == 0.0.* ]]; then
             extract_args+=(--since 0.0.6)
           elif [[ -n "${RELEASE_NOTES_SINCE:-}" ]]; then
             extract_args+=(--since "${RELEASE_NOTES_SINCE}")
+          fi
+
+          # Advertise only the assets this run actually publishes; a
+          # single-platform beta must not list five archives it never built.
+          if [[ -n "${RELEASE_ASSETS:-}" ]]; then
+            IFS=',' read -ra assets <<< "${RELEASE_ASSETS}"
+            for asset in "${assets[@]}"; do
+              [[ -n "$asset" ]] && extract_args+=(--asset "$asset")
+            done
           fi
 
           python3 scripts/extract-changelog-section.py "${extract_args[@]}"
@@ -311,14 +402,14 @@ jobs:
           head -n 60 dist/release-notes.md
 
       - name: Upload release notes artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: dist/release-notes.md
           if-no-files-found: error
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           # CHANGELOG.MD tag section only; do not append GitHub's full commit
           # history to every release body.
@@ -330,8 +421,7 @@ jobs:
           # Do not pass target_commitish: GitHub requires workflow-write permission
           # when that older commit differs from the default branch workflow files,
           # and Actions' GITHUB_TOKEN cannot be granted that permission.
-          # A beta tag ships the same six platform assets, but is not promoted
-          # by GitHub's stable `releases/latest` pointer. Unsupported prerelease
-          # suffixes are rejected before the build starts.
+          # Beta tags publish only the selected macOS assets by default and
+          # do not replace the stable `releases/latest` pointer.
           prerelease: ${{ contains(env.GROK_PI_RELEASE_TAG, '-beta.') }}
           files: release-assets/*

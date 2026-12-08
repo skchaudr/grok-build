@@ -1,4 +1,138 @@
 use super::*;
+use crate::app::actions::PiSessionOp;
+
+#[test]
+fn pi_fork_to_dashboard_picker_preserves_target_across_async_message_load() {
+    use crate::slash::commands::fork::ForkArgs;
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.external_agent_label = Some("grok-pi".into());
+    let agent_id = AgentId(0);
+    let effects = dispatch(Action::ForkToDashboard(ForkArgs::default()), &mut app);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::PiSessionRequest { agent_id: id, op: PiSessionOp::ForkMessages { to_dashboard: true }, .. }]
+            if *id == agent_id
+    ));
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id,
+            op: PiSessionOp::ForkMessages { to_dashboard: true },
+            reply: Ok(serde_json::json!({ "messages": [{ "entryId": "message-3", "text": "message body" }] })),
+        }),
+        &mut app,
+    );
+    assert!(effects.is_empty());
+    assert!(
+        app.agents[&agent_id]
+            .fork_state
+            .as_ref()
+            .unwrap()
+            .to_dashboard
+    );
+}
+
+#[test]
+fn pi_fork_to_dashboard_failure_does_not_change_active_view() {
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.external_agent_label = Some("grok-pi".into());
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id: AgentId(0),
+            op: PiSessionOp::Fork { entry_id: "bad".into(), to_dashboard: true },
+            reply: Err("invalid entry".into()),
+        }),
+        &mut app,
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(
+        app.active_view,
+        crate::app::app_view::ActiveView::Agent(AgentId(0))
+    ));
+}
+
+#[test]
+fn pi_fork_to_dashboard_reuses_fork_rpc_and_focuses_new_session_on_success() {
+    use crate::slash::commands::fork::ForkArgs;
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.external_agent_label = Some("grok-pi".into());
+    let agent_id = AgentId(0);
+    let effects = dispatch(
+        Action::ForkToDashboard(ForkArgs {
+            worktree_override: None,
+            directive: Some("message-node-7".into()),
+        }),
+        &mut app,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::PiSessionRequest { agent_id: id, op: PiSessionOp::Fork { entry_id, to_dashboard: true }, .. }]
+            if *id == agent_id && entry_id == "message-node-7"
+    ));
+
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id,
+            op: PiSessionOp::Fork { entry_id: "message-node-7".into(), to_dashboard: true },
+            reply: Ok(serde_json::json!({ "sessionId": "forked-session", "text": "original message" })),
+        }),
+        &mut app,
+    );
+    assert!(matches!(
+        app.active_view,
+        crate::app::app_view::ActiveView::AgentDashboard
+    ));
+    assert_eq!(
+        app.dashboard
+            .as_ref()
+            .and_then(|dashboard| dashboard.selected.as_ref()),
+        Some(&crate::views::dashboard::DashboardRowId::TopLevel(agent_id))
+    );
+    assert_eq!(
+        app.agents[&agent_id]
+            .session
+            .session_id
+            .as_ref()
+            .map(|s| s.0.as_ref()),
+        Some("forked-session")
+    );
+    assert!(effects.iter().any(|e| matches!(
+        e, Effect::LoadSession { agent_id: id, session_id, .. }
+            if *id == agent_id && session_id == "forked-session"
+    )));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::FetchExternalSessionCatalog { .. }))
+    );
+}
+
+#[test]
+fn pi_regular_fork_preserves_the_existing_agent_view() {
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.external_agent_label = Some("grok-pi".into());
+    let agent_id = AgentId(0);
+    let effects = dispatch(
+        Action::TaskComplete(TaskResult::PiSessionReply {
+            agent_id,
+            op: PiSessionOp::Fork { entry_id: "message-node-7".into(), to_dashboard: false },
+            reply: Ok(serde_json::json!({ "sessionId": "forked-session" })),
+        }),
+        &mut app,
+    );
+    assert!(matches!(
+        app.active_view,
+        crate::app::app_view::ActiveView::Agent(id) if id == agent_id
+    ));
+    assert!(matches!(effects.as_slice(), [Effect::LoadSession { .. }]));
+}
+
+// ── Worktree session tests ───────────────────────────────────────
 
 #[test]
 fn open_new_worktree_dialog_sets_dialog_state() {

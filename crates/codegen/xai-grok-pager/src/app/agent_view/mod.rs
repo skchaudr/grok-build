@@ -182,6 +182,7 @@ pub use prompt_stash::{PromptStashEntry, StashCause};
 mod queue;
 mod render;
 mod review;
+pub(in crate::app) use render::render_remote_tui_overlay_surface;
 pub use render::{AppRenderParams, OverlayHeader};
 #[cfg(test)]
 mod dock_input_tests;
@@ -545,9 +546,9 @@ pub(super) fn app_should_open_link_on_click_with(
     }
     !link.looks_like_bare_url_text()
 }
-/// Whether double/triple-click performs terminal-like word/paragraph text selection (and copy) instead of toggling a fold.
+/// Whether double/triple-click performs terminal-like word/paragraph text selection (and copy) on non-card text hits.
 /// Unified into the `keep_text_selection` setting (the `word_select` mode):
-/// reads the live appearance cache, so a Settings-panel change applies without a restart and can never drift from the highlight-persistence behavior. The compile-time default (`flash`) keeps double-click as a fold-toggle; `word_select` is a staged rollout via a remote flag.
+/// reads the live appearance cache, so a Settings-panel change applies without a restart and can never drift from the highlight-persistence behavior. Foldable cards use single-click fold toggling in every mode; `word_select` adds word/paragraph selection for non-card text hits.
 pub(super) fn is_text_selection_on_double_click() -> bool {
     crate::appearance::cache::load_keep_text_selection().selects_word()
 }
@@ -984,6 +985,8 @@ pub struct AgentView {
     /// Current goal orchestration state. Set by `GoalUpdated` session
     /// notifications, cleared when a new session starts.
     pub goal_state: Option<super::agent::GoalDisplayState>,
+    /// Native Goal workspace: bounded live timeline, active tab and scroll offset.
+    pub goal_workspace: crate::views::goal_workspace::GoalWorkspaceState,
     pub workflow_blocks: std::collections::HashMap<String, crate::scrollback::entry::EntryId>,
     pub workflow_runs: Vec<crate::views::workflows::WorkflowRunSnapshot>,
     pub workflow_run_revisions: std::collections::HashMap<String, u64>,
@@ -1238,6 +1241,9 @@ pub struct AgentView {
     /// Last iTerm2 placement per path; re-emit when `screen_rect` changes.
     pub(crate) inline_media_iterm_emitted:
         std::collections::HashMap<std::path::PathBuf, ratatui::layout::Rect>,
+    /// Last observed `overlay::iterm_clear_gen()` so a full `terminal.clear()`
+    /// resets `inline_media_iterm_emitted` and triggers a single clean re-emit.
+    pub(crate) inline_media_iterm_clear_gen: u64,
     /// Counter for allocating the next Kitty image ID.
     pub(crate) next_inline_media_id: u32,
     /// Active inline video playback (user-initiated via click/Enter).
@@ -1308,7 +1314,7 @@ pub struct AgentView {
     pub(crate) ephemeral_tip: crate::tips::EphemeralTipState,
     /// Prompt text snapshot taken when the word-select tip was shown. Any divergence (typed, pasted, dropped: every edit path, no per-helper hooks) means the user moved past the double-click moment: the Ctrl+Y intercept refuses and the tick path retires the tip, so the long TTL can never shadow yank mid-edit. `None` while the tip is not showing.
     pub(crate) word_select_tip_prompt_snapshot: Option<String>,
-    /// When the last fold/nav double-click landed on assistant text (a word-select probe). A second probe within the repeat window is the repeated-selection-attempt signal that fires the word-select tip; lone double-clicks (habitual folders) never tip.
+    /// When the last fold/nav double-click attempt landed on assistant text (a word-select probe). A second probe within the repeat window is the repeated-selection-attempt signal that fires the word-select tip; a lone attempt never tips.
     pub(crate) last_word_select_probe: Option<Instant>,
     pub(crate) export_copy_detector: crate::tips::export_copy::ExportCopyDetector,
     /// Persistent status line (e.g. mouse reporting off). Survives transient
@@ -1323,10 +1329,27 @@ pub struct AgentView {
     pub(crate) remote_tui_lines: Vec<String>,
     /// Pi `ctx.ui.custom()` layout metadata.
     pub(crate) remote_tui_layout: Option<crate::app::app_view::RemoteTuiLayout>,
+    /// Optional HD image preview overlay positioned inside the active Remote TUI frame.
+    pub(crate) remote_tui_image: Option<crate::app::app_view::RemoteTuiImageOverlay>,
+    /// Whether an HD Remote TUI overlay image was emitted on the previous frame.
+    pub(crate) remote_tui_image_active: bool,
+    /// Stable overlay owner ID keyed by active image path so steady-state frames keep pixels without re-transmitting.
+    pub(crate) remote_tui_image_owner: Option<(std::path::PathBuf, u64)>,
+    /// Exact line offset of the inline Remote TUI frame in the above-editor widget stack.
+    pub(crate) remote_tui_inline_offset: Option<usize>,
+    /// Hit box for the last rendered Remote TUI frame (inline or overlay).
+    /// Used to map terminal mouse coordinates back to component-local cells.
+    pub(crate) remote_tui_rect: Option<Rect>,
+    /// Last valid hit box, kept while a captured mouse gesture may outlive a frame redraw.
+    pub(crate) remote_tui_last_rect: Option<Rect>,
     /// Pi RPC widgets placed below the native editor.
     pub(crate) external_widgets_below_editor: Vec<String>,
     /// Pi RPC keyed statuses, rendered by the native status bar.
     pub(crate) external_statuses: Vec<String>,
+    /// Mirrored `ctx.ui.setWorkingMessage()` text. The turn status row may
+    /// render it instead of selected `TurnActivity` labels when the F2
+    /// `pi_working_message` toggle is on. `None` keeps every label native.
+    pub(crate) external_working_message: Option<String>,
     /// Transient "Switched to mode: X" banner shown above the prompt after Shift+Tab. (message, remaining_ticks). Full brightness for 2 s, then fades out over the final 0.3 s.
     pub(crate) mode_switch_banner: Option<(String, u8)>,
     /// Session announcement banner (critical or promo) is showing (set at start of `draw`). Ephemeral-tip occluder: unlike short-lived mode-switch, an announcement can last the session, so tips must not burn TTL/seen counts while hidden.
@@ -1512,10 +1535,11 @@ pub struct AgentView {
     pub(crate) side_panel: crate::views::side_panel::SidePanel,
     /// Rail part under the mouse; drives hover styling and the tick
     /// preview popup.
+    /// Geometry and anchors from the last rendered Timeline frame.
+    pub(in crate::app) timeline_frame: Option<crate::app::timeline::TimelineFrame>,
+    pub(in crate::app) timeline_formatting: crate::app::timeline::TimelineFormatting,
+    pub(in crate::app) timeline_request: Option<serde_json::Value>,
     pub(crate) timeline_hover: Option<crate::views::timeline::TimelineHit>,
-    /// Marker index, preview text, and creation time for the timeline hover card.
-    pub(crate) timeline_hover_preview:
-        Option<(usize, String, Option<chrono::DateTime<chrono::Local>>)>,
     /// Running agent definition for this session (`x.ai/session/info` `agentName`).
     pub session_agent_name: Option<String>,
     /// Map of child session IDs to subagent metadata. Populated on `SubagentSpawned` notifications, used for permission routing (which agent owns a session) and provenance display.
@@ -1586,6 +1610,8 @@ pub struct AgentView {
     /// Entry ID of the "Loading session ..." placeholder block pushed by `dispatch_load_session_inner`. Cleared by the `SessionLoaded`
     /// handler so the placeholder doesn't linger on screen when the loaded session has no replay content.
     pub(crate) loading_placeholder_id: Option<EntryId>,
+    pub(crate) tree_projection: Option<crate::app::tree_projection::TextProjectionCache>,
+    pub(crate) tree_navigation_pending: bool,
     /// Entry ID of the in-flight manual `/recap` loading block (rendered with the animated "running" sidebar). Set when `/recap` is dispatched and taken by the `SessionRecap` handler, which fills the block with the summary and stops the animation. `None` when no manual recap is pending (auto recaps never show a loading block).
     pub(crate) pending_recap_entry: Option<EntryId>,
     /// The manually-chosen session title (`/rename` or the dashboard rename flow), as distinct from the auto-generated

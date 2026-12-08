@@ -21,7 +21,14 @@ pub const OTHER_SECTION: &str = "Other";
 /// sections with no visible rows are skipped at build time.
 pub fn sections_for(category: SettingCategory) -> &'static [&'static str] {
     match category {
-        SettingCategory::Appearance => &["Theme", "Display", "Thinking", "Tool output", "Prompt"],
+        SettingCategory::Appearance => &[
+            "Tool calls",
+            "Theme",
+            "Display",
+            "Thinking",
+            "Tool output",
+            "Prompt",
+        ],
         SettingCategory::Popups => &["Tool details"],
         SettingCategory::Mouse => &["Scrolling", "Selection"],
         SettingCategory::Editor => &["Input", "Voice"],
@@ -50,6 +57,7 @@ pub fn section_for(key: SettingKey) -> &'static str {
     }
     match key {
         // -- Appearance ------------------------------------------------------
+        "tool_call_density" => "Tool calls",
         "theme" | "auto_dark_theme" | "auto_light_theme" => "Theme",
         "compact_mode"
         | "screen_mode"
@@ -60,10 +68,15 @@ pub fn section_for(key: SettingKey) -> &'static str {
         | "remote_tui_footer"
         | "display_refresh_auto_cadence"
         | "render_mermaid" => "Display",
-        "show_thinking_blocks" | "thinking_border_colors" | "max_thoughts_width" => "Thinking",
-        "group_tool_verbs"
-        | "collapsed_edit_blocks"
+        "show_status_tool_calls" => "Tool output",
+        "show_thinking_blocks"
+        | "collapse_thinking_blocks"
+        | "thinking_stream_mode"
+        | "thinking_border_colors"
+        | "max_thoughts_width" => "Thinking",
+        "codemode_expanded_by_default"
         | "side_by_side_edit"
+        | "side_by_side_word_highlight"
         | "ctrl_o_tool_expansion"
         | "pi_bash_run_display"
         | "pi_bash_command_format"
@@ -77,7 +90,8 @@ pub fn section_for(key: SettingKey) -> &'static str {
 
         // -- Mouse -----------------------------------------------------------
         "scroll_speed" | "scroll_mode" | "scroll_lines" | "invert_scroll" => "Scrolling",
-        "keep_text_selection" => "Selection",
+        "keep_text_selection" | "tool_card_click_action" => "Selection",
+        "timeline_haptics" => "Scrolling",
 
         // -- Editor ----------------------------------------------------------
         "combine_queued_prompts"
@@ -106,6 +120,7 @@ pub fn section_for(key: SettingKey) -> &'static str {
         | "pi_builtin_tools.eval"
         | "pi_builtin_tools.codemode" => "Built-in tools",
         "pi_bash"
+        | "pi_omp_shell"
         | "pi_eval"
         | "pi_eval_v2_language"
         | "pi_eval_v2_display_mode"
@@ -116,8 +131,10 @@ pub fn section_for(key: SettingKey) -> &'static str {
         | "pi_config"
         | "pi_user_markdown"
         | "pi_keep_multi_agent"
+        | "pi_custom_tool_renderer"
         | "pi_ask_user_question_notifications"
-        | "toolset.ask_user_question.timeout_enabled" => "Pi features",
+        | "toolset.ask_user_question.timeout_enabled"
+        | "toolset.ask_user_question.timeout_secs" => "Pi features",
         "psm_resume_index"
         | "pi_tree_file_rollback"
         | "pi_tree_skip_summary_prompt"

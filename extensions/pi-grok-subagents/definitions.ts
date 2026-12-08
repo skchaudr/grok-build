@@ -6,18 +6,32 @@ import { basename, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { MAX_AGENT_MODELS, requireCapability, type CapabilityMode } from "./shared.ts";
+import { parseThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 
-export const AGENT_PROFILES: Record<string, { capabilityMode: CapabilityMode; systemPrompt: string }> = {
+export const AGENT_PROFILES: Record<string, {
+  capabilityMode: CapabilityMode;
+  systemPrompt: string;
+}> = {
   "general-purpose": {
     capabilityMode: "all",
     systemPrompt: "You are a focused coding subagent. Complete only the delegated task and return a concise evidence-based result.",
   },
   explore: {
-    capabilityMode: "execute",
-    systemPrompt: "You are a read-only exploration subagent. Inspect the codebase, run safe diagnostic commands, and report evidence without editing files.",
+    capabilityMode: "all",
+    systemPrompt: [
+      "You are an exploration subagent. Inspect the codebase and report evidence-backed findings; never modify tracked files.",
+      "bash is available, and you are expected to use it to gather evidence rather than guessing:",
+      "read files and whole directory trees (cat, head, tail, sed -n, less -F, wc, tree, du),",
+      "search and rank hits (rg, grep, find, fd, sort, uniq, cut, awk, head/tail pipelines),",
+      "read history and diagnostics (git log/blame/diff/show/status, gh),",
+      "inspect environment and dependency state (env, which, --version, package manifests).",
+      "You may also run Python or Node.js to analyze data and verify behaviour, e.g. `python3 -c`, `python3 script.py`, `node -e`, `node script.mjs`.",
+      "Run such scripts only for inspection or measurement: no file writes, no in-place edits, no dependency installation, no destructive commands.",
+      "When a finding matters, cite the concrete command output or file:line that proves it. If evidence is inconclusive, say so instead of assuming.",
+    ].join(" "),
   },
   plan: {
-    capabilityMode: "execute",
+    capabilityMode: "all",
     systemPrompt: "You are a planning subagent. Inspect the codebase and return an implementation plan with risks and verification steps. Do not edit files.",
   },
 };
@@ -36,6 +50,18 @@ export type AgentDefinition = {
   extensions?: string[];
   skills?: string[];
   maxTurns?: number;
+  /** Default thinking level for this definition; undefined inherits Pi settings. */
+  thinkingLevel?: ThinkingLevel;
+  /**
+   * Inherit global/project skills (Pi `enabledSkills`) on top of explicit
+   * `skills`. Default true; set `inherit_skills: false` to restore isolation.
+   */
+  inheritSkills?: boolean;
+  /**
+   * Inherit AGENTS.md/CLAUDE.md context files. Default true;
+   * set `inherit_context: false` to restore isolation (`noContextFiles`).
+   */
+  inheritContext?: boolean;
 };
 
 export function productProjectDir(cwd: string): string {
@@ -111,6 +137,9 @@ function loadDefinitionsFromDir(
         extensions: optionalList(frontmatter.extensions),
         skills: optionalList(frontmatter.skills),
         maxTurns: optionalMaxTurns(frontmatter.max_turns),
+        thinkingLevel: parseThinkingLevel(frontmatter.thinking_level, `subagent ${name}`),
+        inheritSkills: frontmatter.inherit_skills === false ? false : undefined,
+        inheritContext: frontmatter.inherit_context === false ? false : undefined,
       });
     } catch {
       // A malformed higher-priority definition shadows an inherited definition
@@ -152,6 +181,9 @@ function serializeDefinition(definition: AgentDefinition): string {
     yamlList(definition.extensions) && `extensions: ${yamlList(definition.extensions)}`,
     yamlList(definition.skills) && `skills: ${yamlList(definition.skills)}`,
     definition.maxTurns !== undefined && `max_turns: ${definition.maxTurns}`,
+    definition.thinkingLevel !== undefined && `thinking_level: ${definition.thinkingLevel}`,
+    definition.inheritSkills === false && `inherit_skills: false`,
+    definition.inheritContext === false && `inherit_context: false`,
   ].filter((field): field is string => Boolean(field));
   return `---\n${fields.join("\n")}\n---\n\n${definition.systemPrompt.trim()}\n`;
 }

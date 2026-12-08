@@ -55,66 +55,74 @@ pub struct PermissionResolution {
     pub decision: Decision,
     pub event: Option<PermissionEvent>,
 }
+/// Original Workspace path retained for all existing permission callers.
+pub use xai_grok_workspace_types::ClientType;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum ClientType {
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum AccessKind {
+    Read(Option<String>),
+    Grep {
+        path: Option<String>,
+        glob: Option<String>,
+    },
+    Edit(String),
+    Bash(String),
+    MCPTool {
+        name: String,
+        input: serde_json::Value,
+    },
+    WebFetch(String),
+    WebSearch(String),
+    AgentMessage {
+        subagent_id: String,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Ask,
+    FollowupMessage(String),
+    Reject(String),
+    PolicyDeny(String),
+    Cancelled,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditPolicy {
     #[default]
-    #[serde(rename = "generic", alias = "grok-shell", alias = "grok_shell")]
-    Generic,
-    #[serde(rename = "grok-tui", alias = "grok_tui")]
-    GrokTUI,
-    #[serde(rename = "grok_web")]
-    GrokWeb,
-    #[serde(rename = "nebula")]
-    Nebula,
-    #[serde(rename = "extension")]
-    Extension,
-    #[serde(rename = "grok-pager", alias = "grok_pager")]
-    GrokPager,
-    #[serde(rename = "grok_desktop")]
-    Desktop,
+    Ask,
+    Allow,
+    Reject,
 }
-
-impl ClientType {
-    pub fn user_agent_label(&self) -> &'static str {
-        match self {
-            Self::Generic => "grok-shell",
-            Self::GrokTUI => "grok-tui",
-            Self::GrokWeb => "grok-web",
-            Self::Nebula => "nebula",
-            Self::Extension => "grok-code-extension",
-            Self::GrokPager => "grok-pager",
-            Self::Desktop => "grok-desktop",
-        }
-    }
-
-    pub fn from_client_identifier(id: Option<&str>) -> Self {
-        match id {
-            Some("grok-web") => Self::GrokWeb,
-            Some("nebula") => Self::Nebula,
-            Some("grok-code-extension") => Self::Extension,
-            Some("grok-desktop") => Self::Desktop,
-            Some("grok-pager") => Self::GrokPager,
-            _ => Self::Generic,
-        }
-    }
-
-    pub fn feedback_label(&self) -> &'static str {
-        match self {
-            Self::GrokTUI | Self::GrokPager => "tui",
-            Self::GrokWeb => "web",
-            Self::Nebula => "nebula",
-            Self::Extension => "extension",
-            Self::Generic => "agent",
-            Self::Desktop => "desktop",
-        }
-    }
-
-    pub const fn can_present_permission_prompt(self) -> bool {
-        !matches!(self, Self::Generic)
+impl Serialize for EditPolicy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Ask => "ask",
+            Self::Allow => "allow",
+            Self::Reject => "reject",
+        })
     }
 }
-
+impl<'de> Deserialize<'de> for EditPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = EditPolicy;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("one of: ask, allow, reject")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<EditPolicy, E> {
+                match v {
+                    "ask" => Ok(EditPolicy::Ask),
+                    "allow" => Ok(EditPolicy::Allow),
+                    "reject" => Ok(EditPolicy::Reject),
+                    other => Err(E::unknown_variant(other, &["ask", "allow", "reject"])),
+                }
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct RequestPathContext {
     pub real_cwd: std::path::PathBuf,

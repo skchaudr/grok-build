@@ -1,6 +1,6 @@
 //! Transcript export, block copying, viewer/modal, and input-log dump dispatchers.
 
-use super::ctx::with_active_agent;
+use super::ctx::{get_active_agent, with_active_agent};
 use crate::app::actions::Effect;
 use crate::app::agent::AgentId;
 use crate::app::app_view::{ActiveView, AppView};
@@ -267,6 +267,26 @@ pub(crate) fn dispatch_open_transcript_pager(app: &mut AppView) {
     }
 }
 
+/// When F2 `pi_custom_tool_renderer` is enabled under an external Pi agent,
+/// return the `tool_call_id` for non-builtin custom tool blocks (`Other` /
+/// `UseTool`) so Enter can render the plugin's Pi TUI component instead of the
+/// generic JSON viewer. Adapted built-in tools (Read, Edit/Write, Execute,
+/// Search, ListDir, Web*, Eval, Codemode) are excluded and keep native viewers.
+pub(super) fn custom_tool_render_call_id(app: &AppView) -> Option<String> {
+    if !app.external_agent || !app.current_ui.pi_custom_tool_renderer {
+        return None;
+    }
+    let agent = get_active_agent(app)?;
+    let idx = agent.scrollback.selected()?;
+    let entry = agent.scrollback.entry(idx)?;
+    match &entry.block {
+        RenderBlock::ToolCall(ToolCallBlock::Other(_) | ToolCallBlock::UseTool(_)) => {
+            entry.tool_traces.first().map(|t| t.tool_call_id.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Open the fullscreen block viewer for the selected entry.
 /// Falls back to the image viewer only for entries without a normal block viewer.
 pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
@@ -279,9 +299,18 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
         };
 
         // Block has images/media but the terminal can't render pixels: toast and bail
+        let is_read_image = matches!(
+            &entry.block,
+            RenderBlock::ToolCall(ToolCallBlock::Read(b)) if b.image_ref.is_some()
+        );
+        let graphics_supported = if is_read_image {
+            crate::terminal::image::prompt_preview_graphics_protocol().supports_images()
+        } else {
+            crate::terminal::image::detect_graphics_protocol().supports_images()
+        };
         let has_media =
             !entry.block.image_references().is_empty() || entry.block.inline_media().is_some();
-        if has_media && !crate::terminal::image::detect_graphics_protocol().supports_images() {
+        if has_media && !graphics_supported {
             agent.guard_image_support();
             return;
         }
@@ -293,10 +322,10 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
                 agent.start_inline_video_playback(&path);
                 return;
             }
-            // Image: Enter opens the file in the OS-native viewer.
+            // Image: Enter opens the TUI popup modal preview (falls back to OS viewer without graphics).
             if let Some(first_ref) = entry.block.image_references().first() {
                 let path = first_ref.path.clone();
-                agent.open_media_natively(&path);
+                agent.open_image_preview_modal(&path);
             }
             return;
         }
@@ -314,10 +343,10 @@ pub(super) fn dispatch_open_block_viewer(app: &mut AppView) {
             agent.start_inline_video_playback(&path);
             return;
         }
-        // Image: Enter opens the file in the OS-native viewer.
+        // Image: Enter opens the TUI popup modal preview (falls back to OS viewer without graphics).
         if let Some(first_ref) = entry.block.image_references().first() {
             let path = first_ref.path.clone();
-            agent.open_media_natively(&path);
+            agent.open_image_preview_modal(&path);
         }
     });
 }
@@ -422,12 +451,47 @@ pub(super) fn dispatch_open_extensions_modal(
     tab: crate::views::extensions_modal::ExtensionsTab,
     trigger: xai_grok_telemetry::events::ExtensionsModalTrigger,
 ) -> Vec<Effect> {
-    use crate::views::extensions_modal::ExtensionsModalState;
+    use crate::views::extensions_modal::{ExtensionsModalState, ExtensionsTab};
 
     let ActiveView::Agent(id) = app.active_view else {
         toast_session_only_slash(app, extensions_tab_slash_name(tab));
         return vec![];
     };
+    if app.external_agent {
+        let Some(cwd) = app.agents.get(&id).map(|agent| agent.session.cwd.clone()) else {
+            return vec![];
+        };
+        if let Some(agent) = app.agents.get_mut(&id) {
+            agent.agents_modal = None;
+            agent.extensions_modal = None;
+        }
+        log_event(xai_grok_telemetry::events::ExtensionsModalOpened {
+            trigger,
+            tab: tab.telemetry_tab(),
+        });
+        let tab_key = match tab {
+            ExtensionsTab::Hooks => "hooks",
+            ExtensionsTab::Plugins => "plugins",
+            ExtensionsTab::Marketplace => "marketplace",
+            ExtensionsTab::Skills => "skills",
+            ExtensionsTab::Workflows => "workflows",
+            ExtensionsTab::McpServers => "mcp",
+        };
+        return match crate::pi_resource_config::PiResourceCatalog::load(cwd)
+            .and_then(|catalog| catalog.write_ui_snapshot_file())
+        {
+            Ok(snapshot_path) => vec![Effect::MentionAction {
+                kind: "extensions_modal".to_owned(),
+                command: "__pi_extensions_modal".to_owned(),
+                query: format!("{tab_key}|{}", snapshot_path.to_string_lossy()),
+            }],
+            Err(error) => {
+                let message = format!("Extensions modal unavailable: {error:#}");
+                app.show_toast(&message);
+                vec![]
+            }
+        };
+    }
     let Some(agent) = app.agents.get_mut(&id) else {
         return vec![];
     };
@@ -485,8 +549,12 @@ pub(super) fn dispatch_open_config_agents_modal(
     let session_id = agent.session.session_id.clone();
     let active_agent = agent.session_agent_name.clone();
     // One-shot plugin discovery (same gating as `/mcp doctor` and `inspect`) so plugin-provided agents are listed alongside native ones
+    #[cfg(feature = "stock-agent")]
     let plugin_registry = xai_grok_shell::util::config::load_cli_plugin_registry(&cwd);
+    #[cfg(feature = "stock-agent")]
     let plugin_registry = (!plugin_registry.is_empty()).then_some(plugin_registry);
+    #[cfg(not(feature = "stock-agent"))]
+    let plugin_registry = None;
     let mut modal = AgentsModalState::new(
         &cwd,
         &toggle,

@@ -536,14 +536,54 @@ impl AgentView {
             if let Event::Key(key) = ev
                 && key.kind != KeyEventKind::Release
             {
+                use crate::views::goal_workspace::GoalWorkspaceTab;
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('g') | KeyCode::Char('q') => {
                         self.show_goal_detail = false;
+                    }
+                    KeyCode::Char('1') => self.goal_workspace.select(GoalWorkspaceTab::Overview),
+                    KeyCode::Char('2') => self.goal_workspace.select(GoalWorkspaceTab::Timeline),
+                    KeyCode::Char('3') => self.goal_workspace.select(GoalWorkspaceTab::Diagnostics),
+                    KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
+                        self.goal_workspace.select(self.goal_workspace.tab.next());
+                    }
+                    KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
+                        self.goal_workspace.select(self.goal_workspace.tab.previous());
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => self.goal_workspace.scroll_down(1),
+                    KeyCode::Up | KeyCode::Char('k') => self.goal_workspace.scroll_up(1),
+                    KeyCode::PageDown => self.goal_workspace.scroll_down(10),
+                    KeyCode::PageUp => self.goal_workspace.scroll_up(10),
+                    KeyCode::Home => self.goal_workspace.scroll = 0,
+                    KeyCode::End => self.goal_workspace.scroll = self.goal_workspace.max_scroll,
+                    _ => {}
+                }
+                return InputOutcome::Changed;
+            }
+            if let Event::Mouse(mouse) = ev {
+                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                    use crate::views::goal_workspace::GoalWorkspaceTab;
+                    if let Some(index) = self.goal_workspace.tab_hits.iter()
+                        .position(|rect| rect.contains((mouse.column, mouse.row).into()))
+                    {
+                        self.goal_workspace.select(match index {
+                            0 => GoalWorkspaceTab::Overview,
+                            1 => GoalWorkspaceTab::Timeline,
+                            _ => GoalWorkspaceTab::Diagnostics,
+                        });
                         return InputOutcome::Changed;
                     }
-                    _ => {
+                }
+                match mouse.kind {
+                    MouseEventKind::ScrollDown => {
+                        self.goal_workspace.scroll_down(3);
                         return InputOutcome::Changed;
                     }
+                    MouseEventKind::ScrollUp => {
+                        self.goal_workspace.scroll_up(3);
+                        return InputOutcome::Changed;
+                    }
+                    _ => {}
                 }
             }
             if let Event::Mouse(mouse) = ev
@@ -1435,24 +1475,24 @@ impl AgentView {
             }
             ActionId::ModelPicker => {
                 let command = "model";
-                if let Some(cmd) = self.prompt.slash_controller.registry().get(command) {
-                    let ctx = self.prompt.slash_controller.app_ctx(&self.session.models);
-                    if let Some(items) = cmd.suggest_args(&ctx, "")
-                        && !items.is_empty()
-                    {
-                        self.active_modal = Some(crate::views::modal::ActiveModal::ArgPicker {
-                            command: command.to_string(),
-                            args_query: String::new(),
-                            items: items.clone(),
-                            original_items: items,
-                            state: crate::views::picker::PickerState::input_active(),
-                            previous_palette: None,
-                            previous_settings: None,
-                            selection: crate::views::modal::ArgPickerSelection::RunCommand,
-                            window: crate::views::modal_window::ModalWindowState::new(),
-                        });
-                        return InputOutcome::Changed;
-                    }
+                let items = self.prompt.slash_controller.suggest_command_args(
+                    command,
+                    "",
+                    &self.session.models,
+                );
+                if !items.is_empty() {
+                    self.active_modal = Some(crate::views::modal::ActiveModal::ArgPicker {
+                        command: command.to_string(),
+                        args_query: String::new(),
+                        items: items.clone(),
+                        original_items: items,
+                        state: crate::views::picker::PickerState::input_active(),
+                        previous_palette: None,
+                        previous_settings: None,
+                        selection: crate::views::modal::ArgPickerSelection::RunCommand,
+                        window: crate::views::modal_window::ModalWindowState::new(),
+                    });
+                    return InputOutcome::Changed;
                 }
                 InputOutcome::Changed
             }
@@ -1494,8 +1534,7 @@ impl AgentView {
         }
     }
     fn open_session_picker(&mut self) -> InputOutcome {
-        self.active_modal = Some(crate::views::modal::session_picker_modal(None));
-        InputOutcome::Action(Action::FetchSessionList)
+        InputOutcome::Action(Action::ShowSessionPicker)
     }
     /// Returns `true` if the switch happened immediately, `false` if blocked.
     /// The one chokepoint for focusing the composer: with no route for its text (a child view) the prompt
@@ -2774,6 +2813,20 @@ mod fork_picker_key_tests {
                 "Enter forks from the selected entry"
             ),
             other => panic!("Enter must fork the selected message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dashboard_fork_picker_routes_selected_message_to_new_command() {
+        let mut agent = make_agent();
+        open_fork(&mut agent);
+        agent.fork_state.as_mut().unwrap().to_dashboard = true;
+        let outcome = agent.handle_input(&key(KeyCode::Enter), &ActionRegistry::defaults());
+        match outcome {
+            InputOutcome::Action(Action::ForkToDashboard(args)) => {
+                assert_eq!(args.directive.as_deref(), Some("entry-2"));
+            }
+            other => panic!("Enter must fork the selected message into dashboard, got {other:?}"),
         }
     }
 

@@ -12,7 +12,8 @@ mod types;
 pub mod verb_group;
 
 pub use layout::compute_paint_window;
-pub use timeline::{TimelineEntry, TimelineMarker, TimelineMarkerKind};
+pub use timeline::{TimelineEntry, TimelineMarker, TimelineMarkerKind, TimelineTool};
+pub(crate) use timeline::TimelineFileSummary;
 pub use types::*;
 
 pub(crate) use layout::ScrollAnchor;
@@ -66,6 +67,10 @@ pub struct ScrollbackState {
 
     /// Next entry ID to assign.
     next_id: u64,
+    timeline_branch: u64,
+    timeline_cache: std::cell::RefCell<Option<timeline::MarkerCache>>,
+    timeline_hidden_tools: IndexMap<String, timeline::HiddenTimelineTool>,
+    timeline_spawn_anchors: std::collections::HashMap<String, EntryId>,
 
     /// Set of currently running entry IDs.
     /// Used for O(running) iteration in tick_running().
@@ -147,6 +152,14 @@ pub struct ScrollbackState {
     /// The turn that armed the pin has finished.
     /// Midstream overflow still chases the tail; after this, a remeasure or terminal marker must not.
     pin_reserve_after_turn: bool,
+
+    /// High-water content height held while `ThinkingStreamMode::HeightHold` is active during a turn.
+    /// Prevents scrollback height and scrollbar from snapping backward when a streaming thinking block
+    /// collapses or folds into a verb group; subsequent tool calls consume the reserve naturally.
+    thinking_hold_floor: usize,
+
+    /// Extra virtual bottom rows currently added to `total_height` by [`Self::thinking_hold_floor`].
+    thinking_hold_pad: usize,
 
     // Selection
     /// Currently selected entry index.
@@ -253,6 +266,10 @@ impl ScrollbackState {
         Self {
             entries: IndexMap::new(),
             next_id: 1, // Start at 1 so 0 can be a sentinel
+            timeline_branch: timeline::next_branch_id(),
+            timeline_cache: Default::default(),
+            timeline_hidden_tools: IndexMap::new(),
+            timeline_spawn_anchors: Default::default(),
             running: HashSet::new(),
             flashing: Vec::new(),
             dirty_heights: HashSet::new(),
@@ -272,6 +289,8 @@ impl ScrollbackState {
             pin_reserve_target: None,
             pin_reserve_prompt_id: None,
             pin_reserve_after_turn: false,
+            thinking_hold_floor: 0,
+            thinking_hold_pad: 0,
             selected: None,
             selection_box: None,
             turns: Vec::new(),
@@ -382,6 +401,9 @@ impl ScrollbackState {
             tail.next_id >= self.next_id,
             "append_entries_from requires a fresh_continuation sibling (shared id space)"
         );
+        self.mark_timeline_dirty(self.entries.len());
+        self.timeline_hidden_tools.extend(tail.timeline_hidden_tools);
+        self.timeline_spawn_anchors.extend(tail.timeline_spawn_anchors);
         self.entries.extend(tail.entries);
         self.running.extend(tail.running);
         self.dirty_heights.extend(tail.dirty_heights);
@@ -612,6 +634,7 @@ impl ScrollbackState {
             self.running.insert(id);
         }
 
+        self.mark_timeline_dirty(self.entries.len());
         self.entries.insert(id, entry);
         if self.batch_depth == 0 {
             self.rebuild_turns();
@@ -621,9 +644,7 @@ impl ScrollbackState {
             if !self.extend_layout_cache_with_new_entry(new_idx) {
                 self.gaps_may_be_dirty = true;
                 self.invalidate_layout_cache();
-            } else if self.appearance.scrollback.display.group_max_visible > 0
-                || crate::appearance::cache::load_group_tool_verbs()
-            {
+            } else {
                 // A groupable, collapsed new entry may extend a group past the truncation threshold, or start or grow a foldable verb-group run
                 // The verb fold is gated on `group_tool_verbs`, independent of the truncation threshold
                 // Mark both dirty so prepare_layout Case 2 fires (Case 3 doesn't check gaps_may_be_dirty)
@@ -677,6 +698,7 @@ impl ScrollbackState {
         if entry.is_running {
             self.running.insert(id);
         }
+        self.mark_timeline_dirty(index);
         self.entries.shift_insert(index, id, entry);
 
         if let Some(selected) = self.selected.as_mut()
@@ -703,11 +725,9 @@ impl ScrollbackState {
             && entry.display_mode == DisplayMode::Collapsed
         {
             entry.display_mode = edit_default_display_mode(
-                self.appearance
-                    .scrollback
-                    .blocks
-                    .edit
-                    .effective_expanded(crate::appearance::cache::load_collapsed_edit_blocks()),
+                self.appearance.scrollback.blocks.edit.effective_expanded(
+                    crate::appearance::cache::load_tool_call_density().edits_collapsed(),
+                ),
                 edit,
             );
         }
@@ -720,9 +740,20 @@ impl ScrollbackState {
         let Some(removed_index) = self.entries.get_index_of(&id) else {
             return false;
         };
+        if self
+            .entries
+            .get(&id)
+            .is_some_and(|e| matches!(e.block, RenderBlock::Thinking(_)))
+        {
+            self.capture_thinking_hold_floor();
+        }
         // Anchor the viewport top before the removal shifts indices, then re-point it at the survivor if this removal deleted its entry
         self.arm_structural_scroll_anchor();
+        self.mark_timeline_dirty(removed_index);
         self.entries.shift_remove(&id);
+        self.timeline_hidden_tools
+            .retain(|_, tool| tool.anchor != id);
+        self.timeline_spawn_anchors.retain(|_, anchor| *anchor != id);
         self.migrate_structural_anchor_past_removal(id, removed_index);
         self.running.remove(&id);
         self.dirty_heights.remove(&id);
@@ -747,6 +778,7 @@ impl ScrollbackState {
     }
 
     pub fn remove_from(&mut self, index: usize) -> Vec<ScrollbackEntry> {
+        self.mark_timeline_dirty(index);
         // Anchor a viewport parked above the cut; pruned below if the anchored entry itself is in the removed tail
         self.arm_structural_scroll_anchor();
         let mut removed = Vec::new();
@@ -770,6 +802,9 @@ impl ScrollbackState {
         // Clamp the minimal-mode commit cursor: `remove_from` (rewind / trailing auth-error strip) pops the tail
         // That could otherwise leave the cursor past the end and silently skip future commits
         self.commit_scan_cursor = self.commit_scan_cursor.min(self.entries.len());
+        self.timeline_hidden_tools
+            .retain(|_, tool| self.entries.contains_key(&tool.anchor));
+        self.timeline_spawn_anchors.retain(|_, anchor| self.entries.contains_key(anchor));
         self.rebuild_turns();
         self.gaps_may_be_dirty = true;
         self.invalidate_layout_cache();
@@ -919,6 +954,10 @@ impl ScrollbackState {
 
     /// Clear all entries.
     pub fn clear(&mut self) {
+        self.invalidate_timeline_branch();
+        *self.timeline_cache.get_mut() = None;
+        self.timeline_hidden_tools.clear();
+        self.timeline_spawn_anchors.clear();
         self.entries.clear();
         self.running.clear();
         self.flashing.clear();
@@ -936,6 +975,8 @@ impl ScrollbackState {
         self.pin_reserve_target = None;
         self.pin_reserve_prompt_id = None;
         self.pin_reserve_after_turn = false;
+        self.thinking_hold_floor = 0;
+        self.thinking_hold_pad = 0;
         self.commit_scan_cursor = 0;
         self.commit_expand_ring.clear();
         self.invalidate_layout_cache();
@@ -1001,7 +1042,8 @@ impl ScrollbackState {
 
     /// Get entry by index mutably.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut ScrollbackEntry> {
-        self.entries.get_index_mut(index).map(|(_, v)| v)
+        let id = *self.entries.get_index(index)?.0;
+        self.get_by_id_mut(id)
     }
 
     /// Get the last entry.
@@ -1062,7 +1104,98 @@ impl ScrollbackState {
     /// O(1) average via IndexMap.
     /// Returns None if the entry doesn't exist (was removed or ID is invalid).
     pub fn get_by_id_mut(&mut self, id: EntryId) -> Option<&mut ScrollbackEntry> {
-        self.entries.get_mut(&id)
+        let (index, _, entry) = self.entries.get_full(&id)?;
+        if matches!(entry.block, RenderBlock::UserPrompt(_) | RenderBlock::SessionEvent(_) | RenderBlock::ToolCall(_))
+            || !entry.tool_traces.is_empty()
+        {
+            self.mark_timeline_dirty(index);
+        }
+        self.entries.get_index_mut(index).map(|(_, entry)| entry)
+    }
+
+    /// Attach hook data to a tool-call entry and rebuild structural grouping.
+    #[cfg(test)]
+    pub(crate) fn attach_hooks(
+        &mut self,
+        id: EntryId,
+        phase: super::blocks::tool::HookPhase,
+        hook_entries: Vec<super::blocks::tool::HookRunEntry>,
+    ) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            let data = entry.hook_data.get_or_insert_with(Default::default);
+            match phase {
+                super::blocks::tool::HookPhase::Pre => data.pre_hooks = hook_entries,
+                super::blocks::tool::HookPhase::Post => data.post_hooks = hook_entries,
+            }
+            entry.invalidate_cache();
+            self.mark_structurally_dirty(id);
+        }
+    }
+
+    /// Find the latest terminal-turn marker that can accept a stop-hook batch.
+    /// Unstamped batches are positional (tail-only); stamped batches must match
+    /// the marker's prompt id. A duplicate event name is never merged twice.
+    #[cfg(test)]
+    pub(crate) fn latest_turn_marker_accepting(
+        &self,
+        event_name: &str,
+        batch_prompt_id: Option<&str>,
+    ) -> Option<EntryId> {
+        for (position_from_tail, (id, entry)) in self.entries.iter().rev().enumerate() {
+            let RenderBlock::SessionEvent(block) = &entry.block else {
+                continue;
+            };
+            if !block.event.is_turn_terminal() {
+                continue;
+            }
+            if block.stop_hooks.iter().any(|(name, _)| name == event_name) {
+                return None;
+            }
+            let accept = match (batch_prompt_id, block.prompt_id.as_deref()) {
+                (Some(batch), Some(marker)) => batch == marker,
+                (Some(_), None) => false,
+                (None, _) => position_from_tail == 0,
+            };
+            return accept.then_some(*id);
+        }
+        None
+    }
+
+    /// Merge a stop-hook batch into its terminal-turn marker. Re-check the
+    /// attribution at mutation time so a stale caller cannot attach it to a
+    /// different turn.
+    #[cfg(test)]
+    pub(crate) fn attach_stop_hooks_to_marker(
+        &mut self,
+        id: EntryId,
+        event_name: String,
+        hook_entries: Vec<super::blocks::tool::HookRunEntry>,
+        batch_prompt_id: Option<&str>,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        let RenderBlock::SessionEvent(block) = &mut entry.block else {
+            return false;
+        };
+        if !block.event.is_turn_terminal() {
+            return false;
+        }
+        let attributable = match (batch_prompt_id, block.prompt_id.as_deref()) {
+            (Some(batch), Some(marker)) => batch == marker,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        if !attributable || block.stop_hooks.iter().any(|(name, _)| name == &event_name) {
+            return false;
+        }
+        block.stop_hooks.push((event_name, hook_entries));
+        if !entry.display_mode_pinned {
+            entry.display_mode = DisplayMode::Collapsed;
+        }
+        entry.invalidate_cache();
+        self.mark_structurally_dirty(id);
+        true
     }
 
     /// The escalation fires only on that rising edge, so a user's collapse of an already-untrusted block sticks. A row
@@ -1075,12 +1208,9 @@ impl ScrollbackState {
         started_at: Option<Instant>,
     ) -> bool {
         let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
-        let expanded_by_default = self
-            .appearance
-            .scrollback
-            .blocks
-            .edit
-            .effective_expanded(crate::appearance::cache::load_collapsed_edit_blocks());
+        let expanded_by_default = self.appearance.scrollback.blocks.edit.effective_expanded(
+            crate::appearance::cache::load_tool_call_density().edits_collapsed(),
+        );
         let Some(entry) = self.entries.get_mut(&entry_id) else {
             return false;
         };
@@ -1090,24 +1220,36 @@ impl ScrollbackState {
             new_tc.set_started_at(Some(t));
         }
         let kind_changed = verb_group::verb_group_kind_changed(&entry.block, &block);
-        let (is_same_kind, untrusted_rising) = match (&entry.block, &block) {
+        let (is_same_kind, untrusted_rising, untrusted_falling) = match (&entry.block, &block) {
             (
                 RenderBlock::ToolCall(ToolCallBlock::Edit(old)),
                 RenderBlock::ToolCall(ToolCallBlock::Edit(new)),
             ) => (
                 true,
                 new.is_success() && new.summary_untrusted && !old.summary_untrusted,
+                old.summary_untrusted && !new.summary_untrusted,
             ),
             (RenderBlock::ToolCall(old), RenderBlock::ToolCall(new)) => (
                 std::mem::discriminant(old) == std::mem::discriminant(new),
                 false,
+                false,
             ),
-            _ => (false, false),
+            _ => (false, false, false),
         };
         entry.block = block;
         if is_same_kind {
-            if untrusted_rising && !(respect_manual_folds && entry.display_mode_pinned) {
+            let pinned = respect_manual_folds && entry.display_mode_pinned;
+            if untrusted_rising && !pinned {
                 entry.display_mode = DisplayMode::Expanded;
+            } else if untrusted_falling && !pinned && entry.display_mode == DisplayMode::Expanded {
+                // The summary became trustworthy (canonical args landed after a
+                // title-fallback preview): re-apply the materialize policy so a
+                // preview-time untrusted expand does not stick. A row the user
+                // folded stays folded; an Expanded row that the policy also
+                // wants Expanded is a no-op.
+                if let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block {
+                    entry.display_mode = edit_default_display_mode(expanded_by_default, edit);
+                }
             }
         } else if respect_manual_folds && entry.display_mode_pinned {
             tracing::debug!(
@@ -1136,25 +1278,177 @@ impl ScrollbackState {
         true
     }
 
-    /// Entries still on their old policy default re-materialize under the new one.
-    /// Flag off to on collapses rows open only because `expanded_by_default` was `Some(true)`.
-    /// `Some(false)` is collapsed on both sides, so that walk no-ops.
-    pub fn apply_collapsed_edit_blocks_flip(&mut self, old_flag: bool, new_flag: bool) {
+    /// Re-materialize Edit and Execute rows still sitting on the previous density
+    /// default, so switching level is visible on the existing transcript. Rows the
+    /// user folded or expanded by hand keep their mode, as does an explicit
+    /// pager.toml `expanded_by_default` pin.
+    pub fn apply_tool_call_density_flip(
+        &mut self,
+        old: crate::appearance::cache::ToolCallDensity,
+        new: crate::appearance::cache::ToolCallDensity,
+    ) {
+        if old == new {
+            return;
+        }
         let edit_cfg = &self.appearance.scrollback.blocks.edit;
-        let old_expanded = edit_cfg.effective_expanded(old_flag);
-        let new_expanded = edit_cfg.effective_expanded(new_flag);
+        let old_expanded = edit_cfg.effective_expanded(old.edits_collapsed());
+        let new_expanded = edit_cfg.effective_expanded(new.edits_collapsed());
         let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
-        if old_expanded != new_expanded {
-            for entry in self.entries.values_mut() {
-                let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block else {
-                    continue;
-                };
-                if respect_manual_folds && entry.display_mode_pinned {
-                    continue;
-                }
-                if entry.display_mode == edit_default_display_mode(old_expanded, edit) {
+        let shells_changed = old.shells_collapsed() != new.shells_collapsed();
+        let old_shell_mode = shell_density_default_mode(old.shells_collapsed());
+        let new_shell_mode = shell_density_default_mode(new.shells_collapsed());
+
+        for entry in self.entries.values_mut() {
+            if respect_manual_folds && entry.display_mode_pinned {
+                continue;
+            }
+            if let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block {
+                if old_expanded != new_expanded
+                    && entry.display_mode == edit_default_display_mode(old_expanded, edit)
+                {
                     entry.display_mode = edit_default_display_mode(new_expanded, edit);
                 }
+            } else if shells_changed
+                && matches!(
+                    entry.block,
+                    RenderBlock::ToolCall(ToolCallBlock::Execute(_))
+                )
+                && entry.display_mode == old_shell_mode
+            {
+                entry.display_mode = new_shell_mode;
+            }
+        }
+        self.clear_group_expansion();
+        self.invalidate_heights();
+    }
+
+    /// Re-materialize running thinking blocks when the collapse flag flips.
+    ///
+    /// A running thinking block's mode comes from its default mode (which the flag decides),
+    /// while a finished one comes from the sticky `thinking_display_mode` (Ctrl+E). Only the
+    /// running blocks are re-materialized here, so flipping the flag never overrides a
+    /// finished block's fold state or a block the user expanded by hand.
+    pub fn apply_collapse_thinking_blocks_flip(&mut self, new_flag: bool) {
+        let new_mode = if new_flag {
+            DisplayMode::Collapsed
+        } else {
+            DisplayMode::Truncated
+        };
+        for entry in self.entries.values_mut() {
+            if !matches!(&entry.block, RenderBlock::Thinking(_)) {
+                continue;
+            }
+            if !entry.is_running {
+                continue;
+            }
+            if entry.display_mode_pinned {
+                continue;
+            }
+            if entry.display_mode == DisplayMode::Expanded {
+                // The user expanded this one by hand; leave it open.
+                continue;
+            }
+            entry.display_mode = new_mode;
+        }
+        self.clear_group_expansion();
+        self.invalidate_heights();
+    }
+
+    /// Record the current unpadded content height as a floor before a thinking block collapses or is removed
+    /// under `ThinkingStreamMode::HeightHold`, so the scrollback does not snap back down mid-turn.
+    pub(super) fn capture_thinking_hold_floor(&mut self) {
+        if crate::appearance::cache::load_thinking_stream_mode()
+            != crate::appearance::cache::ThinkingStreamMode::HeightHold
+        {
+            return;
+        }
+        let current_effective = self.total_height.saturating_sub(self.pin_reserve_pad);
+        self.thinking_hold_floor = self.thinking_hold_floor.max(current_effective);
+    }
+
+    /// Virtual bottom padding needed to hold `thinking_hold_floor` above `content_height`.
+    pub(super) fn thinking_hold_pad_rows(&self, content_height: usize) -> usize {
+        if crate::appearance::cache::load_thinking_stream_mode()
+            != crate::appearance::cache::ThinkingStreamMode::HeightHold
+        {
+            return 0;
+        }
+        self.thinking_hold_floor.saturating_sub(content_height)
+    }
+
+    /// Release any held thinking-collapse reserve (called when a turn finishes or mode switches away).
+    pub(super) fn release_thinking_hold(&mut self) {
+        if self.thinking_hold_floor == 0 && self.thinking_hold_pad == 0 {
+            return;
+        }
+        self.thinking_hold_floor = 0;
+        if self.layout_cache.is_some() {
+            self.compute_total_height_from_cache();
+        } else {
+            self.total_height = self.total_height.saturating_sub(self.thinking_hold_pad);
+            self.thinking_hold_pad = 0;
+        }
+        if self.follow_mode {
+            self.follow_scroll_to_bottom();
+        } else {
+            self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
+        }
+    }
+
+    /// Apply a live switch of `[ui].thinking_stream_mode` to running thinking blocks and any held reserve.
+    pub fn apply_thinking_stream_mode_flip(
+        &mut self,
+        new_mode: crate::appearance::cache::ThinkingStreamMode,
+    ) {
+        if new_mode != crate::appearance::cache::ThinkingStreamMode::HeightHold {
+            self.release_thinking_hold();
+        }
+        let mut invalidated = false;
+        for (&id, entry) in &mut self.entries {
+            if matches!(&entry.block, RenderBlock::Thinking(_)) && entry.is_running {
+                entry.invalidate_cache();
+                self.dirty_heights.insert(id);
+                invalidated = true;
+            }
+        }
+        if invalidated {
+            self.gaps_may_be_dirty = true;
+            self.bump_content_generation();
+        }
+    }
+
+    /// Re-materialize only Code Mode cards still using the previous default mode.
+    /// Manual modes are pinned when they would otherwise become indistinguishable from the new default.
+    pub fn apply_codemode_expanded_by_default_flip(&mut self, old_flag: bool, new_flag: bool) {
+        let old_mode = if old_flag {
+            DisplayMode::Expanded
+        } else {
+            DisplayMode::Truncated
+        };
+        let new_mode = if new_flag {
+            DisplayMode::Expanded
+        } else {
+            DisplayMode::Truncated
+        };
+        if old_mode == new_mode {
+            return;
+        }
+        for entry in self.entries.values_mut() {
+            if !matches!(
+                &entry.block,
+                RenderBlock::ToolCall(ToolCallBlock::Codemode(_))
+            ) {
+                continue;
+            }
+            if entry.display_mode_pinned {
+                continue;
+            }
+            if entry.display_mode == new_mode {
+                // A non-default mode is a manual choice. Pin it now so a later
+                // setting flip cannot mistake it for the then-current default.
+                entry.display_mode_pinned = true;
+            } else if entry.display_mode == old_mode {
+                entry.display_mode = new_mode;
             }
         }
         self.clear_group_expansion();
@@ -1201,6 +1495,7 @@ impl ScrollbackState {
 
     /// Mark every running entry finished. `finish_turn` alone would leave them animating forever.
     pub(crate) fn finish_all_running(&mut self) {
+        self.settle_hidden_timeline_tools();
         let ids: Vec<EntryId> = self.running.iter().copied().collect();
         for id in ids {
             self.finish_running(id);
@@ -1225,6 +1520,13 @@ impl ScrollbackState {
         }
         let thinking_mode = self.thinking_display_mode;
         let respect_manual_folds = self.appearance.scrollback.scroll.respect_manual_folds;
+        if self
+            .entries
+            .get(&id)
+            .is_some_and(|e| matches!(e.block, RenderBlock::Thinking(_)))
+        {
+            self.capture_thinking_hold_floor();
+        }
         if let Some(entry) = self.get_by_id_mut(id) {
             entry.is_running = false;
             entry.finished_at = Some(Instant::now());
@@ -1337,12 +1639,9 @@ impl ScrollbackState {
         if !self.permission_opened.remove(&id) {
             return;
         }
-        let expanded_by_default = self
-            .appearance
-            .scrollback
-            .blocks
-            .edit
-            .effective_expanded(crate::appearance::cache::load_collapsed_edit_blocks());
+        let expanded_by_default = self.appearance.scrollback.blocks.edit.effective_expanded(
+            crate::appearance::cache::load_tool_call_density().edits_collapsed(),
+        );
         let Some(entry) = self.get_by_id_mut(id) else {
             return;
         };
@@ -1468,6 +1767,8 @@ impl ScrollbackState {
             let has_targeted_dirty =
                 !self.dirty_heights.is_empty() && self.dirty_heights.len() < self.entries.len();
             if width_changed {
+                self.thinking_hold_floor = 0;
+                self.thinking_hold_pad = 0;
                 for entry in self.entries.values_mut() {
                     entry.invalidate_width_caches();
                 }
@@ -1592,10 +1893,15 @@ impl ScrollbackState {
                     self.shift_pin_reserve_target_for_changes(&changes);
                     let total_delta = self.patch_virtual_y_for_dirty(&changes);
                     // Streamed growth must shrink the reserve rather than inflate max_offset.
-                    let content = self.total_height.saturating_sub(self.pin_reserve_pad);
+                    let content = self
+                        .total_height
+                        .saturating_sub(self.pin_reserve_pad)
+                        .saturating_sub(self.thinking_hold_pad);
                     let new_content = (content as i64 + total_delta as i64).max(0) as usize;
-                    self.pin_reserve_pad = self.pin_reserve_pad_rows(new_content);
-                    self.total_height = new_content.saturating_add(self.pin_reserve_pad);
+                    self.thinking_hold_pad = self.thinking_hold_pad_rows(new_content);
+                    let held_content = new_content.saturating_add(self.thinking_hold_pad);
+                    self.pin_reserve_pad = self.pin_reserve_pad_rows(held_content);
+                    self.total_height = held_content.saturating_add(self.pin_reserve_pad);
                 }
             } else if self.gaps_may_be_dirty {
                 // Heights didn't change, but structural state is dirty (e.g., a new entry was pushed that extends a group needing truncation)
@@ -1728,7 +2034,7 @@ impl ScrollbackState {
 
     /// Get mutable reference to an entry.
     pub fn entry_mut(&mut self, index: usize) -> Option<&mut ScrollbackEntry> {
-        self.entries.get_index_mut(index).map(|(_, v)| v)
+        self.get_mut(index)
     }
 
     /// Whether group truncation replaces or hides this entry's content at the current layout (a "N more" header, or a hidden member at height 0).
@@ -1769,6 +2075,16 @@ impl ScrollbackState {
 /// Display mode a freshly materialized Edit block adopts (fresh `push`, or a kind upgrade in `replace_tool_block`).
 /// Failed edits collapse; summaries the one-liner can't truthfully compress expand. Otherwise the effective
 /// expanded default (`EditBlockConfig::effective_expanded`) decides.
+/// The density-owned default mode for a shell row: one-line at every level below
+/// Detailed, output preview at Detailed.
+fn shell_density_default_mode(shells_collapsed: bool) -> DisplayMode {
+    if shells_collapsed {
+        DisplayMode::Collapsed
+    } else {
+        DisplayMode::Truncated
+    }
+}
+
 fn edit_default_display_mode(expanded_by_default: bool, edit: &EditToolCallBlock) -> DisplayMode {
     if edit.is_success() && (edit.summary_untrusted || expanded_by_default) {
         DisplayMode::Expanded
@@ -2109,6 +2425,69 @@ mod tests {
         .unwrap();
     }
 
+    /// An untrusted-summary preview expands past the collapse override; when the
+    /// canonical call makes the summary trustworthy, the materialize policy runs
+    /// again so the preview-time expand does not stick. A user's pinned fold
+    /// (respect_manual_folds) is left alone.
+    #[test]
+    fn replace_tool_block_untrusted_falling_edge_reapplies_default() {
+        let mut state = edit_state(false);
+        let id = state.push_block(edit_block(
+            EditToolCallBlock::new("write", vec![]).with_untrusted_summary(),
+        ));
+        assert_eq!(
+            state.get_by_id(id).unwrap().display_mode,
+            DisplayMode::Expanded,
+            "untrusted summary expands past the collapse override"
+        );
+
+        assert!(state.replace_tool_block(
+            id,
+            edit_block(EditToolCallBlock::new("f.rs", vec![])),
+            None
+        ));
+        assert_eq!(
+            state.get_by_id(id).unwrap().display_mode,
+            DisplayMode::Collapsed,
+            "trustworthy summary re-applies the collapse default"
+        );
+
+        // The rising edge already expanded it; a second trustworthy swap is a no-op.
+        assert!(state.replace_tool_block(
+            id,
+            edit_block(EditToolCallBlock::new("f.rs", vec![])),
+            None
+        ));
+        assert_eq!(
+            state.get_by_id(id).unwrap().display_mode,
+            DisplayMode::Collapsed
+        );
+
+        // A pinned manual expand survives the falling edge: the policy must not
+        // re-materialize a row the user explicitly opened.
+        let mut state = edit_state(false);
+        {
+            let mut appearance = crate::appearance::AppearanceConfig::default();
+            appearance.scrollback.blocks.edit.expanded_by_default = Some(false);
+            appearance.scrollback.scroll.respect_manual_folds = true;
+            state.set_appearance(appearance);
+        }
+        let id = state.push_block(edit_block(
+            EditToolCallBlock::new("write", vec![]).with_untrusted_summary(),
+        ));
+        state.get_by_id_mut(id).unwrap().display_mode_pinned = true;
+        assert!(state.replace_tool_block(
+            id,
+            edit_block(EditToolCallBlock::new("f.rs", vec![])),
+            None
+        ));
+        assert_eq!(
+            state.get_by_id(id).unwrap().display_mode,
+            DisplayMode::Expanded,
+            "a pinned expand is never re-materialized by the falling edge"
+        );
+    }
+
     /// Expanded Edit/Write diffs in the viewport drive the live-turn paint
     /// throttle (see `AppView::tick` / `tick_demand`). Collapsed or empty
     /// edits must not trip it; off-screen expanded ones are ignored once a
@@ -2339,6 +2718,9 @@ mod tests {
     #[test]
     fn replace_tool_block_execute_same_kind_preserves_mode() {
         use crate::scrollback::blocks::tool::ExecuteToolCallBlock;
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+        );
 
         let mut state = ScrollbackState::new();
         let id = state.push_block(RenderBlock::tool_call("Other", "pending", true));
@@ -2428,7 +2810,10 @@ mod tests {
             "Search completion must not snap a user expand shut"
         );
 
-        // bash_mode: Truncated progress stays Truncated (no snap-open); finish still expands
+        // User ! bash at Detailed: Truncated progress stays Truncated (no snap-open); finish still expands
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::Detailed,
+        );
         let bash = |output: Option<&str>| {
             let mut b = ExecuteToolCallBlock::new("pytest");
             b.bash_mode = true;
@@ -2457,51 +2842,62 @@ mod tests {
             DisplayMode::Expanded,
             "bash finish must still expand from preserved Truncated"
         );
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+        );
     }
 
-    /// With the pager.toml shape keys unset (the shipped default), the shell-owned `collapsed_edit_blocks` flag decides
-    /// materialization. On means the collapsed one-liner, off means the legacy expanded diff. Untrusted summaries still
-    /// escape the collapse. Spawned thread: the cache is a sticky thread-local seeded explicitly here.
+    /// With the pager.toml shape keys unset (the shipped default), the live
+    /// `tool_call_density` decides materialization: levels past Diff focus collapse
+    /// Edits to the one-liner, the first two keep the expanded diff. Untrusted
+    /// summaries still escape the collapse. Spawned thread: the cache is a sticky
+    /// thread-local seeded explicitly here.
     #[test]
-    fn push_defaults_follow_collapsed_edit_blocks_flag_when_shape_unset() {
+    fn push_defaults_follow_tool_call_density_when_shape_unset() {
         std::thread::spawn(|| {
             let ok = || EditToolCallBlock::new("f.rs", vec![]);
 
-            crate::appearance::cache::set_collapsed_edit_blocks(true);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
             let mut state = ScrollbackState::new();
             let id = state.push_block(edit_block(ok()));
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Collapsed,
-                "flag on collapses fresh Edits"
+                "a compact level collapses fresh Edits"
             );
             let id = state.push_block(edit_block(ok().with_untrusted_summary()));
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Expanded,
-                "untrusted summaries expand even with the flag on"
+                "untrusted summaries expand even on a compact level"
             );
 
-            crate::appearance::cache::set_collapsed_edit_blocks(false);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+            );
             let mut state = ScrollbackState::new();
             let id = state.push_block(edit_block(ok()));
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Expanded,
-                "flag off keeps the legacy expanded-diff default"
+                "Detailed keeps the expanded-diff default"
             );
         })
         .join()
         .unwrap();
     }
 
-    /// A live flag flip re-materializes only entries still on their old policy default.
-    /// A user gesture away from that default survives. Flag off to on collapses a row open only because
+    /// A live density flip re-materializes only entries still on their old policy default.
+    /// A user gesture away from that default survives. Detailed to compact collapses a row open only because
     /// `expanded_by_default` was `Some(true)`. An explicit false stays collapsed across the flip.
     #[test]
-    fn collapsed_edit_blocks_flip_rematerializes_only_default_entries() {
+    fn tool_call_density_flip_rematerializes_only_default_entries() {
         std::thread::spawn(|| {
-            crate::appearance::cache::set_collapsed_edit_blocks(false);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+            );
             let mut state = ScrollbackState::new();
             let plain = state.push_block(edit_block(EditToolCallBlock::new("a.rs", vec![])));
             let failed = state.push_block(edit_block(
@@ -2517,8 +2913,13 @@ mod tests {
                 .unwrap()
                 .set_display_mode(DisplayMode::Expanded);
 
-            crate::appearance::cache::set_collapsed_edit_blocks(true);
-            state.apply_collapsed_edit_blocks_flip(false, true);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
+            state.apply_tool_call_density_flip(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
             assert_eq!(
                 state.get_by_id(plain).unwrap().display_mode,
                 DisplayMode::Collapsed,
@@ -2530,36 +2931,154 @@ mod tests {
                 "user gesture must survive the flip"
             );
 
-            crate::appearance::cache::set_collapsed_edit_blocks(false);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+            );
             let mut state = edit_state(true);
             let id = state.push_block(edit_block(EditToolCallBlock::new("c.rs", vec![])));
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Expanded,
-                "flag off + expanded_by_default Some(true) starts expanded"
+                "Detailed + expanded_by_default Some(true) starts expanded"
             );
-            crate::appearance::cache::set_collapsed_edit_blocks(true);
-            state.apply_collapsed_edit_blocks_flip(false, true);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
+            state.apply_tool_call_density_flip(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Collapsed,
-                "flag on must collapse a row open only because expanded_by_default was Some(true)"
+                "compact density must collapse a row open only because expanded_by_default was Some(true)"
             );
 
             // Explicit false is collapsed on both sides, so the flip leaves the row alone.
-            crate::appearance::cache::set_collapsed_edit_blocks(false);
+            crate::appearance::cache::set_tool_call_density(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+            );
             let mut state = edit_state(false);
             let id = state.push_block(edit_block(EditToolCallBlock::new("d.rs", vec![])));
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Collapsed,
-                "flag off + Some(false) starts collapsed"
+                "Detailed + Some(false) starts collapsed"
             );
-            state.apply_collapsed_edit_blocks_flip(false, true);
+            state.apply_tool_call_density_flip(
+                crate::appearance::cache::ToolCallDensity::Detailed,
+                crate::appearance::cache::ToolCallDensity::CompactUngrouped,
+            );
             assert_eq!(
                 state.get_by_id(id).unwrap().display_mode,
                 DisplayMode::Collapsed,
                 "explicit false stays collapsed when the flag turns on"
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn codemode_expansion_flip_updates_defaults_but_preserves_pinned_modes() {
+        std::thread::spawn(|| {
+            use crate::scrollback::blocks::tool::CodemodeToolCallBlock;
+
+            crate::appearance::cache::set_codemode_expanded_by_default(false);
+            let mut state = ScrollbackState::new();
+            state.set_appearance(crate::appearance::AppearanceConfig::default());
+
+            let default_id = state.push_block(RenderBlock::ToolCall(ToolCallBlock::Codemode(
+                CodemodeToolCallBlock::new("return 1;"),
+            )));
+            let collapsed_id = state.push_block(RenderBlock::ToolCall(ToolCallBlock::Codemode(
+                CodemodeToolCallBlock::new("return 2;"),
+            )));
+            let expanded_id = state.push_block(RenderBlock::ToolCall(ToolCallBlock::Codemode(
+                CodemodeToolCallBlock::new("return 3;"),
+            )));
+            state
+                .get_by_id_mut(collapsed_id)
+                .unwrap()
+                .set_display_mode(DisplayMode::Collapsed);
+            state
+                .get_by_id_mut(expanded_id)
+                .unwrap()
+                .set_display_mode(DisplayMode::Expanded);
+
+            assert_eq!(
+                state.get_by_id(default_id).unwrap().display_mode,
+                DisplayMode::Truncated
+            );
+            crate::appearance::cache::set_codemode_expanded_by_default(true);
+            state.apply_codemode_expanded_by_default_flip(false, true);
+            assert_eq!(
+                state.get_by_id(default_id).unwrap().display_mode,
+                DisplayMode::Expanded,
+                "an entry still on the old default follows the new setting"
+            );
+            assert_eq!(
+                state.get_by_id(collapsed_id).unwrap().display_mode,
+                DisplayMode::Collapsed,
+                "a manually collapsed card remains collapsed"
+            );
+            assert_eq!(
+                state.get_by_id(expanded_id).unwrap().display_mode,
+                DisplayMode::Expanded,
+                "a manually expanded card remains expanded"
+            );
+            assert!(
+                state.get_by_id(expanded_id).unwrap().display_mode_pinned,
+                "a manual mode that matches the new default is pinned for later flips"
+            );
+
+            crate::appearance::cache::set_codemode_expanded_by_default(false);
+            state.apply_codemode_expanded_by_default_flip(true, false);
+            assert_eq!(
+                state.get_by_id(default_id).unwrap().display_mode,
+                DisplayMode::Truncated,
+                "turning the setting off restores the truncated default"
+            );
+            assert_eq!(
+                state.get_by_id(collapsed_id).unwrap().display_mode,
+                DisplayMode::Collapsed
+            );
+            assert_eq!(
+                state.get_by_id(expanded_id).unwrap().display_mode,
+                DisplayMode::Expanded
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn manual_codemode_fold_is_pinned_even_when_manual_fold_policy_is_off() {
+        std::thread::spawn(|| {
+            use crate::scrollback::blocks::tool::CodemodeToolCallBlock;
+
+            crate::appearance::cache::set_codemode_expanded_by_default(true);
+            let mut state = ScrollbackState::new();
+            let id = state.push_block(RenderBlock::ToolCall(ToolCallBlock::Codemode(
+                CodemodeToolCallBlock::new("return 1;"),
+            )));
+            state.selected = state.entries.get_index_of(&id);
+
+            state.collapse_selected();
+            assert!(state.get_by_id(id).unwrap().display_mode_pinned);
+            state.expand_selected();
+            assert_eq!(
+                state.get_by_id(id).unwrap().display_mode,
+                DisplayMode::Expanded
+            );
+            assert!(state.get_by_id(id).unwrap().display_mode_pinned);
+
+            crate::appearance::cache::set_codemode_expanded_by_default(false);
+            state.apply_codemode_expanded_by_default_flip(true, false);
+            assert_eq!(
+                state.get_by_id(id).unwrap().display_mode,
+                DisplayMode::Expanded,
+                "a manual expansion made while ON stays expanded after turning the default off"
             );
         })
         .join()

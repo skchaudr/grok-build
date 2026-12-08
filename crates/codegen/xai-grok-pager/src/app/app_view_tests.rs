@@ -1,3 +1,4 @@
+#![allow(clippy::indexing_slicing)]
 use super::*;
 use crate::acp::model_state::ModelState;
 use crate::acp::tracker::AcpUpdateTracker;
@@ -89,6 +90,7 @@ pub(crate) fn test_app() -> AppView {
         current_ui: xai_grok_shell::agent::config::UiConfig::default(),
         status_line: Default::default(),
         cwd: std::path::PathBuf::from("/tmp"),
+        session_dir: None,
         cwd_has_git_ancestor: false,
         acp_tx: tx,
         scratch: crate::scrollback::render::ScratchBuffer::new(),
@@ -158,6 +160,9 @@ pub(crate) fn test_app() -> AppView {
         resume_local_miss: None,
         agent_override: None,
         bootstrap_acp_commands: Vec::new(),
+        mention_catalog: None,
+        welcome_remote_tui_rect: None,
+        welcome_remote_tui_last_rect: None,
         auth_methods: Vec::new(),
         auth_state: AuthState::Done,
         logout_pending: false,
@@ -195,6 +200,7 @@ pub(crate) fn test_app() -> AppView {
         subagent_model_inheritance: crate::settings::FeatureOverrideState::new(
             xai_grok_shell::agent::config::Feature::SubagentModelInheritance,
         ),
+        ask_user_question_timeout_secs: None,
         zdr_access_enabled: false,
         usage_billing_redirect_url: None,
         access_gate_shown_logged: false,
@@ -284,6 +290,8 @@ pub(crate) fn test_app() -> AppView {
         relaunch: None,
         has_claude_import: false,
         import_claude_modal: None,
+        omp_shell_install_modal: None,
+        omp_shell_install_generation: 0,
         welcome_doc_viewer: None,
         screen_mode: ScreenMode::Inline,
         pending_screen_mode_switch: None,
@@ -396,6 +404,795 @@ pub(crate) fn test_app_with_agent() -> AppView {
     let mut app = test_app();
     attach_test_agent(&mut app);
     app
+}
+#[test]
+fn external_notifications_are_drained_in_arrival_order() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+    app.show_external_notification("first", None);
+    app.show_external_notification("second", Some("warning"));
+
+    assert!(app.tick());
+    assert_eq!(
+        app.agents[&id]
+            .toast
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
+        Some("first")
+    );
+    app.agents.get_mut(&id).unwrap().toast = None;
+
+    assert!(app.tick());
+    assert_eq!(
+        app.agents[&id]
+            .toast
+            .as_ref()
+            .map(|(message, _)| message.as_str()),
+        Some("Warning: second")
+    );
+}
+
+#[test]
+fn short_info_notification_is_scrollback_only() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+
+    app.show_external_notification("Ponytail: current full • default full", Some("info"));
+
+    assert_eq!(app.agents[&id].scrollback.len(), 1);
+    assert!(app.external_ui.pending_toasts.is_empty());
+}
+
+#[test]
+fn multiline_info_notification_is_scrollback_only() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+
+    app.show_external_notification("line-a\nline-b", Some("info"));
+
+    assert_eq!(app.agents[&id].scrollback.len(), 1);
+    assert!(app.external_ui.pending_toasts.is_empty());
+}
+
+#[test]
+fn info_notification_before_first_agent_is_queued_then_flushed() {
+    // Startup race: Pi extension session_start fires while the host is still
+    // bootstrapping, so the info notification arrives with no agent view.
+    let mut app = test_app();
+    app.show_external_notification(
+        "eval-pi-mcp binding ID: x\nMCP URL (secret): http://127.0.0.1:1/mcp?key=y",
+        Some("info"),
+    );
+    assert_eq!(app.external_ui.pending_system_messages.len(), 1);
+    assert!(app.external_ui.pending_toasts.is_empty());
+
+    let id = attach_test_agent(&mut app);
+    assert!(app.tick());
+    assert!(app.external_ui.pending_system_messages.is_empty());
+    assert_eq!(app.agents[&id].scrollback.len(), 1);
+    assert!(app.agents[&id].toast.is_none());
+}
+
+#[test]
+fn remote_tui_key_sequence_maps_arrows_enter_esc() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(
+        AppView::remote_tui_key_sequence(&up).as_deref(),
+        Some("\u{1b}[A")
+    );
+    assert_eq!(
+        AppView::remote_tui_key_sequence(&enter).as_deref(),
+        Some("\r")
+    );
+    assert_eq!(
+        AppView::remote_tui_key_sequence(&esc).as_deref(),
+        Some("\u{1b}")
+    );
+}
+
+#[test]
+fn remote_tui_key_sequence_preserves_navigation_and_text_repeat() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    for (code, expected) in [
+        (KeyCode::Up, "\u{1b}[1;1:2A"),
+        (KeyCode::Down, "\u{1b}[1;1:2B"),
+        (KeyCode::Left, "\u{1b}[1;1:2D"),
+        (KeyCode::Right, "\u{1b}[1;1:2C"),
+        (KeyCode::Home, "\u{1b}[1;1:2H"),
+        (KeyCode::End, "\u{1b}[1;1:2F"),
+        (KeyCode::PageUp, "\u{1b}[5;1:2~"),
+        (KeyCode::PageDown, "\u{1b}[6;1:2~"),
+    ] {
+        let mut repeat = KeyEvent::new(code, KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        assert_eq!(
+            AppView::remote_tui_key_sequence(&repeat).as_deref(),
+            Some(expected),
+            "remote navigation repeat should match native Pi hold-to-scroll behavior"
+        );
+    }
+
+    let mut text_repeat = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+    text_repeat.kind = KeyEventKind::Repeat;
+    assert_eq!(
+        AppView::remote_tui_key_sequence(&text_repeat).as_deref(),
+        Some("\u{1b}[119;1:2u")
+    );
+}
+
+#[test]
+fn remote_tui_key_sequence_preserves_key_release_for_pi_tui() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    let mut release = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+    assert_eq!(
+        AppView::remote_tui_key_sequence(&release).as_deref(),
+        Some("\u{1b}[119;1:3u")
+    );
+}
+
+#[test]
+fn remote_tui_forwards_key_release_to_component() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    assert!(app.apply_remote_tui(
+        "open",
+        Some("sess-1".into()),
+        Some(vec!["root".into()]),
+        None,
+    ));
+    let mut release = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+
+    assert!(matches!(
+        app.handle_input(&Event::Key(release)),
+        InputOutcome::Changed
+    ));
+    assert!(app.pending_effects.iter().any(|effect| matches!(
+        effect,
+        crate::app::actions::Effect::RemoteTuiInput { id, data }
+            if id == "sess-1" && data == "\u{1b}[119;1:3u"
+    )));
+}
+
+#[test]
+fn remote_tui_forwards_mouse_coordinates_modifiers_wheel_and_captured_release() {
+    use crate::app::actions::Effect;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    assert!(app.apply_remote_tui(
+        "open",
+        Some("sess-1".into()),
+        Some(vec!["frame".into()]),
+        None
+    ));
+    let agent_id = super::super::agent::AgentId(0);
+    app.agents.get_mut(&agent_id).unwrap().remote_tui_rect = Some(Rect::new(2, 1, 20, 3));
+
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 2,
+        modifiers: KeyModifiers::SHIFT | KeyModifiers::ALT,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(down)),
+        InputOutcome::Changed
+    ));
+    let first = app
+        .pending_effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RemoteTuiMouse { id, event } if id == "sess-1" => Some(event),
+            _ => None,
+        })
+        .expect("mouse press effect");
+    assert_eq!(first["type"], "press");
+    assert_eq!(first["button"], "left");
+    assert_eq!(first["x"], 3);
+    assert_eq!(first["y"], 1);
+    assert_eq!(first["screenX"], 5);
+    assert_eq!(first["screenY"], 2);
+    assert_eq!(first["width"], 20);
+    assert_eq!(first["height"], 3);
+    assert_eq!(first["shift"], true);
+    assert_eq!(first["alt"], true);
+    assert_eq!(first["ctrl"], false);
+
+    let drag = MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: 30,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(drag)),
+        InputOutcome::Changed
+    ));
+    let drag_event = app
+        .pending_effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RemoteTuiMouse { event, .. } if event["type"] == "drag" => Some(event),
+            _ => None,
+        })
+        .expect("captured drag effect");
+    assert_eq!(drag_event["x"], 28);
+    assert_eq!(drag_event["y"], 4);
+
+    let captured_wheel = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 30,
+        row: 5,
+        modifiers: KeyModifiers::ALT,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(captured_wheel)),
+        InputOutcome::Changed
+    ));
+    let captured_wheel_event = app
+        .pending_effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RemoteTuiMouse { event, .. }
+                if event["type"] == "wheel" && event["wheelDelta"] == 1 =>
+            {
+                Some(event)
+            }
+            _ => None,
+        })
+        .expect("captured wheel effect");
+    assert_eq!(captured_wheel_event["x"], 28);
+    assert_eq!(captured_wheel_event["y"], 4);
+    assert_eq!(captured_wheel_event["alt"], true);
+
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 30,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(release)),
+        InputOutcome::Changed
+    ));
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_none());
+
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 5,
+        row: 2,
+        modifiers: KeyModifiers::CONTROL,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(wheel)),
+        InputOutcome::Changed
+    ));
+    let wheel_event = app
+        .pending_effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RemoteTuiMouse { event, .. }
+                if event["type"] == "wheel" && event["wheelDelta"] == -1 =>
+            {
+                Some(event)
+            }
+            _ => None,
+        })
+        .expect("wheel effect");
+    assert_eq!(wheel_event["wheelDelta"], -1);
+    assert_eq!(wheel_event["ctrl"], true);
+}
+
+#[test]
+fn remote_tui_inline_offset_is_exact_when_other_widgets_repeat_the_same_frame_text() {
+    let widgets = std::collections::BTreeMap::from([
+        (
+            "a_header".to_string(),
+            ExternalWidget {
+                lines: vec!["same".to_string(), "same".to_string()],
+                placement: ExternalWidgetPlacement::AboveEditor,
+            },
+        ),
+        (
+            "remote_tui".to_string(),
+            ExternalWidget {
+                lines: vec!["same".to_string(), "".to_string(), "same".to_string()],
+                placement: ExternalWidgetPlacement::AboveEditor,
+            },
+        ),
+    ]);
+    let mut lines = Vec::new();
+    let offset = append_external_widgets(
+        &mut lines,
+        &widgets,
+        ExternalWidgetPlacement::AboveEditor,
+        false,
+    );
+
+    assert_eq!(offset, Some(2));
+    assert_eq!(
+        lines,
+        vec![
+            "same".to_string(),
+            "same".to_string(),
+            "same".to_string(),
+            "".to_string(),
+            "same".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn remote_tui_mouse_outside_frame_falls_through_and_closed_session_drops_drag() {
+    use crate::app::actions::Effect;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.apply_remote_tui(
+        "open",
+        Some("sess-1".into()),
+        Some(vec!["frame".into()]),
+        None,
+    );
+    let agent_id = super::super::agent::AgentId(0);
+    app.agents.get_mut(&agent_id).unwrap().remote_tui_rect = Some(Rect::new(2, 1, 20, 3));
+
+    let outside = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 40,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = app.handle_input(&Event::Mouse(outside));
+    assert!(
+        !app.pending_effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RemoteTuiMouse { .. }))
+    );
+
+    let inside = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = app.handle_input(&Event::Mouse(inside));
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_some());
+    let mouse_effects_before_close = app
+        .pending_effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::RemoteTuiMouse { .. }))
+        .count();
+    assert_eq!(
+        mouse_effects_before_close, 1,
+        "inside press should be forwarded"
+    );
+
+    app.apply_remote_tui("close", Some("sess-1".into()), None, None);
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_none());
+    let outside_release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 40,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = app.handle_input(&Event::Mouse(outside_release));
+    assert_eq!(
+        app.pending_effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::RemoteTuiMouse { .. }))
+            .count(),
+        mouse_effects_before_close,
+        "a release after close must not enqueue another remote mouse event"
+    );
+}
+
+#[test]
+fn remote_tui_release_without_current_hitbox_clears_gesture() {
+    use crate::app::actions::Effect;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.apply_remote_tui(
+        "open",
+        Some("sess-1".into()),
+        Some(vec!["frame".into()]),
+        None,
+    );
+    app.external_ui.remote_tui_mouse_gesture = Some(("sess-1".into(), MouseButton::Left));
+
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 40,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    };
+    let _ = app.handle_input(&Event::Mouse(release));
+
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_none());
+    assert!(
+        !app.pending_effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RemoteTuiMouse { .. }))
+    );
+}
+
+#[test]
+fn remote_tui_drag_survives_content_only_frame_update_and_missing_hitbox() {
+    use crate::app::actions::Effect;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    assert!(app.apply_remote_tui(
+        "open",
+        Some("sess-1".into()),
+        Some(vec!["frame".into()]),
+        None,
+    ));
+    let agent_id = super::super::agent::AgentId(0);
+    app.agents.get_mut(&agent_id).unwrap().remote_tui_rect = Some(Rect::new(2, 1, 20, 3));
+
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(down)),
+        InputOutcome::Changed
+    ));
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_some());
+
+    {
+        let agent = app.agents.get_mut(&agent_id).unwrap();
+        // Component redraws after press: same geometry, only frame text changes.
+        assert!(agent.set_remote_tui_surface(&["frame ⇢".to_string()], None));
+        assert!(
+            agent.remote_tui_rect.is_some(),
+            "a content-only frame update must not invalidate the hit box"
+        );
+        // Geometry can still be transiently missing before the next draw.
+        agent.remote_tui_rect = None;
+    }
+
+    let drag = MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: 30,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(drag)),
+        InputOutcome::Changed
+    ));
+    let drag_event = app
+        .pending_effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RemoteTuiMouse { event, .. } if event["type"] == "drag" => Some(event),
+            _ => None,
+        })
+        .expect("drag must survive a transient missing hit box");
+    assert_eq!(drag_event["x"], 28);
+    assert_eq!(drag_event["y"], 4);
+
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 30,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(matches!(
+        app.handle_input(&Event::Mouse(release)),
+        InputOutcome::Changed
+    ));
+    assert!(app.external_ui.remote_tui_mouse_gesture.is_none());
+    assert!(app.pending_effects.iter().any(|effect| matches!(
+        effect,
+        Effect::RemoteTuiMouse { event, .. } if event["type"] == "release"
+    )));
+}
+
+#[test]
+fn remote_tui_lifecycle_owns_letters_before_frame_and_ignores_stale_close() {
+    use crate::app::actions::Effect;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    let agent_id = super::super::agent::AgentId(0);
+    app.agents.get_mut(&agent_id).unwrap().active_pane = crate::views::agent::ActivePane::Prompt;
+    app.agents
+        .get_mut(&agent_id)
+        .unwrap()
+        .prompt
+        .set_text("draft");
+    app.agents
+        .get_mut(&agent_id)
+        .unwrap()
+        .prompt
+        .textarea
+        .set_cursor(5);
+    app.external_ui.extension_shortcuts.set_shortcuts(vec![
+        crate::app::extension_shortcuts::ExtensionShortcut {
+            key: "a".into(),
+            description: "must not steal".into(),
+            extension: "test".into(),
+            enabled: true,
+            remapped_to: None,
+        },
+    ]);
+    let lifecycle = |app: &mut AppView, op: &str, id: &str| {
+        app.set_external_widget(
+            "__pi_grok_remote_tui_session__".into(),
+            Some(vec![serde_json::json!({"op": op, "id": id}).to_string()]),
+            ExternalWidgetPlacement::AboveEditor,
+        );
+    };
+    lifecycle(&mut app, "open", "new");
+    app.set_external_widget(
+        "remote_tui".into(),
+        None,
+        ExternalWidgetPlacement::AboveEditor,
+    );
+    lifecycle(&mut app, "close", "old");
+    for (code, modifiers) in [
+        (KeyCode::Char('a'), KeyModifiers::NONE),
+        (KeyCode::Char('S'), KeyModifiers::SHIFT),
+        (KeyCode::Esc, KeyModifiers::NONE),
+    ] {
+        app.handle_input(&Event::Key(KeyEvent::new(code, modifiers)));
+    }
+    assert_eq!(app.agents[&agent_id].prompt.text(), "draft");
+    assert_eq!(app.pending_effects.len(), 3);
+    assert!(app.pending_effects.iter().all(|effect| matches!(effect,
+        Effect::RemoteTuiInput { id, .. } if id == "new")));
+    assert!(
+        matches!(app.pending_effects.last(), Some(Effect::RemoteTuiInput { data, .. }) if data == "\u{1b}")
+    );
+    app.pending_effects.clear();
+    app.handle_input(&Event::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    )));
+    assert!(
+        matches!(app.pending_effects.last(), Some(Effect::RemoteTuiCancel { id }) if id == "new")
+    );
+    assert!(app.external_ui.remote_tui_id.is_none());
+    app.set_external_widget(
+        "remote_tui".into(),
+        Some(vec!["late frame".into()]),
+        ExternalWidgetPlacement::AboveEditor,
+    );
+    assert!(app.external_ui.remote_tui_id.is_none());
+    assert!(!app.external_ui.widgets.contains_key("remote_tui"));
+    app.pending_effects.clear();
+    app.handle_input(&Event::Paste(" after".into()));
+    assert_eq!(app.agents[&agent_id].prompt.text(), "draft after");
+}
+
+#[test]
+fn remote_tui_frame_preserves_multiline_and_closes() {
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    assert!(app.apply_remote_tui("open", Some("sess-1".into()), None, Some("Probe".into()),));
+    assert_eq!(app.external_ui.remote_tui_id.as_deref(), Some("sess-1"));
+    assert!(app.apply_remote_tui(
+        "frame",
+        Some("sess-1".into()),
+        Some(vec!["line-a".into(), "line-b".into()]),
+        None,
+    ));
+    let widget = app.external_ui.widgets.get("remote_tui").expect("widget");
+    assert!(widget.lines.iter().any(|line| line == "line-a"));
+    assert!(widget.lines.iter().any(|line| line == "line-b"));
+    // multiline remote frames must not be joined into one status row
+    let id = super::super::agent::AgentId(0);
+    let agent = &app.agents[&id];
+    assert!(
+        agent
+            .external_widgets_above_editor
+            .iter()
+            .any(|l| l == "line-a")
+    );
+    assert!(
+        agent
+            .external_widgets_above_editor
+            .iter()
+            .any(|l| l == "line-b")
+    );
+    assert!(app.apply_remote_tui("close", Some("sess-1".into()), None, None));
+    assert!(app.external_ui.remote_tui_id.is_none());
+    assert!(!app.external_ui.widgets.contains_key("remote_tui"));
+}
+
+#[test]
+fn remote_tui_yields_to_pi_question_then_resumes_without_editing_draft() {
+    use crate::app::actions::Effect;
+    use crate::views::question_view::QuestionViewState;
+    let mut app = test_app_with_agent();
+    app.external_agent = true;
+    app.apply_remote_tui("open", Some("parent".into()), None, None);
+    let id = super::super::agent::AgentId(0);
+    install_question_overlay(&mut app, id, 1);
+    let agent = app.agents.get_mut(&id).unwrap();
+    agent.in_dashboard_overlay = false;
+    let old = agent.question_view.take().unwrap();
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    agent.question_view = Some(QuestionViewState::with_response_tx(
+        "pi-extension-ui:child".into(), old.questions,
+        crate::views::prompt_widget::StashedPrompt::default(), Some(tx),
+        xai_grok_tools::implementations::grok_build::ask_user_question::AskUserQuestionMode::Default,
+    ));
+    app.handle_input(&key_event(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.pending_effects.iter().any(|e| matches!(
+        e,
+        Effect::RemoteTuiInput { .. } | Effect::RemoteTuiCancel { .. }
+    )));
+    assert_eq!(app.external_ui.remote_tui_id.as_deref(), Some("parent"));
+    app.agents.get_mut(&id).unwrap().question_view = None;
+    app.handle_input(&key_event(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert!(
+        app.pending_effects
+            .iter()
+            .any(|e| matches!(e, Effect::RemoteTuiInput { data, .. } if data == "s"))
+    );
+    assert!(app.agents[&id].prompt.text().is_empty());
+}
+
+#[test]
+fn remote_tui_forwards_paste_as_bracketed_sequence_not_local_prompt() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+    app.agents.get_mut(&id).unwrap().active_pane = crate::views::agent::ActivePane::Prompt;
+    app.external_agent = true;
+    assert!(app.apply_remote_tui("open", Some("sess-1".into()), None, None));
+
+    let outcome = app.handle_input(&Event::Paste("hello\nworld".to_owned()));
+    assert!(matches!(outcome, InputOutcome::Changed));
+    assert!(
+        app.pending_effects.iter().any(|effect| matches!(
+            effect,
+            crate::app::actions::Effect::RemoteTuiInput { id, data }
+                if id == "sess-1" && data == "\u{1b}[200~hello\nworld\u{1b}[201~"
+        )),
+        "paste must be forwarded to the remote host as a Pi-TUI paste sequence"
+    );
+    assert!(
+        app.agents[&id].prompt.text().is_empty(),
+        "paste must not land in the local prompt while remote TUI is open"
+    );
+
+    // After the remote session closes, paste targets the local prompt again.
+    assert!(app.apply_remote_tui("close", Some("sess-1".into()), None, None));
+    app.pending_effects.clear();
+    let _ = app.handle_input(&Event::Paste("local".to_owned()));
+    assert!(
+        app.pending_effects
+            .iter()
+            .all(|effect| !matches!(effect, crate::app::actions::Effect::RemoteTuiInput { .. })),
+        "no remote forwarding after the session closes"
+    );
+    assert_eq!(app.agents[&id].prompt.text(), "local");
+}
+
+#[test]
+fn external_statuses_and_widgets_use_distinct_native_surfaces() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+    app.external_agent = true;
+    app.set_external_status("sync".to_string(), Some("Synchronizing".to_string()));
+    app.set_external_widget(
+        "top".to_string(),
+        Some(vec!["Top widget".to_string()]),
+        ExternalWidgetPlacement::AboveEditor,
+    );
+    app.set_external_widget(
+        "bottom".to_string(),
+        Some(vec!["Bottom widget".to_string()]),
+        ExternalWidgetPlacement::BelowEditor,
+    );
+
+    let agent = &app.agents[&id];
+    assert_eq!(agent.external_statuses, ["Synchronizing"]);
+    // Pi setWidget projects raw lines; no key prefix / join.
+    assert_eq!(agent.external_widgets_above_editor, ["Top widget"]);
+    assert_eq!(agent.external_widgets_below_editor, ["Bottom widget"]);
+    assert!(agent.sticky_toast.is_none());
+}
+
+#[test]
+fn external_widgets_preserve_multiline_and_ansi() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+    app.external_agent = true;
+    app.set_external_widget(
+        "remote_tui_demo_footer".to_string(),
+        Some(vec![
+            "\x1b[2m────\x1b[0m".to_string(),
+            "Footer widget · 2 capability(s)".to_string(),
+        ]),
+        ExternalWidgetPlacement::BelowEditor,
+    );
+
+    let agent = &app.agents[&id];
+    assert_eq!(
+        agent.external_widgets_below_editor,
+        ["\x1b[2m────\x1b[0m", "Footer widget · 2 capability(s)"]
+    );
+}
+
+#[test]
+fn reload_reset_discards_projected_extension_ui_and_keeps_session_title() {
+    let mut app = test_app_with_agent();
+    let id = super::super::agent::AgentId(0);
+    app.external_agent = true;
+    app.set_external_session_title("Pi session");
+    app.set_external_status("old-status".to_string(), Some("stale".to_string()));
+    app.set_external_widget(
+        "old-widget".to_string(),
+        Some(vec!["stale widget".to_string()]),
+        ExternalWidgetPlacement::BelowEditor,
+    );
+    app.apply_remote_tui(
+        "open",
+        Some("old-remote".to_string()),
+        Some(vec!["old frame".to_string()]),
+        None,
+    );
+    app.external_ui.extension_shortcuts.set_shortcuts(vec![
+        crate::app::extension_shortcuts::ExtensionShortcut {
+            key: "alt+r".to_string(),
+            description: "stale shortcut".to_string(),
+            extension: "old-extension".to_string(),
+            enabled: true,
+            remapped_to: None,
+        },
+    ]);
+    let shortcut_modal = crate::views::shortcut_manager::ShortcutManagerModal::new(
+        &app.external_ui.extension_shortcuts,
+    );
+    app.agents.get_mut(&id).unwrap().pi_shortcut_manager = Some(shortcut_modal);
+    app.pending_effects
+        .push(crate::app::actions::Effect::RemoteTuiInput {
+            id: "old-remote".to_string(),
+            data: "x".to_string(),
+        });
+
+    assert_eq!(
+        app.reset_external_extension_ui().as_deref(),
+        Some("Pi session")
+    );
+    assert!(app.external_ui.statuses.is_empty());
+    assert!(app.external_ui.widgets.is_empty());
+    assert!(app.external_ui.remote_tui_id.is_none());
+    assert!(app.external_ui.remote_tui_overlays.is_empty());
+    assert!(app.external_ui.extension_shortcuts.all().is_empty());
+    assert!(
+        app.pending_effects
+            .iter()
+            .all(|effect| !matches!(effect, crate::app::actions::Effect::RemoteTuiInput { .. }))
+    );
+
+    let agent = &app.agents[&id];
+    assert_eq!(agent.display_name.as_deref(), Some("Pi session"));
+    assert!(agent.external_statuses.is_empty());
+    assert!(agent.external_widgets_above_editor.is_empty());
+    assert!(agent.external_widgets_below_editor.is_empty());
+    assert!(agent.pi_shortcut_manager.is_none());
 }
 
 #[test]
@@ -2116,7 +2913,7 @@ fn external_auth_provider_keeps_billing_off_after_auth_meta() {
     let mut app = test_app();
     app.has_external_auth_provider = true;
     app.usage_visible = false;
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     assert!(!app.usage_visible);
     assert!(app.tier_restricted_commands.is_empty());
     assert!(
@@ -2131,7 +2928,7 @@ fn external_auth_provider_keeps_billing_off_after_auth_meta() {
 fn apply_auth_meta_disables_billing_surface_for_team_users() {
     let mut app = test_app();
     assert!(app.usage_visible);
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         team_id: Some("team-uuid".into()),
         team_name: Some("Acme Corp".into()),
         ..Default::default()
@@ -2149,7 +2946,7 @@ fn apply_auth_meta_disables_billing_surface_for_team_users() {
 fn apply_auth_meta_enables_billing_surface_for_personal_users() {
     let mut app = test_app();
     app.usage_visible = false;
-    let meta = xai_grok_login::AuthMeta::default();
+    let meta = xai_grok_shared::auth_types::AuthMeta::default();
     app.apply_auth_meta(&meta);
     assert!(app.usage_visible);
 }
@@ -2158,7 +2955,7 @@ fn apply_auth_meta_clears_api_key_flag_and_restores_billing_on_personal_login() 
     let mut app = test_app();
     app.is_api_key_auth = true;
     app.usage_visible = false;
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     assert!(!app.is_api_key_auth);
     assert!(app.usage_visible);
 }
@@ -2167,7 +2964,7 @@ fn apply_auth_meta_api_key_enables_voice_and_skips_tier_gate() {
     let mut app = test_app();
     advertise_media_tools(&mut app);
     assert!(!app.voice_mode_enabled);
-    app.apply_auth_meta(&xai_grok_login::AuthMeta {
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta {
         auth_mode: Some("ApiKey".into()),
         subscription_tier: Some("API Key".into()),
         ..Default::default()
@@ -2179,14 +2976,14 @@ fn apply_auth_meta_api_key_enables_voice_and_skips_tier_gate() {
     assert!(!app.is_voice_tier_restricted());
     assert!(app.voice_mode_enabled);
     let mut app = test_app();
-    app.apply_auth_meta(&xai_grok_login::AuthMeta {
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta {
         subscription_tier: Some("api_key".into()),
         ..Default::default()
     });
     assert!(app.is_api_key_auth);
     assert!(app.voice_mode_enabled);
     assert!(app.tier_restricted_commands.is_empty());
-    app.apply_auth_meta(&xai_grok_login::AuthMeta {
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta {
         auth_mode: Some("Oidc".into()),
         subscription_tier: Some("Free".into()),
         ..Default::default()
@@ -2240,7 +3037,7 @@ fn assert_tier_restricted_commands_present(app: &AppView) {
 fn apply_auth_meta_restricts_usage_for_free_tier() {
     let mut app = test_app();
     advertise_media_tools(&mut app);
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     assert_eq!(
         app.tier_restricted_commands,
         expected_tier_restricted_commands()
@@ -2252,7 +3049,7 @@ fn apply_auth_meta_restricts_usage_for_free_tier() {
 fn apply_auth_meta_restricts_usage_for_x_basic_tier() {
     let mut app = test_app();
     advertise_media_tools(&mut app);
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         subscription_tier: Some("X Basic".into()),
         ..Default::default()
     };
@@ -2267,7 +3064,7 @@ fn apply_auth_meta_restricts_usage_for_x_basic_tier() {
 fn apply_auth_meta_lifts_restrictions_for_paid_tiers_and_teams() {
     let mut app = test_app();
     advertise_media_tools(&mut app);
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         subscription_tier: Some("SuperGrok".into()),
         ..Default::default()
     };
@@ -2276,14 +3073,14 @@ fn apply_auth_meta_lifts_restrictions_for_paid_tiers_and_teams() {
     assert_tier_restricted_commands_present(&app);
     let mut app = test_app();
     advertise_media_tools(&mut app);
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     assert!(!app.tier_restricted_commands.is_empty());
     app.subscription_tier = Some("SuperGrok".into());
     app.apply_tier_restrictions();
     assert!(app.tier_restricted_commands.is_empty());
     assert_tier_restricted_commands_present(&app);
     let mut app = test_app();
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         team_id: Some("team-uuid".into()),
         team_name: Some("Acme Corp".into()),
         ..Default::default()
@@ -2307,10 +3104,10 @@ fn is_restricted_tier_classification() {
 #[test]
 fn is_voice_tier_restricted_tracks_tier() {
     let mut app = test_app();
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     assert!(app.is_voice_tier_restricted());
     let mut app = test_app();
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         subscription_tier: Some("SuperGrok".into()),
         ..Default::default()
     };
@@ -2320,13 +3117,13 @@ fn is_voice_tier_restricted_tracks_tier() {
 #[test]
 fn apply_auth_meta_clears_gate_on_subscription() {
     let mut app = test_app();
-    app.gate = Some(xai_grok_login::GateInfo {
+    app.gate = Some(xai_grok_shared::auth_types::GateInfo {
         message: "Subscribe to use Grok Build".into(),
         url: Some("https://grok.com/supergrok?referrer=grok-build".into()),
         label: None,
     });
     assert!(app.is_access_blocked());
-    let meta = xai_grok_login::AuthMeta::default();
+    let meta = xai_grok_shared::auth_types::AuthMeta::default();
     app.apply_auth_meta(&meta);
     assert!(app.gate.is_none());
     assert!(app.has_access());
@@ -2334,13 +3131,13 @@ fn apply_auth_meta_clears_gate_on_subscription() {
 #[test]
 fn apply_auth_meta_gate_unchanged_when_still_gated() {
     let mut app = test_app();
-    let gate = xai_grok_login::GateInfo {
+    let gate = xai_grok_shared::auth_types::GateInfo {
         message: "Subscribe".into(),
         url: None,
         label: None,
     };
     app.gate = Some(gate.clone());
-    let meta = xai_grok_login::AuthMeta {
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         gate: Some(gate),
         ..Default::default()
     };

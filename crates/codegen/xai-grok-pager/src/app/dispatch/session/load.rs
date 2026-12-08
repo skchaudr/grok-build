@@ -84,7 +84,7 @@ pub(in crate::app::dispatch) fn focus_if_session_already_open(
     app: &mut AppView,
     session_id: &str,
     chat_kind: bool,
-) -> Option<AgentId> {
+) -> Option<(AgentId, Vec<Effect>)> {
     use crate::app::app_view::ActiveView;
     use crate::views::dashboard::DashboardRowId;
     let expected_conversation_entry = session_opens_as_chat(app, chat_kind);
@@ -117,7 +117,8 @@ pub(in crate::app::dispatch) fn focus_if_session_already_open(
         d.attached_agent = Some(existing_id);
     }
     switch_to_agent(app, existing_id, SwitchCause::Load);
-    Some(existing_id)
+    let rebind_effects = super::super::ctx::rebind_pi_session_for(app, existing_id);
+    Some((existing_id, rebind_effects))
 }
 /// Matches the effects layer's `is_chat_path` after history-bypass clearing of `SessionFlags.chat_mode`.
 /// True for a conversation-entry row, or under sticky `--chat` without the local-disk history bypass.
@@ -158,12 +159,12 @@ fn dispatch_load_session_ungated(
         return vec![];
     }
     invalidate_picker_fetch_on_dismiss(app);
-    if focus_if_session_already_open(app, &session_id, chat_kind).is_some() {
+    if let Some((_existing_id, rebind)) = focus_if_session_already_open(app, &session_id, chat_kind) {
         #[cfg(feature = "local-workspace")]
         {
             app.welcome_history_load_as_build = false;
         }
-        return vec![];
+        return rebind;
     }
     let mut effects = abandon_unused_empty_for_load(app, &session_id);
     let identity_rebind = super::super::dashboard::WorkspaceIdentityRebind::capture(app);
@@ -244,6 +245,9 @@ fn dispatch_load_session_ungated(
         .prompt
         .file_search
         .set_default_hidden(app.current_ui.pi_at_search_hidden);
+    if let Some(catalog) = app.mention_catalog.clone() {
+        agent_mut.prompt.file_search.set_mention_catalog(catalog);
+    }
     agent_mut.set_session_recap_available(app.session_recap_available);
     agent_mut.set_voice_mode_available(app.voice_mode_enabled);
     agent_mut.scrollback.begin_batch();
@@ -450,12 +454,12 @@ pub(in crate::app::dispatch) fn dispatch_pick_session(
         );
     }
     if source == "remote" || source == "both" {
-        if focus_if_session_already_open(app, &session_id, false).is_some() {
+        if let Some((_existing_id, rebind)) = focus_if_session_already_open(app, &session_id, false) {
             #[cfg(feature = "local-workspace")]
             {
                 app.welcome_history_load_as_build = false;
             }
-            return vec![];
+            return rebind;
         }
         app.show_toast("Restoring session from remote...");
         dispatch_load_session_with_restore(app, session_id, cwd)
@@ -1203,8 +1207,8 @@ pub(in crate::app::dispatch) fn dispatch_pick_content_session(
             false,
         );
     }
-    if focus_if_session_already_open(app, &session_id, false).is_some() {
-        return vec![];
+    if let Some((_existing_id, rebind)) = focus_if_session_already_open(app, &session_id, false) {
+        return rebind;
     }
     app.show_toast("Restoring session from remote...");
     dispatch_load_session_with_restore(app, session_id, cwd)
@@ -1235,12 +1239,12 @@ pub(in crate::app::dispatch) fn dispatch_load_session_with_restore(
         app.show_toast(crate::app::session_startup::CHAT_MODE_LOCAL_BUILD_REFUSAL);
         return vec![];
     }
-    if focus_if_session_already_open(app, &session_id, false).is_some() {
+    if let Some((_existing_id, rebind)) = focus_if_session_already_open(app, &session_id, false) {
         #[cfg(feature = "local-workspace")]
         {
             app.welcome_history_load_as_build = false;
         }
-        return vec![];
+        return rebind;
     }
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -1312,6 +1316,9 @@ pub(in crate::app::dispatch) fn dispatch_load_session_with_restore(
             .prompt
             .file_search
             .set_default_hidden(app.current_ui.pi_at_search_hidden);
+        if let Some(catalog) = app.mention_catalog.clone() {
+            agent.prompt.file_search.set_mention_catalog(catalog);
+        }
         agent.set_session_recap_available(app.session_recap_available);
         agent.set_voice_mode_available(app.voice_mode_enabled);
         agent.apply_app_scoped_gates(
@@ -1400,6 +1407,9 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
         }
         if let Some(m) = new_models {
             let prompt_images = app.models.agent_prompt_images();
+            if app.external_agent {
+                crate::pi_model_cache::save_pi_models_async(m.clone());
+            }
             app.models = Some(m).into();
             app.models.set_agent_prompt_images(prompt_images);
             agent.session.models = app.models.clone();
@@ -1451,6 +1461,18 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
             }
         }
         let mut effects = Vec::new();
+        if let Some(switch) = deferred {
+            // Set `model_switch_pending` BEFORE `maybe_drain_queue` so any queued user prompt
+            // waits for `SwitchModelComplete` and never runs on the pre-switch model.
+            agent.session.model_switch_pending = true;
+            effects.push(Effect::SwitchModel {
+                agent_id,
+                session_id: hydrate_sid.clone(),
+                model_id: switch.model_id,
+                effort: switch.effort,
+                prev_model_id: switch.prev_model_id,
+            });
+        }
         if let Some(directive) = agent.pending_first_prompt.take() {
             agent.session.enqueue_prompt_front(directive);
         }
@@ -1891,6 +1913,16 @@ pub(in crate::app::dispatch) fn dispatch_show_session_picker(app: &mut AppView) 
     // Resume replaces the empty prewarmed session; drop it so we do not leak
     // a background Pi session the user never typed into.
     let mut effects = discard_welcome_prewarm(app);
+    // In grok-pi, offload `/resume` (both from Welcome and active Agent views)
+    // to the fullscreen TS `SessionPickerTui` when the host advertises it.
+    if app.has_pi_screen("__pi_resume_session") {
+        effects.push(Effect::MentionAction {
+            kind: "resume".to_owned(),
+            command: "__pi_resume_session".to_owned(),
+            query: String::new(),
+        });
+        return effects;
+    }
     with_active_agent(app, |agent| {
         // Upstream factors the modal literal into `session_picker_modal`;
         // patch the fork-owned fields (immediate input focus, External source
@@ -1904,9 +1936,11 @@ pub(in crate::app::dispatch) fn dispatch_show_session_picker(app: &mut AppView) 
         } = &mut modal
         {
             *state = crate::views::picker::PickerState::input_active();
-            if external_agent {
-                *loading = true;
-            }
+            // The modal always awaits its own fetch (Pi catalog for external,
+            // the native list otherwise), so loading starts true for BOTH.
+            // Clearing it for native broke "the replacement modal keeps waiting
+            // for its own fetch" after a close/reopen.
+            *loading = true;
             *source_filter = if external_agent {
                 crate::views::session_picker::SourceFilter::External
             } else {

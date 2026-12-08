@@ -23,6 +23,69 @@ pub(crate) const MAX_THOUGHTS_WIDTH_MAX: i64 = 500;
 /// Registry key for `max_thoughts_width`; it is shared between the registry definition and the live-wrap-preview gate in the int stepper.
 pub(crate) const MAX_THOUGHTS_WIDTH_KEY: &str = "max_thoughts_width";
 
+/// Registered upper bound for `toolset.ask_user_question.timeout_secs` (24h).
+/// `pub(crate)` so the dispatcher's clamp and the shell helper's defensive clamp share these bounds.
+pub(crate) const MAX_ASK_USER_QUESTION_TIMEOUT_SECS_MAX: i64 = 24 * 60 * 60;
+
+const TOOL_CARD_CLICK_ACTION_CHOICES: &[EnumChoice] = &[
+    EnumChoice {
+        canonical: "select",
+        display: "Select only",
+        description: "Click to select a tool card without folding it. Default.",
+    },
+    EnumChoice {
+        canonical: "toggle",
+        display: "Expand / collapse",
+        description: "Click to expand or collapse a tool card.",
+    },
+    EnumChoice {
+        canonical: "open_viewer",
+        display: "Open details (Enter)",
+        description: "Click to open the native tool details viewer, just like pressing Enter.",
+    },
+];
+
+const TIMELINE_HAPTICS_CHOICES: &[EnumChoice] = &[
+    EnumChoice {
+        canonical: "off",
+        display: "Off",
+        description: "No trackpad feedback at all.",
+    },
+    EnumChoice {
+        canonical: "light",
+        display: "Light",
+        description: "One soft Alignment pulse per new tick hovered.",
+    },
+    EnumChoice {
+        canonical: "medium",
+        display: "Medium",
+        description: "One LevelChange detent per new tick hovered. Default.",
+    },
+    EnumChoice {
+        canonical: "strong",
+        display: "Strong",
+        description: "Legacy setting with the same single detent as Medium.",
+    },
+];
+
+const THINKING_STREAM_MODE_CHOICES: &[EnumChoice] = &[
+    EnumChoice {
+        canonical: "inline",
+        display: "Inline preview",
+        description: "Multi-line streaming preview; shrinks when thinking folds.",
+    },
+    EnumChoice {
+        canonical: "single_line",
+        display: "Single-line ticker",
+        description: "Stream live thinking on one row (Thinking… <latest line>) so height never jumps.",
+    },
+    EnumChoice {
+        canonical: "height_hold",
+        display: "Height hold",
+        description: "Default: keep scrollback height locked after thinking collapses during a turn so tool calls fill the space without bouncing.",
+    },
+];
+
 const PI_EVAL_CHOICES: &[EnumChoice] = &[
     EnumChoice {
         canonical: "v1",
@@ -434,17 +497,17 @@ const TEXT_SELECTION_CHOICES: &[EnumChoice] = &[
     EnumChoice {
         canonical: TextSelection::Flash.as_canonical(),
         display: "Flash after copy",
-        description: "Brief highlight on mouse-up, then clear. Double-click toggles fold. Default.",
+        description: "Brief highlight on mouse-up, then clear. Tool-card clicks follow Tool card click action; other summary cards toggle on single click, conversation messages on double-click. Default.",
     },
     EnumChoice {
         canonical: TextSelection::Hold.as_canonical(),
         display: "Hold until dismissed",
-        description: "Keep the selection visible until Esc, click, or scroll. Double-click toggles fold.",
+        description: "Keep the selection visible until Esc, click, or scroll. Tool-card clicks follow Tool card click action; other summary cards toggle on single click, conversation messages on double-click.",
     },
     EnumChoice {
         canonical: TextSelection::WordSelect.as_canonical(),
         display: "Word select (terminal-like)",
-        description: "Double-click selects & copies a word, triple-click a paragraph; selection stays until dismissed.",
+        description: "Double-click selects & copies a word, triple-click a paragraph on non-card text; tool-card clicks follow Tool card click action.",
     },
 ];
 
@@ -478,6 +541,35 @@ const SCREEN_MODE_CHOICES: &[EnumChoice] = &[
         canonical: "minimal",
         display: "Minimal",
         description: "Open plain grok in scrollback-native (minimal) mode.",
+    },
+];
+
+/// Most detailed first; `/density` lists the same order.
+const TOOL_CALL_DENSITY_CHOICES: &[EnumChoice] = &[
+    EnumChoice {
+        canonical: "detailed",
+        display: "Detailed",
+        description: "Edits with diffs and shells with output",
+    },
+    EnumChoice {
+        canonical: "compact-shells",
+        display: "Diff focus",
+        description: "Edits with diffs and compact shells",
+    },
+    EnumChoice {
+        canonical: "compact-ungrouped",
+        display: "Balanced",
+        description: "Compact edits and compact shells, not grouped",
+    },
+    EnumChoice {
+        canonical: "compact-grouped",
+        display: "Grouped",
+        description: "Compact grouped edits and shells",
+    },
+    EnumChoice {
+        canonical: "compact-all-grouped",
+        display: "Compact",
+        description: "Compact grouped tool calls",
     },
 ];
 
@@ -824,6 +916,36 @@ pub fn default_settings() -> Vec<SettingMeta> {
     let ui_default = UiConfig::default();
 
     vec![
+        SettingMeta {
+            key: "tool_call_density",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Tool call density",
+            description: "How much detail tool calls show: edit diffs and shell output, or \
+                          one-line rows folded into summary groups. Also /density.",
+            keywords: &[
+                "density",
+                "tool",
+                "tools",
+                "tool call",
+                "tool calls",
+                "compact",
+                "grouped",
+                "group",
+                "shell",
+                "verbose",
+                "detailed",
+                "diff",
+            ],
+            kind: SettingKind::Enum {
+                default: "compact-all-grouped",
+                choices: TOOL_CALL_DENSITY_CHOICES,
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: false,
+        },
         SettingMeta {
             key: "compact_mode",
             category: SettingCategory::Appearance,
@@ -1316,6 +1438,20 @@ pub fn default_settings() -> Vec<SettingMeta> {
             hidden_in_minimal: false,
             external_only: false,
         },
+        SettingMeta {
+            key: "show_status_tool_calls",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Show status tool calls",
+            description: "Show tool calls also represented by task, todo, goal, or workflow status. Applies to new calls and replay.",
+            keywords: &["tool", "task", "todo", "goal", "workflow", "show", "hide"],
+            kind: SettingKind::Bool {
+                default: ui_default.show_status_tool_calls.unwrap_or(true),
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: false,
+        },
         // SHELL-owned: `[ui].show_thinking_blocks` with a process-wide cache. Default ON.
         SettingMeta {
             key: "show_thinking_blocks",
@@ -1333,6 +1469,56 @@ pub fn default_settings() -> Vec<SettingMeta> {
             ],
             kind: SettingKind::Bool {
                 default: ui_default.show_thinking_blocks.unwrap_or(true),
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: false,
+        },
+        // SHELL-owned: `[ui].collapse_thinking_blocks` + process-wide cache.
+        // Default OFF: thinking streams its body while the agent is still working.
+        SettingMeta {
+            key: "collapse_thinking_blocks",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Collapse thinking blocks",
+            description: "Keep thinking blocks folded while the agent works, instead of streaming the reasoning body line by line.",
+            keywords: &[
+                "thinking",
+                "reasoning",
+                "collapse",
+                "folded",
+                "stream",
+                "thinking blocks",
+            ],
+            kind: SettingKind::Bool {
+                default: ui_default.collapse_thinking_blocks.unwrap_or(false),
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: false,
+        },
+        // SHELL-owned: `[ui].thinking_stream_mode` + process-wide cache.
+        SettingMeta {
+            key: "thinking_stream_mode",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Thinking stream mode",
+            description: "How live thinking blocks behave while streaming: multi-line inline preview, single-line ticker, or height hold to prevent scrollback bounce on collapse.",
+            keywords: &[
+                "thinking",
+                "reasoning",
+                "stream",
+                "ticker",
+                "single line",
+                "height",
+                "hold",
+                "bounce",
+                "flicker",
+            ],
+            kind: SettingKind::Enum {
+                default: "height_hold",
+                choices: THINKING_STREAM_MODE_CHOICES,
+                supports_preview: false,
             },
             restart_required: false,
             hidden_in_minimal: false,
@@ -1428,50 +1614,26 @@ pub fn default_settings() -> Vec<SettingMeta> {
             hidden_in_minimal: false,
             external_only: false,
         },
-        // SHELL-owned: `[ui].group_tool_verbs` with a process-wide cache. Default ON.
         SettingMeta {
-            key: "group_tool_verbs",
+            key: "codemode_expanded_by_default",
             category: SettingCategory::Appearance,
             owner: SettingOwner::Shell,
-            label: "Group tool calls",
-            description: "Fold consecutive read/search/list tool calls and subagent rows into \
-                          one summary row; finished thoughts fold into the group too.",
+            label: "Expand Code Mode cards by default",
+            description: "Show the complete Code Mode script, nested calls, and output by default instead of the truncated preview.",
             keywords: &[
-                "group", "tool", "verbs", "fold", "collapse", "read", "search", "summary",
-                "thinking", "subagent",
-            ],
-            kind: SettingKind::Bool {
-                default: ui_default.group_tool_verbs.unwrap_or(true),
-            },
-            restart_required: false,
-            hidden_in_minimal: false,
-            external_only: false,
-        },
-        // SHELL-owned: `[ui].collapsed_edit_blocks` with a process-wide cache
-        // Default OFF (rollout flag; remote settings / managed config can enable).
-        SettingMeta {
-            key: "collapsed_edit_blocks",
-            category: SettingCategory::Appearance,
-            owner: SettingOwner::Shell,
-            label: "Collapsed edit blocks",
-            description: "Show edits as one-line +N/-M diffstat summaries and merge \
-                          back-to-back edits to the same file into one block; expand a \
-                          row to see the diffs.",
-            keywords: &[
-                "edit",
-                "edits",
-                "diff",
-                "diffstat",
-                "collapse",
-                "collapsed",
-                "summary",
+                "codemode",
+                "code mode",
+                "tool",
+                "card",
                 "expand",
-                "one-line",
-                "merge",
-                "coalesce",
+                "expanded",
+                "default",
+                "script",
+                "calls",
+                "output",
             ],
             kind: SettingKind::Bool {
-                default: ui_default.collapsed_edit_blocks.unwrap_or(false),
+                default: ui_default.codemode_expanded_by_default.unwrap_or(false),
             },
             restart_required: false,
             hidden_in_minimal: false,
@@ -1503,6 +1665,75 @@ pub fn default_settings() -> Vec<SettingMeta> {
             restart_required: false,
             hidden_in_minimal: false,
             external_only: true,
+        },
+        // PAGER-owned and grok-pi-only. Word-level is the default;
+        // disabled restores the original line-wide background.
+        SettingMeta {
+            key: "side_by_side_word_highlight",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Pager,
+            label: "Word-level side-by-side highlight",
+            description: "Highlight only changed words (default) instead of shading entire old/new lines. Disable to restore full-line backgrounds.",
+            keywords: &[
+                "diff",
+                "word",
+                "line",
+                "highlight",
+                "side-by-side",
+                "granularity",
+            ],
+            kind: SettingKind::Bool {
+                default: crate::appearance::cache::SIDE_BY_SIDE_WORD_HIGHLIGHT_DEFAULT,
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: true,
+        },
+        // SHELL-owned: `[ui].timeline_haptics`. AppKit feedback on macOS only.
+        SettingMeta {
+            key: "timeline_haptics",
+            category: SettingCategory::Mouse,
+            owner: SettingOwner::Shell,
+            label: "Timeline hover haptics",
+            description: "Request one trackpad pulse when the pointer moves onto a new timeline tick (macOS only).",
+            keywords: &[
+                "haptic",
+                "haptics",
+                "trackpad",
+                "feedback",
+                "vibration",
+                "timeline",
+                "rail",
+                "tick",
+                "hover",
+                "buzz",
+            ],
+            kind: SettingKind::Enum {
+                default: "medium",
+                choices: TIMELINE_HAPTICS_CHOICES,
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: true,
+            external_only: false,
+        },
+        SettingMeta {
+            key: "tool_card_click_action",
+            category: SettingCategory::Mouse,
+            owner: SettingOwner::Shell,
+            label: "Tool card click action",
+            description: "Choose what clicking a tool card does: select only (default), expand/collapse, or open details like Enter.",
+            keywords: &[
+                "tool", "card", "click", "select", "expand", "collapse", "enter", "popup", "viewer",
+            ],
+            kind: SettingKind::Enum {
+                default: "select",
+                choices: TOOL_CARD_CLICK_ACTION_CHOICES,
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: true,
+            external_only: false,
         },
         // SHELL-owned: `[ui].ctrl_o_tool_expansion`. Only grok-pi consumes this
         // setting; normal Grok retains its existing Ctrl+O behavior.
@@ -1710,7 +1941,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
             category: SettingCategory::Mouse,
             owner: SettingOwner::Shell,
             label: "Text selection",
-            description: "How long in-app selection stays on screen and what double-click does (fold vs. select & copy a word). For your terminal or multiplexer's own selection, hold Shift while dragging (native copy).",
+            description: "How long in-app selection stays on screen. Single-click folds tool/summary cards; Flash/Hold keep double-click folding for conversation messages, while Word select uses double/triple-click on message text. For your terminal or multiplexer's own selection, hold Shift while dragging (native copy).",
             keywords: &[
                 "selection",
                 "drag",
@@ -1819,6 +2050,37 @@ pub fn default_settings() -> Vec<SettingMeta> {
             ],
             kind: SettingKind::Bool {
                 default: ask_user_question::DEFAULT_ASK_USER_QUESTION_TIMEOUT_ENABLED,
+            },
+            restart_required: true,
+            hidden_in_minimal: false,
+            external_only: false,
+        },
+        // SHELL-owned `[toolset.ask_user_question].timeout_secs`. `restart_required` because the value is resolved when
+        // an agent is built, like `timeout_enabled`; `0` and non-positive layers fall back to the shared default in the resolver.
+        SettingMeta {
+            key: "toolset.ask_user_question.timeout_secs",
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "Ask-Question timeout secs",
+            description: "Seconds to wait for the ask_user_question tool before timing out \\
+                          instead of infinitely blocking. Default 1800 (30 minutes); \\
+                          restart required.",
+            keywords: &[
+                "ask",
+                "question",
+                "questionnaire",
+                "timeout",
+                "secs",
+                "seconds",
+                "ask_user_question",
+                "block",
+                "wait",
+                "tool",
+            ],
+            kind: SettingKind::Int {
+                default: ask_user_question::RESPONSE_TIMEOUT.as_secs() as i64,
+                min: 1,
+                max: MAX_ASK_USER_QUESTION_TIMEOUT_SECS_MAX,
             },
             restart_required: true,
             hidden_in_minimal: false,
@@ -2322,6 +2584,20 @@ pub fn default_settings() -> Vec<SettingMeta> {
             hidden_in_minimal: false,
             external_only: true,
         },
+        SettingMeta {
+            key: "pi_omp_shell",
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "OMP Shell backend",
+            description: "Run Pi Bash commands through the standalone omp-shell host (grok-pi-shell-host) with structured execution trace. Downloads on demand from omp-shell-host-latest when missing. Explicit PI_GROK_BASH_BACKEND env still takes precedence. Restart grok-pi to apply.",
+            keywords: &["pi", "bash", "omp", "shell", "trace", "backend", "host"],
+            kind: SettingKind::Bool {
+                default: ui_default.pi_omp_shell,
+            },
+            restart_required: true,
+            hidden_in_minimal: false,
+            external_only: true,
+        },
         // External Pi profile resource manager. This is a Pager navigation row,
         // not a Grok-shell setting, so its Group form only supplies the native
         // chevron presentation; settings-modal input maps it to OpenPiConfig.
@@ -2743,6 +3019,20 @@ pub fn default_settings() -> Vec<SettingMeta> {
             keywords: &["review", "read", "files", "code review", "filter"],
             kind: SettingKind::Bool {
                 default: ui_default.review_include_reads,
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: true,
+        },
+        SettingMeta {
+            key: "pi_custom_tool_renderer",
+            category: SettingCategory::Agent,
+            owner: SettingOwner::Shell,
+            label: "Pi custom tool renderer",
+            description: "Render custom Pi plugin tool popups with their Pi TUI renderCall/renderResult on Enter (off = JSON viewer). Built-in adapted tools (read, edit, write, bash) always keep native viewers.",
+            keywords: &["pi", "tool", "renderer", "custom", "plugin", "json", "enter"],
+            kind: SettingKind::Bool {
+                default: ui_default.pi_custom_tool_renderer,
             },
             restart_required: false,
             hidden_in_minimal: false,

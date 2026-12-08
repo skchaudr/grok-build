@@ -1632,6 +1632,10 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "show_status_tool_calls" => {
+            let SettingValue::Bool(b) = value else { return Err(kind_mismatch("show_status_tool_calls", "Bool", &value)); };
+            xai_grok_shell::util::config::set_show_status_tool_calls(b).await.map_err(|e| e.to_string())
+        }
         "show_thinking_blocks" => {
             let SettingValue::Bool(b) = value else {
                 return Err(kind_mismatch("show_thinking_blocks", "Bool", &value));
@@ -1640,19 +1644,35 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
-        "group_tool_verbs" => {
+        "collapse_thinking_blocks" => {
             let SettingValue::Bool(b) = value else {
-                return Err(kind_mismatch("group_tool_verbs", "Bool", &value));
+                return Err(kind_mismatch("collapse_thinking_blocks", "Bool", &value));
             };
-            xai_grok_shell::util::config::set_group_tool_verbs(b)
+            xai_grok_shell::util::config::set_collapse_thinking_blocks(b)
                 .await
                 .map_err(|e| e.to_string())
         }
-        "collapsed_edit_blocks" => {
-            let SettingValue::Bool(b) = value else {
-                return Err(kind_mismatch("collapsed_edit_blocks", "Bool", &value));
+        "thinking_stream_mode" => {
+            let SettingValue::Enum(s) = value else {
+                return Err(kind_mismatch("thinking_stream_mode", "Enum", &value));
             };
-            xai_grok_shell::util::config::set_collapsed_edit_blocks(b)
+            xai_grok_shell::util::config::set_thinking_stream_mode(s.to_string())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "tool_call_density" => {
+            let SettingValue::Enum(s) = value else {
+                return Err(kind_mismatch("tool_call_density", "Enum", &value));
+            };
+            xai_grok_shell::util::config::set_tool_call_density(s.to_string())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "codemode_expanded_by_default" => {
+            let SettingValue::Bool(b) = value else {
+                return Err(kind_mismatch("codemode_expanded_by_default", "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_codemode_expanded_by_default(b)
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -1768,6 +1788,22 @@ pub(crate) async fn persist_setting(
                 return Err(kind_mismatch("thinking_border_colors", "Bool", &value));
             };
             xai_grok_shell::util::config::set_thinking_border_colors(b)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "tool_card_click_action" => {
+            let SettingValue::Enum(value) = value else {
+                return Err(kind_mismatch("tool_card_click_action", "Enum", &value));
+            };
+            xai_grok_shell::util::config::set_tool_card_click_action(value.to_string())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "timeline_haptics" => {
+            let SettingValue::Enum(value) = value else {
+                return Err(kind_mismatch("timeline_haptics", "Enum", &value));
+            };
+            xai_grok_shell::util::config::set_timeline_haptics(value.to_string())
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -1916,6 +1952,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "pi_omp_shell" => {
+            let SettingValue::Bool(b) = value else {
+                return Err(kind_mismatch("pi_omp_shell", "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_pi_omp_shell(b)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "psm_resume_index" => {
             let SettingValue::Bool(b) = value else {
                 return Err(kind_mismatch("psm_resume_index", "Bool", &value));
@@ -2005,6 +2049,14 @@ pub(crate) async fn persist_setting(
                 return Err(kind_mismatch("review_include_reads", "Bool", &value));
             };
             xai_grok_shell::util::config::set_review_include_reads(b)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "pi_custom_tool_renderer" => {
+            let SettingValue::Bool(b) = value else {
+                return Err(kind_mismatch("pi_custom_tool_renderer", "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_pi_custom_tool_renderer(b)
                 .await
                 .map_err(|e| e.to_string())
         }

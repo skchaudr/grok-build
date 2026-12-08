@@ -220,6 +220,11 @@ pub enum Action {
     /// The suggestion text is server/model-controlled, so it must bypass slash-command and exit-alias resolution.
     /// A `/always-approve` or `/quit` chip must never execute as a command.
     SubmitFollowUp(String),
+    /// Explicitly queue a mid-turn follow-up (`Alt+Enter` while streaming).
+    /// Always routes to the server-authoritative follow-up lane (`_meta.followUp = true`)
+    /// when eligible so it never pollutes the local `pending_prompts` queue or blocks
+    /// subsequent steering messages.
+    QueueFollowUp(String),
     /// Execute a slash command without consuming the prompt textarea.
     /// Used by modal-driven slash dispatchers (command palette, ArgPicker) where the user's draft text in the prompt should survive the command.
     /// Behaves identically to `SendPrompt` (same registry resolution, same effect outputs) but skips the `prompt.set_text("")` calls.
@@ -556,23 +561,36 @@ pub enum Action {
     /// Set whether agent thinking blocks are shown.
     /// SHELL-owned: updates the process-wide cache mirror and persists to `[ui].show_thinking_blocks` via `Effect::PersistSetting`.
     SetShowThinkingBlocks(bool),
+    /// Set whether thinking blocks stay folded while the agent is working.
+    /// SHELL-owned: updates the process-wide cache mirror and persists to `[ui].collapse_thinking_blocks` via `Effect::PersistSetting`.
+    SetCollapseThinkingBlocks(bool),
+    /// Set live thinking block streaming mode (`inline` | `single_line` | `height_hold`).
+    /// SHELL-owned: cache mirror and `[ui].thinking_stream_mode` via `Effect::PersistSetting`.
+    SetThinkingStreamMode(String),
+    /// Show calls otherwise hidden behind task/status surfaces.
+    SetShowStatusToolCalls(bool),
     /// Set whether the normal prompt border follows the selected thinking/
     /// reasoning effort color. SHELL-owned: cache mirror +
     /// `[ui].thinking_border_colors` via `Effect::PersistSetting`.
     SetThinkingBorderColors(bool),
-    /// Set whether runs of consecutive non-destructive tool calls and
-    /// subagent rows are grouped into one row. SHELL-owned: updates the
-    /// process-wide cache mirror and persists to `[ui].group_tool_verbs`
-    /// via `Effect::PersistSetting`.
-    SetGroupToolVerbs(bool),
-    /// Set whether Edit blocks default to the collapsed one-line diffstat summary.
-    /// SHELL-owned: updates the process-wide cache mirror and persists to `[ui].collapsed_edit_blocks` via `Effect::PersistSetting`.
-    SetCollapsedEditBlocks(bool),
+    /// Set the tool-call detail level (label, canonical value, or legacy alias).
+    /// SHELL-owned: cache mirror, live transcript re-materialize, and
+    /// `[ui] tool_call_density` via `Effect::PersistSetting`.
+    SetToolCallDensity(String),
+    /// Set whether Code Mode cards show their complete content by default.
+    /// SHELL-owned: cache mirror and `[ui].codemode_expanded_by_default` via `Effect::PersistSetting`.
+    SetCodemodeExpandedByDefault(bool),
     /// Set the grok-pi-only side-by-side edit renderer preference. PAGER-owned,
     /// process-local, default off, and applied on the next render frame.
     SetSideBySideEdit(bool),
+    /// Default true: only changed words get backgrounds; false: full lines.
+    SetSideBySideWordHighlight(bool),
     /// Set the grok-pi Ctrl+O tool expansion scope (`write_edit` or `all_tools`).
     SetCtrlOToolExpansion(String),
+    /// Set tool-card mouse behavior (select, toggle, or open_viewer).
+    SetToolCardClickAction(String),
+    /// Set timeline tick haptic strength (off, light, medium, or strong).
+    SetTimelineHaptics(String),
     /// Set which fields grok-pi Bash/run headers render.
     SetPiBashRunDisplay(crate::appearance::ExecuteHeaderContent),
     /// Set whether Bash commands are formatted for display only.
@@ -707,6 +725,12 @@ pub enum Action {
     },
     /// Enable grok-pi's private Bash/Eval bridge (restart required).
     SetPiBash(bool),
+    /// Enable standalone OMP shell backend (`PI_GROK_BASH_BACKEND=omp`; downloads on demand if missing; restart required).
+    SetPiOmpShell(bool),
+    /// Cancel/close the on-demand OMP Shell host download modal.
+    OmpShellInstallCancel,
+    /// Retry a failed on-demand OMP Shell host download.
+    OmpShellInstallRetry,
     /// Select Eval bridge generation (`v1` or `v2`; restart required).
     SetPiEval(String),
     /// Select Eval v2 language exposure (`js`, `py`, or `all`; restart required).
@@ -754,6 +778,8 @@ pub enum Action {
     SetReviewFileTree(bool),
     /// Include read ops in `/review-*` (`[ui].review_include_reads`).
     SetReviewIncludeReads(bool),
+    /// Toggle Pi custom plugin tool renderer on Enter (`[ui].pi_custom_tool_renderer`).
+    SetPiCustomToolRenderer(bool),
     /// Commit the `show_tips` preference. Persisted to `[cli].show_tips`.
     /// Restart-required: tips are resolved once at startup.
     SetShowTips(bool),
@@ -964,6 +990,8 @@ pub enum Action {
     /// `/fork` slash command: parsed args produced by [`crate::slash::commands::fork::parse_fork_args`].
     /// The dispatcher resolves the worktree question (via flag or the local QuestionView modal) before constructing the placeholder.
     Fork(crate::slash::commands::fork::ForkArgs),
+    /// Pi message fork followed by a switch to the Agent Dashboard.
+    ForkToDashboard(crate::slash::commands::fork::ForkArgs),
     /// Submit-path action emitted by the local fork worktree question modal.
     /// Routes directly to `dispatch_fork_resolved`.
     ForkAnswered {
@@ -1791,6 +1819,9 @@ pub enum Effect {
         use_psm_index: bool,
     },
     /// Fetch session list for the welcome screen session picker.
+    /// Rebind the single Pi RPC host to another session without replaying history.
+    /// Emitted on multi-agent switch so the next prompt lands in the right Pi session.
+    RebindPiSession { session_id: String },
     FetchSessionList {
         /// The picker this fetch was issued for; the result routes back to this host's storage only.
         host: crate::views::session_picker_surface::SessionPickerHost,
@@ -1868,6 +1899,15 @@ pub enum Effect {
         /// Recognized slash-token byte ranges into `text`.
         /// Stamped into the content block `_meta` (`skillTokenRanges`) when non-empty so replay restyles the echo like the composer did.
         /// Contract: the offsets index the block's `text` displayed verbatim, never combined with a `displayText` override.
+        skill_token_ranges: Vec<std::ops::Range<usize>>,
+    },
+    /// Send a prompt explicitly marked as a follow-up (`_meta.followUp = true`),
+    /// even when `follow_up_behavior = "steer"`.
+    SendFollowUpPrompt {
+        agent_id: AgentId,
+        session_id: acp::SessionId,
+        text: String,
+        prompt_id: String,
         skill_token_ranges: Vec<std::ops::Range<usize>>,
     },
     /// Mid-run steer to an external subagent child session. Never starts or ends a parent turn.
@@ -2410,6 +2450,8 @@ pub enum Effect {
     RefreshAvailableCommands {
         agent_id: AgentId,
         session_id: acp::SessionId,
+        /// Ignore the result if a newer session update arrives while it is in flight.
+        expected_generation: u64,
     },
     /// Fire a /btw side question via x.ai/btw ext method.
     SendBtw {
@@ -2489,6 +2531,37 @@ pub enum Effect {
     },
     /// Unregister a session from the active-sessions registry (clean exit).
     UnregisterActiveSession { session_id: acp::SessionId },
+    /// Experimental Remote TUI: forward a key sequence to the Pi process host.
+    RemoteTuiInput { id: String, data: String },
+    /// Experimental Remote TUI: forward a normalized Pi-TUI mouse event.
+    RemoteTuiMouse {
+        id: String,
+        event: serde_json::Value,
+    },
+    /// Experimental Remote TUI: cancel the active remote component session.
+    RemoteTuiCancel { id: String },
+    /// Experimental Remote TUI: publish the current terminal size to the Pi host.
+    RemoteTuiResize { cols: u16, rows: u16 },
+    TimelineMessage(serde_json::Value),
+    SaveTimeline {
+        host: String,
+        id: String,
+        contents: xai_grok_shell::util::config::TimelineContents,
+    },
+    /// Download, verify (`--handshake`), and install standalone `grok-pi-shell-host`.
+    InstallOmpShellHost {
+        generation: u64,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        progress: xai_grok_shell::util::omp_shell_install::SharedOmpShellInstallProgress,
+    },
+    /// Extension shortcut matched: dispatch to Pi extension handler via RPC.
+    ShortcutDispatch { key: String },
+    /// Contextual `@mention` provider shortcut matched: invoke its TS extension command via RPC.
+    MentionAction {
+        kind: String,
+        command: String,
+        query: String,
+    },
     /// Quit the application.
     Quit,
     /// Toggle coding data sharing via ACP.
@@ -2814,6 +2887,18 @@ pub enum TaskResult {
         agent_id: AgentId,
         op: PiSessionOp,
         reply: Result<serde_json::Value, String>,
+    },
+    PiSessionRebound { session_id: String },
+    PiSessionRebindFailed { session_id: String },
+    TimelineSaved {
+        host: String,
+        id: String,
+        result: Result<xai_grok_shell::util::config::TimelineContents, String>,
+    },
+    /// On-demand `grok-pi-shell-host` download + verification finished.
+    OmpShellInstallDone {
+        generation: u64,
+        result: Result<std::path::PathBuf, String>,
     },
     /// Session lifecycle result paired with the memory mode pinned by the
     /// actor that produced it. The wrapper lets all lifecycle variants share
@@ -3551,7 +3636,9 @@ pub enum TaskResult {
     AvailableCommandsRefreshed {
         agent_id: AgentId,
         session_id: acp::SessionId,
-        commands: Vec<acp::AvailableCommand>,
+        expected_generation: u64,
+        /// None is a failed or malformed request; an empty successful list clears stale commands.
+        commands: Option<Vec<acp::AvailableCommand>>,
     },
     /// Shell acknowledged logout (auth cleared).
     LogoutComplete,
@@ -3839,9 +3926,10 @@ pub struct PiForkMessage {
 pub enum PiSessionOp {
     Reload,
     Clone,
-    ForkMessages,
+    ForkMessages { to_dashboard: bool },
     Fork {
         entry_id: String,
+        to_dashboard: bool,
     },
     /// The tree for `/tree` or `/tree-map` (`map` picks which modal the nodes fill).
     Tree {
@@ -3869,7 +3957,7 @@ impl PiSessionOp {
         match self {
             Self::Reload => "pi/session/reload",
             Self::Clone => "pi/session/clone",
-            Self::ForkMessages => "pi/session/fork_messages",
+            Self::ForkMessages { .. } => "pi/session/fork_messages",
             Self::Fork { .. } => "pi/session/fork",
             Self::Tree { .. } => "pi/session/tree",
             Self::NavigateTree { .. } => "pi/session/navigate_tree",
@@ -3882,7 +3970,7 @@ impl PiSessionOp {
     /// Request params; `sessionId` routes it through the leader to that session's Pi.
     pub fn params(&self, session_id: &acp::SessionId) -> serde_json::Value {
         let mut params = match self {
-            Self::Fork { entry_id }
+            Self::Fork { entry_id, .. }
             | Self::RollbackPreview { entry_id }
             | Self::RollbackExecute { entry_id } => {
                 serde_json::json!({ "entryId": entry_id })

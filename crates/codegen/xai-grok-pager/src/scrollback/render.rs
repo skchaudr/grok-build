@@ -354,9 +354,7 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
                 show_thinking,
                 theme,
             )))
-        } else if entry_layout_info.is_group_header()
-            && crate::appearance::cache::load_group_tool_verbs()
-        {
+        } else if entry_layout_info.is_group_header() {
             // Truncation headers get the aggregated vocabulary over the rows they hide (prefix only while collapsed; the whole
             // run when expanded). The walk declines on pure thoughts or on hidden rows it cannot name.
             let show_thinking = crate::appearance::cache::load_show_thinking_blocks();
@@ -717,7 +715,8 @@ pub(crate) fn render_scrolled_entries_with_selection_boundaries(
                 if visible_h >= 1 {
                     // Tool media exposes its second output line as the click-to-copy filepath and reserves a button row
                     let filepath_virtual_y = content_y_start + 1;
-                    let filepath_screen_rect = if filepath_virtual_y >= viewport_start
+                    let filepath_screen_rect = if cached_output.lines.len() >= 2
+                        && filepath_virtual_y >= viewport_start
                         && filepath_virtual_y < viewport_bottom
                     {
                         Some(ratatui::layout::Rect {

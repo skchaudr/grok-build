@@ -194,8 +194,9 @@ pub(in crate::acp) enum AgentLocation {
     /// On a thread in this process. Exit joins the thread so the agent can finish flushing.
     Thread(std::thread::JoinHandle<Result<()>>),
     /// In the leader process. The receiver reports socket reconnects to the event loop.
-    Leader(tokio::sync::watch::Receiver<leader_bridge::ConnectionStatus>),
+    Leader(tokio::sync::watch::Receiver<xai_grok_shell::leader_status::ConnectionStatus>),
 }
+#[cfg(feature = "stock-agent")]
 impl From<spawn::SpawnedAgent> for AgentEndpoint {
     fn from(spawned: spawn::SpawnedAgent) -> Self {
         AgentEndpoint {
@@ -239,7 +240,8 @@ pub struct AcpConnection {
     /// Contains `team_name`, etc. `None` when interactive login is required.
     pub auth_meta: Option<serde_json::Value>,
     /// Leader connection status. `Some` only when connected via leader.
-    pub leader_status_rx: Option<tokio::sync::watch::Receiver<leader_bridge::ConnectionStatus>>,
+    pub leader_status_rx:
+        Option<tokio::sync::watch::Receiver<xai_grok_shell::leader_status::ConnectionStatus>>,
     /// Whether cancel-rewind is enabled (resolved by shell from config layers).
     pub cancel_rewind_enabled: bool,
     /// `InitializeResponse._meta.steering.supported`. Parent send-now uses `_session/steering` only when this is true.
@@ -255,6 +257,8 @@ pub struct AcpConnection {
     /// `AuthManager` for pager-side authenticated channels (voice STT and TTS).
     /// In-process mode shares the agent's instance (single token cache); leader mode builds a dedicated one off the same local `auth.json`.
     /// Either way it resolves a fresh bearer per request via the refresh chain.
+    /// Stock-only: Pi closures (stock-agent off) have no grok.com bearer at all.
+    #[cfg(feature = "stock-agent")]
     pub auth_manager: std::sync::Arc<xai_grok_login::AuthManager>,
 }
 
@@ -271,6 +275,8 @@ impl AcpConnection {
         cancel: CancellationToken,
         profile: ExternalUiProfile,
     ) -> Self {
+        // Pi closures run without any grok.com login: no manager to build.
+        #[cfg(feature = "stock-agent")]
         let auth_manager = std::sync::Arc::new(
             xai_grok_login::AuthManager::new_without_startup_diagnostics(
                 &xai_grok_shell::util::grok_home::grok_home(),
@@ -299,6 +305,7 @@ impl AcpConnection {
             session_steering_supported: false,
             session_recap_available: false,
             feedback_trace_offer: false,
+            #[cfg(feature = "stock-agent")]
             auth_manager,
             agent_info: None,
         }
@@ -356,6 +363,8 @@ pub struct ConnectFlags {
     pub agent_cmd: Option<String>,
 }
 /// Connect to an agent: spawn, initialize, authenticate.
+/// Stock-only: spawns the in-process `MvpAgent` via `acp::spawn`.
+#[cfg(feature = "stock-agent")]
 pub async fn connect(cancel: &CancellationToken, flags: ConnectFlags) -> Result<AcpConnection> {
     startup::enter(StartupPhase::ConfigLoad);
     let raw_config = {
@@ -477,6 +486,8 @@ pub(in crate::acp) async fn initialize_connection(
 /// Connect to a leader process and return an `AcpConnection`. The leader provides the ACP transport via IPC (raw
 /// JSON strings over a Unix socket). This function bridges that transport into the same typed `(AcpAgentTx,
 /// AcpClientRx)` pair that `connect()` produces. It then runs the standard initialize and authenticate sequence.
+/// Stock-only: leader mode is a grok-native process topology.
+#[cfg(feature = "stock-agent")]
 pub async fn connect_via_leader(
     cancel: &CancellationToken,
     flags: ConnectFlags,

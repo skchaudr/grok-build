@@ -74,6 +74,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
             enabled: new,
         },
         "pi_bash" => Action::SetPiBash(new),
+        "pi_omp_shell" => Action::SetPiOmpShell(new),
         "pi_eval_v2_only" => Action::SetPiEvalV2Only(new),
         "pi_eval_mcp" => Action::SetPiEvalMcp(new),
         "psm_resume_index" => Action::SetPsmResumeIndex(new),
@@ -90,6 +91,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
         "show_other_tool_args" => Action::SetShowOtherToolArgs(new),
         "review_file_tree" => Action::SetReviewFileTree(new),
         "review_include_reads" => Action::SetReviewIncludeReads(new),
+        "pi_custom_tool_renderer" => Action::SetPiCustomToolRenderer(new),
         "simple_mode" => Action::SetSimpleMode(new),
         "contextual_hints.undo" => Action::SetContextualHintUndo(new),
         "contextual_hints.plan_mode" => Action::SetContextualHintPlanMode(new),
@@ -97,6 +99,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
         "contextual_hints.send_now" => Action::SetContextualHintSendNow(new),
         "contextual_hints.small_screen" => Action::SetContextualHintSmallScreen(new),
         "contextual_hints.word_select" => Action::SetContextualHintWordSelect(new),
+        "contextual_hints.export_copy" => Action::SetContextualHintExportCopy(new),
         "contextual_hints.ssh_wrap" => Action::SetContextualHintSshWrap(new),
         "multiline_mode" => Action::SetMultilineMode(new),
         "vim_mode" => Action::SetVimMode(new),
@@ -109,11 +112,13 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
         "toolset.ask_user_question.timeout_enabled" => {
             Action::SetAskUserQuestionTimeoutEnabled(new)
         }
+        "show_status_tool_calls" => Action::SetShowStatusToolCalls(new),
+        "codemode_expanded_by_default" => Action::SetCodemodeExpandedByDefault(new),
         "show_thinking_blocks" => Action::SetShowThinkingBlocks(new),
+        "collapse_thinking_blocks" => Action::SetCollapseThinkingBlocks(new),
         "thinking_border_colors" => Action::SetThinkingBorderColors(new),
-        "group_tool_verbs" => Action::SetGroupToolVerbs(new),
-        "collapsed_edit_blocks" => Action::SetCollapsedEditBlocks(new),
         "side_by_side_edit" => Action::SetSideBySideEdit(new),
+        "side_by_side_word_highlight" => Action::SetSideBySideWordHighlight(new),
         "prompt_suggestions" => Action::SetPromptSuggestions(new),
         "respect_manual_folds" => Action::SetRespectManualFolds(new),
         "page_flip_on_send" => Action::SetPageFlipOnSend(new),
@@ -152,6 +157,9 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &str) -> Option<Ac
         return claude_action(key, choice);
     }
     match key {
+        "tool_call_density" => crate::appearance::cache::ToolCallDensity::parse(choice)
+            .map(|level| Action::SetToolCallDensity(level.as_canonical().to_string())),
+        "thinking_stream_mode" => Some(Action::SetThinkingStreamMode(choice.to_string())),
         "theme" => Some(Action::SetTheme(choice.to_string())),
         "auto_dark_theme" => Some(Action::SetAutoDarkTheme(choice.to_string())),
         "auto_light_theme" => Some(Action::SetAutoLightTheme(choice.to_string())),
@@ -174,6 +182,17 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &str) -> Option<Ac
             "off" => Some(Action::SetPlanMode(PlanModeKind::Off)),
             _ => None,
         },
+        "follow_up_behavior" => match choice {
+            "queue" => Some(Action::SetFollowUpBehavior(
+                crate::appearance::FollowUpBehavior::Queue,
+            )),
+            "steer" => Some(Action::SetFollowUpBehavior(
+                crate::appearance::FollowUpBehavior::Steer,
+            )),
+            _ => None,
+        },
+        "tool_card_click_action" => Some(Action::SetToolCardClickAction(choice.to_string())),
+        "timeline_haptics" => Some(Action::SetTimelineHaptics(choice.to_string())),
         "ctrl_o_tool_expansion" => Some(Action::SetCtrlOToolExpansion(choice.to_string())),
         "pi_eval" => match choice {
             "v1" | "v2" => Some(Action::SetPiEval(choice.to_string())),

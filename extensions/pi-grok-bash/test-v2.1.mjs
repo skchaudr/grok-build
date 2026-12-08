@@ -123,7 +123,9 @@ async function createHarness(register, version, options = {}) {
       );
     },
     async emit(event, payload) {
-      for (const handler of handlers.get(event) ?? []) await handler(payload);
+      const results = [];
+      for (const handler of handlers.get(event) ?? []) results.push(await handler(payload));
+      return results;
     },
     async close() {
       for (const handler of handlers.get("session_shutdown") ?? []) await handler();
@@ -266,9 +268,31 @@ try {
     assert.match(v2.evalTool.description, /isolated lexical scope per cell/);
     assert.match(v2.evalTool.promptSnippet, /explicit store\/load persistence/);
     assert.doesNotMatch(v2.evalTool.promptSnippet, /reuse prior cells/);
-    assert.match(v2.evalTool.promptGuidelines.join("\n"), /completion\(prompt, options\) is a one-shot model call/);
-    assert.match(v2.evalTool.promptGuidelines.join("\n"), /fresh lexical scope/);
-    console.log("PASS 2a Eval prompt bundles preserve v1 persistence and v2 isolated/store-load semantics");
+    assert.match(v2.evalTool.promptGuidelines.join("\n"), /Read the `eval-bridge` skill/);
+    assert.match(v2.evalTool.promptGuidelines.join("\n"), /intermediate values stay in the kernel/);
+    assert.doesNotMatch(v2.evalTool.promptGuidelines.join("\n"), /completion\(prompt, options\)/);
+    assert.doesNotMatch(v2.evalTool.description, /tools\.list\(\)/);
+    const discovered = await v2.emit("resources_discover", {});
+    const evalSkillPath = discovered.find((entry) => entry?.skillPaths)?.skillPaths[0];
+    assert.ok(
+      evalSkillPath?.endsWith("/skills/eval-bridge/SKILL.md"),
+      `resources_discover must expose the eval-bridge skill, got ${evalSkillPath}`,
+    );
+    const skill = await readFile(join(repoRoot, "extensions/pi-grok-bash/skills/eval-bridge/SKILL.md"), "utf8");
+    for (const phrase of [
+      "name: eval-bridge",
+      "## When not to use eval",
+      "re-entry",
+      "store(key, value)",
+      "parallel([",
+      "pipeline(items",
+      "agent(prompt, options)",
+      "completion(prompt, options)",
+      "is_background: true",
+    ]) {
+      assert.ok(skill.includes(phrase), `eval skill must document ${phrase}`);
+    }
+    console.log("PASS 2a Eval v2 prompt bundle routes to the bundled eval-bridge skill");
     await assert.rejects(
       v2.run({ language: "py", code: "1 + 1", timeout: 1 }),
       /does not support language "py"/,
@@ -572,6 +596,123 @@ console.log(JSON.stringify({
       0,
     );
     console.log("PASS 11b.1 killed background Bash does not inject a context message");
+
+    // During a running agent turn, completions must enter Pi's canonical
+    // custom_message context at the next boundary (not its follow-up queue).
+    await v2.emit("agent_start");
+    const contextStatuses = [];
+    const contextTasks = [];
+    for (const [command, exitCode] of [["printf context-ok", 0], ["printf context-failed; exit 7", 7]]) {
+      const result = await bashTool.execute(
+        `context-bash-${exitCode}`,
+        { command, task_name: "context injection", is_background: true },
+        new AbortController().signal,
+        undefined,
+        { cwd: repoRoot, ui: { setStatus(key, text) { contextStatuses.push({ key, data: JSON.parse(text) }); } } },
+      );
+      const taskId = JSON.parse(result.content[0].text).task_id;
+      contextTasks.push({ taskId, exitCode });
+      await bashWaitTool.execute(
+        `wait-context-bash-${exitCode}`,
+        { task_ids: [taskId], mode: "wait_all", timeout_ms: 3000 },
+        new AbortController().signal,
+      );
+    }
+    assert.equal(contextStatuses.length, 2, "UI terminal updates must remain immediate while agent is busy");
+    assert.equal(contextStatuses.every(({ key }) => key === "__pi_grok_bash_task__"), true);
+    for (const { taskId } of contextTasks) {
+      assert.equal(v2.customMessages.some(({ message }) => message?.details?.taskId === taskId), false,
+        "busy completion must not enter Pi's delayed follow-up queue");
+    }
+    const boundaryResults = await v2.emit("turn_end", {
+      entries: [{ type: "custom", customType: "previous-extension", data: {} }],
+      continue: false,
+      outcome: "completed",
+    });
+    const boundary = boundaryResults.find((result) => result?.entries?.length === 3);
+    assert(boundary, "turn_end must append both completed tasks");
+    assert.equal(boundary.continue, true, "continue to the next model request with injected results");
+    assert.equal(boundary.entries[0].customType, "previous-extension", "preserve preceding boundary drafts");
+    for (const { taskId, exitCode } of contextTasks) {
+      const injected = boundary.entries.find((entry) => entry.details?.taskId === taskId);
+      assert(injected, `missing context injection for ${taskId}`);
+      assert.equal(injected.type, "custom_message", "custom entries alone are invisible to the model");
+      assert.equal(injected.display, false);
+      assert.equal(injected.details.taskSnapshot.exit_code, exitCode);
+      assert.match(injected.content, exitCode === 0 ? /completed:.*context-ok/ : /failed:.*context-failed/);
+    }
+    const drainedBoundary = await v2.emit("agent_before_settle", {
+      entries: [],
+      continue: false,
+      outcome: "completed",
+    });
+    assert.equal(drainedBoundary.every((result) => result === undefined), true, "no duplicate context injection");
+    await v2.emit("agent_settled", { aborted: false });
+    assert.equal(v2.customMessages.some(({ message }) => contextTasks.some(({ taskId }) => message?.details?.taskId === taskId)), false);
+    console.log("PASS 11b.2 busy Bash success/failure append real model context at turn_end, preserve other drafts, no follow-up/duplicate");
+
+    await v2.emit("agent_start");
+    const killedWhileBusy = await bashTool.execute(
+      "context-killed",
+      { command: "sleep 30", task_name: "killed in turn", is_background: true },
+      new AbortController().signal,
+      undefined,
+      { cwd: repoRoot },
+    );
+    const busyKilledId = JSON.parse(killedWhileBusy.content[0].text).task_id;
+    await killTool.execute("kill-context-busy", { task_id: busyKilledId }, new AbortController().signal);
+    await bashWaitTool.execute("wait-context-killed",
+      { task_ids: [busyKilledId], mode: "wait_all", timeout_ms: 3000 },
+      new AbortController().signal);
+    const killedDrafts = await v2.emit("turn_end", { entries: [], continue: false, outcome: "completed" });
+    assert.equal(killedDrafts.every((result) => result === undefined), true,
+      "explicit kill must not create a second model notification");
+    await v2.emit("agent_settled", { aborted: false });
+
+    await v2.emit("agent_start");
+    const abortedResult = await bashTool.execute(
+      "context-aborted",
+      { command: "printf abort-context", task_name: "abort context", is_background: true },
+      new AbortController().signal,
+      undefined,
+      { cwd: repoRoot },
+    );
+    const abortedId = JSON.parse(abortedResult.content[0].text).task_id;
+    await bashWaitTool.execute("wait-context-aborted",
+      { task_ids: [abortedId], mode: "wait_all", timeout_ms: 3000 },
+      new AbortController().signal);
+    const abortedBoundary = (await v2.emit("turn_end", {
+      entries: [], continue: false, outcome: "aborted",
+    })).find((result) => result?.entries?.length === 1);
+    assert.equal(abortedBoundary.entries[0].type, "custom_message");
+    assert.equal(abortedBoundary.continue, false, "ESC must not restart an aborted agent turn");
+    await v2.emit("agent_settled", { aborted: true });
+    console.log("PASS 11b.3 aborted turns persist Bash completion context without auto-restarting");
+
+    await v2.emit("agent_start");
+    const lateIds = [];
+    for (const i of [1, 2]) {
+      const result = await bashTool.execute(
+        `context-late-${i}`,
+        { command: `printf late-context-${i}`, task_name: "late context", is_background: true },
+        new AbortController().signal,
+        undefined,
+        { cwd: repoRoot },
+      );
+      const id = JSON.parse(result.content[0].text).task_id;
+      lateIds.push(id);
+      await bashWaitTool.execute(`wait-context-late-${i}`,
+        { task_ids: [id], mode: "wait_all", timeout_ms: 3000 },
+        new AbortController().signal);
+    }
+    // Simulate a completion that missed the final boundary of an agent run.
+    await v2.emit("agent_settled", { aborted: false });
+    const lateMessages = v2.customMessages.filter(({ message }) =>
+      message?.details?.event === "completed_batch");
+    assert.equal(lateMessages.length, 1, "late completions must share one wake");
+    assert.equal(lateMessages[0].options.triggerTurn, true);
+    assert.deepEqual(lateMessages[0].message.details.tasks.map((task) => task.taskId), lateIds);
+    console.log("PASS 11b.4 late Bash completion batches one agent_settled wake rather than steering/stranding tasks");
   } finally {
     await v2.close();
   }
@@ -1049,6 +1190,221 @@ console.log(JSON.stringify({
     await imageHarness.close();
   }
   console.log("PASS 18 display(image) forwards vision content like the native read tool without base64 text");
+
+  const fifoTrace = [];
+  const fifoHarness = await createHarness(register, "v2", {
+    evalV2Language: "all",
+    bashEnabled: false,
+    toolInfo: [{ name: "fifo_probe", executionMode: "parallel" }],
+    async invokeTool(toolName, args) {
+      assert.equal(toolName, "fifo_probe");
+      fifoTrace.push(`${args.name}:start`);
+      await sleep(Number(args.ms ?? 40));
+      fifoTrace.push(`${args.name}:end`);
+      return success(String(args.name));
+    },
+  });
+  try {
+    for (const language of ["py", "js"]) {
+      const probe = (name, ms) =>
+        language === "py"
+          ? `r = await tool.fifo_probe({"name":"${name}","ms":${ms}})\nprint(r["text"] + "${name}-output")`
+          : `const r = await tool.fifo_probe({name:"${name}",ms:${ms}}); r.text + "${name}-output"`;
+      fifoTrace.length = 0;
+      const [first, second] = await Promise.all([
+        fifoHarness.run({ language, code: probe("fifo-first", 80), timeout: 5 }),
+        fifoHarness.run({ language, code: probe("fifo-second", 10), timeout: 5 }),
+      ]);
+      assert.match(first.content[0].text, /fifo-first-output/);
+      assert.doesNotMatch(first.content[0].text, /fifo-second|already executing/i);
+      assert.match(second.content[0].text, /fifo-second-output/);
+      assert.doesNotMatch(second.content[0].text, /fifo-first|already executing/i);
+      assert.deepEqual(fifoTrace, [
+        "fifo-first:start",
+        "fifo-first:end",
+        "fifo-second:start",
+        "fifo-second:end",
+      ], `${language} foreground cells must execute strictly FIFO`);
+    }
+    console.log("PASS 19 concurrent same-language foreground cells queue FIFO instead of failing with already executing");
+  } finally {
+    await fifoHarness.close();
+  }
+
+  const mcpHarness = await createHarness(register, "v2", {
+    bashEnabled: false,
+    activeToolNames: ["eval"],
+    toolInfo: [
+      { name: "eval", description: "Eval v2" },
+      {
+        name: "mcp__github__list_issues",
+        description: "List GitHub issues in a repository",
+        parameters: { type: "object", properties: { repo: { type: "string" } }, required: ["repo"] },
+        outputSchema: { type: "object", properties: { count: { type: "number" } } },
+        exposure: "deferred",
+        namespace: { name: "mcp__github", aliases: ["github"], description: "GitHub MCP server" },
+        executionMode: "parallel",
+      },
+      {
+        name: "mcp__github__hidden_admin",
+        description: "Hidden admin tool",
+        exposure: "hidden",
+        namespace: { name: "mcp__github", aliases: ["github"] },
+      },
+      {
+        name: "codemode",
+        description: "Pi codemode orchestrator",
+        exposure: "direct",
+      },
+    ],
+    async invokeTool(toolName, args) {
+      assert.equal(toolName, "mcp__github__list_issues");
+      if (args.failWithStructured) {
+        return {
+          content: [{ type: "text", text: "repo not found" }],
+          structuredContent: { isError: true, code: "NOT_FOUND", repo: args.repo },
+          details: {},
+          isError: true,
+        };
+      }
+      return {
+        content: [{ type: "text", text: `issues for ${args.repo}` }],
+        structuredContent: { count: 2, repo: args.repo },
+        details: {},
+        isError: false,
+      };
+    },
+  });
+  try {
+    // 1. reachesTools returns targeted MCP tool names and "all" on discovery globals.
+    assert.equal(typeof mcpHarness.evalTool.reachesTools, "function");
+    const targetedReach = mcpHarness.evalTool.reachesTools({ code: 'await tool.mcp__github__list_issues({ repo: "pi" })' });
+    assert(Array.isArray(targetedReach) && targetedReach.includes("mcp__github__list_issues"));
+    assert.equal(mcpHarness.evalTool.reachesTools({ code: 'searchTools("issue")' }), "all");
+    assert.equal(mcpHarness.evalTool.reachesTools({ code: 'ALL_TOOLS.length' }), "all");
+    assert.equal(mcpHarness.evalTool.reachesTools({ code: 'describeNamespace("github")' }), "all");
+
+    // 2. before_agent_start rewrites builtin:mcp's mcp_servers section from codemode to eval.
+    const promptEvent = {
+      systemPromptOptions: {
+        sections: {
+          mcp_servers: "MCP servers\nCall the tools of `codemode` servers from codemode scripts.\n- github",
+        },
+      },
+    };
+    await mcpHarness.emit("before_agent_start", promptEvent);
+    assert.match(promptEvent.systemPromptOptions.sections.mcp_servers, /`eval` scripts/i);
+    assert.match(promptEvent.systemPromptOptions.sections.mcp_servers, /searchTools\(\)/);
+
+    // 3. Deferred/codemode MCP tools are discoverable & callable with structuredContent; hidden/codemode are blocked.
+    const probe = await mcpHarness.run({
+      language: "js",
+      code: `
+        const allNames = ALL_TOOLS.map(t => t.name);
+        const found = searchTools("issues", { namespace: "github" });
+        const ns = describeNamespace("github");
+        const meta = describeTool("mcp__github__list_issues");
+        const res = await tool.mcp__github__list_issues({ repo: "pi-grok" });
+        JSON.stringify({
+          allNames,
+          foundNames: found.map(t => t.name),
+          nsName: ns && ns.name,
+          hasOutputSchema: Boolean(meta && meta.outputSchema),
+          text: res.text,
+          structured: res.structuredContent,
+        });
+      `,
+      timeout: 5,
+    });
+    const parsed = JSON.parse(probe.content[0].text.trim().replace(/^'|'$/g, ""));
+    assert.deepEqual(parsed.allNames, ["mcp__github__list_issues"]);
+    assert.deepEqual(parsed.foundNames, ["mcp__github__list_issues"]);
+    assert.equal(parsed.nsName, "mcp__github");
+    assert.equal(parsed.hasOutputSchema, true);
+    assert.equal(parsed.text, "issues for pi-grok");
+    assert.deepEqual(parsed.structured, { count: 2, repo: "pi-grok" });
+
+    // 4. MCP isError=true with structuredContent resolves cleanly instead of throwing (matches Pi Codemode).
+    const errProbe = await mcpHarness.run({
+      language: "js",
+      code: `
+        const errRes = await tool.mcp__github__list_issues({ repo: "missing", failWithStructured: true });
+        JSON.stringify({ isError: errRes.isError, text: errRes.text, structured: errRes.structuredContent });
+      `,
+      timeout: 5,
+    });
+    const parsedErr = JSON.parse(errProbe.content[0].text.trim().replace(/^'|'$/g, ""));
+    assert.equal(parsedErr.isError, true);
+    assert.equal(parsedErr.text, "repo not found");
+    assert.deepEqual(parsedErr.structured, { isError: true, code: "NOT_FOUND", repo: "missing" });
+
+    await assert.rejects(
+      mcpHarness.run({ language: "js", code: 'await tool.mcp__github__hidden_admin({})', timeout: 5 }),
+      /cannot invoke inactive tool/i,
+    );
+    await assert.rejects(
+      mcpHarness.run({ language: "js", code: 'await tool.codemode({})', timeout: 5 }),
+      /cannot invoke orchestrator tool/i,
+    );
+    console.log("PASS 20 Eval v2 aligns with Pi Codemode MCP (exposure, discovery, namespaces, structuredContent, reachesTools, prompt rewrite)");
+  } finally {
+    await mcpHarness.close();
+  }
+
+  // PASS 21: EvalSessionToolBridge refreshes replaced MCP tool handlers after /mcp reconnect or /mcp login.
+  {
+    let generation = 1;
+    const makeRegisteredMcpTool = (gen) => ({
+      definition: {
+        name: "mcp__demo__ping",
+        description: `Ping generation ${gen}`,
+        exposure: "deferred",
+        namespace: { name: "mcp__demo", aliases: ["demo"] },
+        parameters: { type: "object", properties: {} },
+        async execute() {
+          return {
+            content: [{ type: "text", text: `pong-gen-${gen}` }],
+            structuredContent: { gen },
+            details: {},
+          };
+        },
+      },
+    });
+    let registeredList = [makeRegisteredMcpTool(generation)];
+    const fakeRunner = {
+      getAllRegisteredTools: () => registeredList,
+      createContext: () => ({ cwd: repoRoot }),
+      hasHandlers: () => false,
+      emit: async () => undefined,
+      emitToolCall: async () => undefined,
+      emitToolResult: async () => undefined,
+    };
+    const fakePi = {
+      getActiveTools: () => ["eval"],
+      getAllTools: () =>
+        registeredList.map((entry) => ({
+          name: entry.definition.name,
+          description: entry.definition.description,
+          exposure: entry.definition.exposure,
+          namespace: entry.definition.namespace,
+          parameters: entry.definition.parameters,
+        })),
+    };
+    const bridge = new EvalSessionToolBridge(fakePi, "eval");
+    bridge.observeRegisteredTools(registeredList, fakeRunner);
+    const first = await bridge.invoke("mcp__demo__ping", {}, new AbortController().signal);
+    assert.equal(first.content[0].text, "pong-gen-1");
+    // Simulate /mcp reconnect replacing the tool definition with a new connection closure.
+    generation = 2;
+    registeredList = [makeRegisteredMcpTool(generation)];
+    const refreshedCatalog = bridge.catalog();
+    assert.equal(refreshedCatalog[0].description, "Ping generation 2");
+    const second = await bridge.invoke("mcp__demo__ping", {}, new AbortController().signal);
+    assert.equal(second.content[0].text, "pong-gen-2");
+    assert.deepEqual(second.structuredContent, { gen: 2 });
+    bridge.dispose();
+    console.log("PASS 21 EvalSessionToolBridge refreshes replaced MCP tool handlers after reconnect/login");
+  }
 } finally {
   await rm(tempDir, { recursive: true, force: true });
   if (previousPackageDir === undefined) delete process.env.PI_PACKAGE_DIR;

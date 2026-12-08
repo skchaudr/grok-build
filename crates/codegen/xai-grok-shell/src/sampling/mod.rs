@@ -2,24 +2,29 @@ pub mod conversation;
 pub mod error;
 pub mod types;
 
-// `Client` is the legacy alias used throughout the shell; it points at the sampler crate's `SamplingClient`
-// The two have identical method sets, so call sites compile unchanged
 pub use self::conversation::*;
 pub use self::error::{ResponseModelMetadata, Result, SamplingError};
 pub use self::types::*;
-pub use xai_grok_sampler::ApiBackend;
+// Data types already owned by `xai-grok-sampling-types`: named here so shell callers
+// keep their `crate::sampling::*` paths while the sampler runtime stays optional.
+pub use xai_grok_sampling_types::{
+    ApiBackend, AuthScheme, ConversationGroupId, OriginClientInfo, SamplerConfig, SamplingErrorKind,
+};
+// `Client` is the legacy alias for the sampler crate's `SamplingClient`. Only the Stock
+// agent runtime names it: the Pi profile delegates sampling to Pi over JSONL RPC and
+// never instantiates a sampler client.
+#[cfg(feature = "stock-agent")]
 pub use xai_grok_sampler::SamplingClient as Client;
 
 // Re-export async-openai Responses API types under `rs` namespace
 pub use async_openai::types::responses as rs;
 
-// --------------------------------------------------------------------------- xai-grok-sampler re-exports --------------------------------------------------------------------------- The actual streaming / retry / HTTP-client logic lives in the `xai-grok-sampler` crate
-// These re-exports keep `crate::sampling::{SamplerHandle, SamplerConfig, ...}` paths working for callers not yet ported to `xai_grok_sampler::*`
-// There is no shell-side `sampling::client::Config` composite anymore; `MvpAgent` holds session-snapshot state in a `RefCell<SamplerConfig>`
+// --------------------------------------------------------------------------- xai-grok-sampler runtime re-exports --------------------------------------------------------------------------- The streaming/retry/HTTP runtime still lives in `xai-grok-sampler`, named only by the Stock agent runtime.
+// Everything a Pi-profile caller needs already lives in `xai-grok-sampling-types` and is re-exported above.
+#[cfg(feature = "stock-agent")]
 pub use xai_grok_sampler::{
-    ConversationGroupId, InferenceLatencyStats, OriginClientInfo, RequestId, SamplerActor,
-    SamplerConfig, SamplerHandle, SamplingChannel, SamplingClient, SamplingErrorInfo,
-    SamplingErrorKind, SamplingEvent,
+    InferenceLatencyStats, RequestId, SamplerActor, SamplerHandle, SamplingChannel, SamplingClient,
+    SamplingErrorInfo, SamplingEvent,
 };
 
 const CONVERSATION_GROUP_NAMESPACE: &str = "xai:grok-build:conversation-group:";

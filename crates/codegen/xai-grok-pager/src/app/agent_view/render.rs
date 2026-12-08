@@ -59,6 +59,7 @@ pub struct AppRenderParams<'a> {
     /// cold-start overlay owns the key), so the shortcut bar only advertises
     /// Esc as the turn-cancel key when it really is one.
     pub esc_owned_before_agent: bool,
+    pub(in crate::app) timeline: Option<crate::app::timeline::TimelineOptions<'a>>,
     /// Header chrome the dashboard adds when this view is its session overlay: the agent's title (omitted when the session is
     /// unnamed) and its `i/n` position in the overlay's cycle order. `position` is `None` outside the overlay or for an agent the
     /// dashboard filter hid; a lone agent gets `Some((1, 1))`, so the switcher gates on [`OverlayHeader::can_cycle`], not `is_some`.
@@ -211,6 +212,45 @@ fn remote_tui_anchor_y(
     }
 }
 
+/// Paint a Remote TUI overlay frame into `buf`, resetting every covered cell
+/// to `theme.bg_base` so no underlying scrollback background tint (`bg_light`,
+/// hover bands, or stale modifiers) can bleed through.
+pub(crate) fn render_remote_tui_overlay_surface(
+    area: Rect,
+    buf: &mut Buffer,
+    lines: &[String],
+    layout: &crate::app::app_view::RemoteTuiLayout,
+    theme: &Theme,
+) -> Option<Rect> {
+    let rect = remote_tui_overlay_rect(area, layout, lines.len())?;
+    // Large overlays dim the surrounding frame like native pickers; small ones leave it readable.
+    let spans_majority = u32::from(rect.width) * 2 > u32::from(area.width)
+        && u32::from(rect.height) * 2 > u32::from(area.height);
+    if spans_majority {
+        crate::render::color::dim_area(buf, area, theme.bg_base, 0.5);
+    }
+    let surface = Style::default().bg(theme.bg_base);
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.reset();
+                cell.set_char(' ');
+                cell.set_style(surface);
+            }
+        }
+    }
+    for (index, line) in lines.iter().take(usize::from(rect.height)).enumerate() {
+        let mut styled = crate::views::agent_status::ansi_remote_tui_line(line, theme);
+        for span in &mut styled.spans {
+            if span.style.bg.is_none() {
+                span.style.bg = Some(theme.bg_base);
+            }
+        }
+        buf.set_line(rect.x, rect.y + index as u16, &styled, rect.width);
+    }
+    Some(rect)
+}
+
 fn remote_tui_overlay_rect(
     area: Rect,
     layout: &crate::app::app_view::RemoteTuiLayout,
@@ -238,6 +278,19 @@ fn remote_tui_overlay_rect(
         .saturating_add(layout.offset_y)
         .clamp(0, i32::from(area.height.saturating_sub(height))) as u16;
     Some(Rect::new(area.x + x, area.y + y, width, height))
+}
+
+fn remote_tui_inline_rect(area: Rect, line_offset: usize, frame_lines: &[String]) -> Option<Rect> {
+    if area.width == 0 || area.height == 0 || frame_lines.is_empty() {
+        return None;
+    }
+    let offset = u16::try_from(line_offset).ok()?;
+    if offset >= area.height {
+        return None;
+    }
+    let y = area.y.saturating_add(offset);
+    let visible_height = frame_lines.len().min(usize::from(area.height - offset)) as u16;
+    (visible_height > 0).then_some(Rect::new(area.x, y, area.width, visible_height))
 }
 
 #[cfg(test)]
@@ -274,6 +327,142 @@ mod remote_tui_layout_tests {
             remote_tui_overlay_rect(Rect::new(0, 0, 80, 24), &layout, 4),
             Some(Rect::new(32, 9, 20, 4))
         );
+    }
+    #[test]
+    fn inline_hit_box_tracks_frame_after_other_widgets_and_preserves_blank_rows() {
+        let frame_lines = vec![
+            "row-one".to_string(),
+            "".to_string(),
+            "row-three".to_string(),
+        ];
+        assert_eq!(
+            remote_tui_inline_rect(Rect::new(2, 10, 70, 5), 1, &frame_lines),
+            Some(Rect::new(2, 11, 70, 3))
+        );
+    }
+
+    #[test]
+    fn inline_hit_box_rejects_a_frame_beyond_the_visible_widget_area() {
+        let frame_lines = vec!["one".to_string(), "two".to_string()];
+        assert_eq!(
+            remote_tui_inline_rect(Rect::new(2, 10, 70, 3), 3, &frame_lines),
+            None
+        );
+    }
+
+    fn painted_buf(area: Rect) -> Buffer {
+        let mut buf = Buffer::empty(area);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_char('x');
+                    cell.set_style(
+                        Style::default()
+                            .fg(Color::Rgb(200, 200, 200))
+                            .bg(Color::Rgb(30, 30, 30))
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn large_overlay_dims_background_but_not_its_own_rect() {
+        let theme = Theme::groknight();
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = RemoteTuiLayout::from_json(&serde_json::json!({
+            "overlay": true,
+            "width": 50,
+            "anchor": "center"
+        }))
+        .expect("valid layout");
+        let mut buf = painted_buf(area);
+        let lines = vec!["frame".to_string(); 14];
+
+        let rect = render_remote_tui_overlay_surface(area, &mut buf, &lines, &layout, &theme)
+            .expect("overlay rect");
+        assert_eq!(rect, Rect::new(15, 5, 50, 14));
+
+        let background = buf.cell((1, 1)).expect("background cell");
+        assert_eq!(background.symbol(), "x", "dim must not erase background glyphs");
+        assert_ne!(
+            background.fg,
+            Color::Rgb(200, 200, 200),
+            "background fg must blend toward bg_base"
+        );
+        assert!(!background.modifier.contains(Modifier::BOLD));
+
+        let frame = buf.cell((rect.x, rect.y)).expect("frame cell");
+        assert_ne!(frame.symbol(), "x", "frame rect must be repainted after dim");
+    }
+
+    #[test]
+    fn small_overlay_leaves_background_untouched() {
+        let theme = Theme::groknight();
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = RemoteTuiLayout::from_json(&serde_json::json!({
+            "overlay": true,
+            "width": 20,
+            "anchor": "center"
+        }))
+        .expect("valid layout");
+        let mut buf = painted_buf(area);
+        let lines = vec!["frame".to_string(); 4];
+
+        render_remote_tui_overlay_surface(area, &mut buf, &lines, &layout, &theme)
+            .expect("overlay rect");
+
+        let background = buf.cell((1, 1)).expect("background cell");
+        assert_eq!(background.symbol(), "x");
+        assert_eq!(background.fg, Color::Rgb(200, 200, 200));
+        assert!(background.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn wide_but_short_overlay_does_not_dim() {
+        let theme = Theme::groknight();
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = RemoteTuiLayout::from_json(&serde_json::json!({
+            "overlay": true,
+            "width": 60,
+            "anchor": "center"
+        }))
+        .expect("valid layout");
+        let mut buf = painted_buf(area);
+        let lines = vec!["frame".to_string(); 4];
+
+        render_remote_tui_overlay_surface(area, &mut buf, &lines, &layout, &theme)
+            .expect("overlay rect");
+
+        let background = buf.cell((1, 1)).expect("background cell");
+        assert_eq!(background.fg, Color::Rgb(200, 200, 200));
+    }
+
+    #[test]
+    fn inline_frame_does_not_dim_surroundings() {
+        let theme = Theme::groknight();
+        let area = Rect::new(0, 0, 80, 24);
+        let layout = RemoteTuiLayout::from_json(&serde_json::json!({
+            "width": 80,
+            "anchor": "center"
+        }))
+        .expect("valid layout");
+        let mut buf = painted_buf(area);
+
+        assert_eq!(
+            render_remote_tui_overlay_surface(
+                area,
+                &mut buf,
+                &["frame".to_string()],
+                &layout,
+                &theme
+            ),
+            None
+        );
+        let background = buf.cell((1, 1)).expect("background cell");
+        assert_eq!(background.fg, Color::Rgb(200, 200, 200));
     }
 }
 
@@ -906,7 +1095,12 @@ impl AgentView {
             }
         })
     }
-    fn draw_remote_tui_overlay(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
+    fn draw_remote_tui_overlay(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        theme: &Theme,
+    ) -> Option<crate::terminal::overlay::PostFlush> {
         // A Pi input/confirm dialog may be opened from inside custom(). Keep
         // its native surface visible while it temporarily owns the keyboard.
         if self.active_modal.is_some()
@@ -915,34 +1109,22 @@ impl AgentView {
                 .as_ref()
                 .is_some_and(|q| q.is_pi_extension_ui())
         {
-            return;
+            return self.clear_remote_tui_image_if_active();
         }
-        let Some(layout) = self.remote_tui_layout.clone() else {
-            return;
+        let (lines, layout) = if self.pi_remote_tui.is_open() {
+            (&self.pi_remote_tui.lines, self.pi_remote_tui.layout.as_ref())
+        } else {
+            (&self.remote_tui_lines, self.remote_tui_layout.as_ref())
         };
-        let Some(rect) = remote_tui_overlay_rect(area, &layout, self.remote_tui_lines.len()) else {
-            return;
+        let Some(layout) = layout else {
+            return self.clear_remote_tui_image_if_active();
         };
-
-        let surface = Style::default().bg(theme.bg_base);
-        for y in rect.y..rect.bottom() {
-            for x in rect.x..rect.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_char(' ');
-                    cell.set_style(surface);
-                }
-            }
-        }
-        for (index, line) in self
-            .remote_tui_lines
-            .iter()
-            .take(usize::from(rect.height))
-            .enumerate()
-        {
-            let styled = crate::views::agent_status::ansi_remote_tui_line(line, theme);
-            buf.set_line(rect.x, rect.y + index as u16, &styled, rect.width);
-        }
+        let Some(rect) = render_remote_tui_overlay_surface(area, buf, lines, layout, theme) else {
+            return self.clear_remote_tui_image_if_active();
+        };
+        self.remote_tui_rect = Some(rect);
         self.frame_occluder_rects.push(rect);
+        self.build_remote_tui_image_post_flush(rect)
     }
 
     pub fn should_show_tip(&mut self) -> bool {
@@ -1050,7 +1232,11 @@ impl AgentView {
             esc_owned_before_agent,
             overlay_header,
             overlay_stop_label,
+            timeline,
         } = app_params;
+        self.timeline_frame = None;
+        self.timeline_hover = None;
+        self.timeline_request = None;
         self.scrollback.begin_frame();
         self.in_dashboard_overlay = in_dashboard_overlay;
         self.overlay_can_cycle = overlay_header.can_cycle();
@@ -1074,6 +1260,7 @@ impl AgentView {
             crate::views::announcements::promo_cta(banner_announcements, hidden_announcement_ids)
                 .is_some_and(|(owner, _, _)| !crate::views::announcements::is_dismissible(owner));
         self.frame_occluder_rects.clear();
+        self.remote_tui_rect = None;
         self.clear_scrollback_selection_state();
         self.refresh_prompt_suggestion_gate();
         let theme = Theme::current();
@@ -1106,6 +1293,9 @@ impl AgentView {
                     let _ = std::io::Write::write_all(stderr, clear.as_bytes());
                 }
             });
+            if !self.inline_media_iterm_emitted.is_empty() {
+                crate::terminal::overlay::arm_iterm_grid_repaint();
+            }
             self.inline_media_ids.clear();
             self.inline_media_iterm_emitted.clear();
         }
@@ -1136,6 +1326,7 @@ impl AgentView {
                     header: overlay_header,
                     stop_label: self.overlay_stop_label(),
                 }),
+                timeline,
             );
         }
         if let Some(esc) = self.take_subagent_inline_media_clear_escapes() {
@@ -1637,11 +1828,25 @@ impl AgentView {
         let startup_warning_height = 0;
         let external_widgets_above_editor_height = self.external_widgets_above_editor.len() as u16;
         let external_widgets_below_editor_height = self.external_widgets_below_editor.len() as u16;
-        let timeline_markers = self.scrollback.timeline_markers();
+        let hide_child_rail = self.is_subagent_view && timeline.is_none();
+        let timeline_markers = if appearance.show_timeline
+            && !hide_child_rail
+            && area.width >= crate::views::timeline::MIN_TERMINAL_WIDTH
+        {
+            let defaults = xai_grok_shell::util::config::TimelineContents::default();
+            self.scrollback
+                .timeline_markers(timeline.map_or(&defaults, |(rules, _)| rules))
+        } else {
+            std::sync::Arc::default()
+        };
 
         let timeline_width = crate::views::timeline::rail_width(
             appearance.show_timeline,
-            self.surface(),
+            if self.is_subagent_view && !hide_child_rail {
+                crate::app::agent_view::ViewSurface::Root
+            } else {
+                self.surface()
+            },
             area.width,
             timeline_markers.len(),
         );
@@ -1715,23 +1920,17 @@ impl AgentView {
                 viewport,
             ) {
                 Some(rail) => {
-                    self.timeline_rail = Some(rail);
-                    if overlay_blocks_rail_hover {
-                        self.timeline_hover = None;
-                        self.timeline_hover_preview = None;
-                    } else {
+                    if !overlay_blocks_rail_hover {
                         let (col, row) = self.last_mouse_pos;
-                        let new_hover = self.timeline_rail.as_ref().and_then(|r| r.hit(col, row));
-                        if new_hover != self.timeline_hover {
-                            self.timeline_hover = new_hover;
-                            self.sync_timeline_hover_preview();
-                        }
+                        self.timeline_hover = rail.hit(col, row);
                     }
+                    self.timeline_frame = Some(crate::app::timeline::TimelineFrame {
+                        rail,
+                        branch: self.scrollback.timeline_branch(),
+                        markers: timeline_markers,
+                    });
                 }
                 None => {
-                    self.timeline_rail = None;
-                    self.timeline_hover = None;
-                    self.timeline_hover_preview = None;
                     layout = AgentViewLayout::compute(AgentViewLayoutParams {
                         timeline_width: 0,
                         ..layout_params
@@ -1749,10 +1948,6 @@ impl AgentView {
                     );
                 }
             }
-        } else {
-            self.timeline_rail = None;
-            self.timeline_hover = None;
-            self.timeline_hover_preview = None;
         }
         if let Some(data) = &mut dock_data {
             if layout.dock.height > 0 {
@@ -1773,7 +1968,6 @@ impl AgentView {
         }
         if self.jump_state.is_some() || self.fork_state.is_some() {
             self.timeline_hover = None;
-            self.timeline_hover_preview = None;
         }
         agent::fill_background(buf, area, layout_cfg, compact, &theme);
         let mut status_line_link_spans: Vec<xai_ratatui_inline::LinkSpan> = Vec::new();
@@ -2290,7 +2484,7 @@ impl AgentView {
                 self.hit_sb_copy.clear();
                 self.hit_sb_view.clear();
             }
-            if self.timeline_rail.is_none() {
+            if self.timeline_frame.is_none() {
                 agent::render_scrollbar(
                     buf,
                     layout.scrollback,
@@ -2301,7 +2495,7 @@ impl AgentView {
                     &theme,
                 );
             }
-            if self.timeline_rail.is_none()
+            if self.timeline_frame.is_none()
                 && scrollbar_cfg.enabled
                 && sb_output.scroll_info.is_some()
             {
@@ -2314,31 +2508,69 @@ impl AgentView {
             } else {
                 self.hit_scrollbar.clear();
             }
-            if let Some(rail) = self.timeline_rail.as_ref() {
+            if let Some(frame) = self.timeline_frame.as_ref() {
+                let rail = &frame.rail;
+                let preview_columns =
+                    crate::views::timeline::preview_columns(layout.scrollback.width);
+                let inputs: Vec<_> = rail
+                    .window
+                    .clone()
+                    .map(|index| {
+                        if frame.markers[index].kind == crate::scrollback::state::TimelineMarkerKind::Prompt
+                            && self.timeline_hover != Some(crate::views::timeline::TimelineHit::Tick(index))
+                        {
+                            return None;
+                        }
+                        crate::app::timeline::FormatKey::new(
+                            &self.scrollback, &frame.markers[index], preview_columns,
+                            timeline.map(|(rules, _)| rules),
+                        )
+                    })
+                    .collect();
+                let input = |index: usize| inputs.get(index.checked_sub(rail.window.start)?)?.as_ref();
+                let formatting_enabled = if let Some((_, Some(host))) = timeline
+                    && let Some(session) = self.session.session_id.as_ref()
+                {
+                    self.timeline_request = self.timeline_formatting.request(
+                        host, session.0.as_ref(), frame.branch, &inputs, &theme,
+                    );
+                    true
+                } else {
+                    false
+                };
+                let formatted = |index| {
+                    if formatting_enabled {
+                        self.timeline_formatting.get(input(index)?)
+                    } else {
+                        None
+                    }
+                };
                 crate::views::timeline::render_rail(
                     buf,
                     rail,
                     self.timeline_hover,
                     &theme,
-                    |marker_idx| {
-                        timeline_markers.get(marker_idx).is_some_and(|marker| {
-                            marker.kind == crate::scrollback::state::TimelineMarkerKind::Compaction
-                        })
-                    },
+                    |index| frame.markers[index].kind,
+                    |index| formatted(index).and_then(|item| item.tick.clone()),
                 );
                 if let Some(crate::views::timeline::TimelineHit::Tick(marker_idx)) =
                     self.timeline_hover
-                    && let Some((preview_marker, preview, created_at)) =
-                        self.timeline_hover_preview.as_ref()
-                    && *preview_marker == marker_idx
+                    && let Some(marker) = frame.markers.get(marker_idx)
+                    && let Some(key) = input(marker_idx)
                 {
+                    let (title, excerpt) = key.native_preview(marker);
+                    let formatted_preview = formatted(marker_idx).and_then(|item| item.preview.as_deref());
+                    let file_rows = if formatted_preview.is_none() { key.native_file_rows(&theme) } else { Vec::new() };
                     crate::views::timeline::render_tick_hover_popup(
                         buf,
                         rail,
                         layout.scrollback,
                         marker_idx,
-                        preview,
-                        *created_at,
+                        title,
+                        excerpt,
+                        &file_rows,
+                        formatted_preview,
+                        marker.created_at,
                         &theme,
                     );
                 }
@@ -2696,6 +2928,14 @@ impl AgentView {
                         is_bash_turn: self.bash_turn,
                         is_pending_user_input,
                         goal_verifying,
+                        // F2 `pi_working_message` (default off) gates the Pi
+                        // text at the last possible point. compute_activity
+                        // still refuses to override user-actionable states.
+                        pi_working_message: if crate::appearance::cache::load_pi_working_message() {
+                            self.external_working_message.as_deref()
+                        } else {
+                            None
+                        },
                         watchers: turn_status_watchers,
                         parked: turn_status_parked,
                         flat_background: false,
@@ -2716,6 +2956,18 @@ impl AgentView {
             self.hit_bg_button.clear();
             self.hit_watching_cue.clear();
             self.hit_plan_approval_status.clear();
+        }
+        if !self
+            .remote_tui_layout
+            .as_ref()
+            .is_some_and(|layout| layout.overlay)
+            && let Some(offset) = self.remote_tui_inline_offset
+        {
+            self.remote_tui_rect = remote_tui_inline_rect(
+                layout.external_widgets_above_editor,
+                offset,
+                &self.remote_tui_lines,
+            );
         }
         for (index, line) in self.external_widgets_above_editor.iter().enumerate() {
             if index >= layout.external_widgets_above_editor.height as usize {
@@ -4403,6 +4655,9 @@ impl AgentView {
             return (None, prompt_post_flush);
         }
         let block_viewer_toast = self.active_toast_message().map(|s| s.to_string());
+        let hide_read_image_for_resize = self.resize_hides_prompt_preview();
+        let is_iterm = crate::terminal::image::prompt_preview_graphics_protocol()
+            == crate::terminal::image::GraphicsProtocol::ITerm2;
         if let Some(ref mut viewer) = self.block_viewer {
             use ratatui::style::Modifier;
             use ratatui::widgets::{Block as RBlock, BorderType, Borders, Clear, Widget};
@@ -4545,8 +4800,14 @@ impl AgentView {
             viewer.render_content(content_area, buf, &entry, true, &prepend_lines);
             viewer.render_text_drag_overlay(buf);
             let mut image_escape_emitted = false;
-            if let Some(img) = &viewer.image {
-                if let Some(esc) = crate::terminal::overlay::static_centered(
+            if !hide_read_image_for_resize
+                && (!is_iterm
+                    || (viewer.list_state.input_mode().is_none()
+                        && viewer.list_state.matcher().is_none()
+                        && !viewer.list_state.visual_mode))
+                && let Some(img) = &viewer.image
+            {
+                if let Some(esc) = crate::terminal::overlay::static_centered_read_viewer(
                     &img.bytes,
                     img.width,
                     img.height,
@@ -4563,10 +4824,7 @@ impl AgentView {
                 // This viewer replaced (or shrank under) an image viewer:
                 // drop the stale shared-slot placement.
                 self.block_viewer_image_active = false;
-                if crate::terminal::image::detect_graphics_protocol()
-                    == crate::terminal::image::GraphicsProtocol::Kitty
-                {
-                    let clear = crate::terminal::overlay::clear_kitty();
+                if let Some(clear) = crate::terminal::overlay::clear() {
                     prompt_post_flush = Some(clear.into());
                 }
             }
@@ -4734,13 +4992,18 @@ impl AgentView {
             || self.dropdown_items_area.is_some()
             || self.completion_dropdown_items_area.is_some()
             || self.history_dropdown_area.is_some();
-        let placements: &[_] = if dropdown_active {
-            &[]
+        let placements = if dropdown_active || self.resize_hides_prompt_preview() {
+            &[][..]
         } else {
             &scrollback_inline_media
         };
         self.inline_media_hits = InlineMediaHitAreas::default();
         if !placements.is_empty() {
+            let clear_gen = crate::terminal::overlay::iterm_clear_gen();
+            if self.inline_media_iterm_clear_gen != clear_gen {
+                self.inline_media_iterm_emitted.clear();
+                self.inline_media_iterm_clear_gen = clear_gen;
+            }
             let mut all_escapes = String::new();
             let mut this_frame_ids: HashSet<u32> = HashSet::new();
             for placement in placements {
@@ -4916,25 +5179,34 @@ impl AgentView {
                 if !this_frame_ids.contains(&old_id) {
                     all_escapes.push_str(&crate::terminal::image::clear_kitty_image(old_id));
                     self.inline_media_ids.retain(|_, &mut v| v != old_id);
+                    let before_len = self.inline_media_iterm_emitted.len();
                     self.inline_media_iterm_emitted
                         .retain(|p, _| self.inline_media_ids.contains_key(p));
+                    if self.inline_media_iterm_emitted.len() < before_len {
+                        crate::terminal::overlay::arm_iterm_grid_repaint();
+                    }
                 }
             }
             self.last_placed_ids = this_frame_ids;
-            if !all_escapes.is_empty() {
+            if !self.last_placed_ids.is_empty() {
                 self.inline_media_active = true;
-                match prompt_post_flush.as_mut() {
-                    Some(existing) => existing.append_plain(&all_escapes),
-                    None => {
-                        prompt_post_flush =
-                            Some(crate::terminal::overlay::PostFlush::plain(all_escapes));
+                if !all_escapes.is_empty() {
+                    match prompt_post_flush.as_mut() {
+                        Some(existing) => existing.append_plain(&all_escapes),
+                        None => {
+                            prompt_post_flush =
+                                Some(crate::terminal::overlay::PostFlush::plain(all_escapes));
+                        }
                     }
                 }
             } else if self.inline_media_active {
                 self.inline_media_active = false;
-                let mut clear_esc = String::new();
+                let mut clear_esc = all_escapes;
                 for &id in self.inline_media_ids.values() {
                     clear_esc.push_str(&crate::terminal::image::clear_kitty_image(id));
+                }
+                if !self.inline_media_iterm_emitted.is_empty() {
+                    crate::terminal::overlay::arm_iterm_grid_repaint();
                 }
                 self.inline_media_ids.clear();
                 self.inline_media_iterm_emitted.clear();
@@ -4956,6 +5228,9 @@ impl AgentView {
             for &id in self.inline_media_ids.values() {
                 clear_esc.push_str(&crate::terminal::image::clear_kitty_image(id));
             }
+            if !self.inline_media_iterm_emitted.is_empty() {
+                crate::terminal::overlay::arm_iterm_grid_repaint();
+            }
             self.inline_media_iterm_emitted.clear();
             self.inline_media_ids.clear();
             self.last_placed_ids.clear();
@@ -4976,11 +5251,12 @@ impl AgentView {
             // The block viewer's overlay image outlived the popup: drop the
             // shared modal placement slot it drew into (Kitty id 1).
             self.block_viewer_image_active = false;
-            let clear =
-                crate::terminal::overlay::PostFlush::from(crate::terminal::overlay::clear_kitty());
-            match prompt_post_flush.as_mut() {
-                Some(existing) => existing.append(clear),
-                None => prompt_post_flush = Some(clear),
+            if let Some(clear) = crate::terminal::overlay::clear() {
+                let clear = crate::terminal::overlay::PostFlush::from(clear);
+                match prompt_post_flush.as_mut() {
+                    Some(existing) => existing.append(clear),
+                    None => prompt_post_flush = Some(clear),
+                }
             }
         }
         if !self.inline_media_active
@@ -4993,19 +5269,38 @@ impl AgentView {
             && let Some(ref goal) = self.goal_state
         {
             let todos = self.todo.todos();
-            let overlay_rect = crate::views::goal_detail::goal_detail_area(area, goal, todos);
-            let tick = self.tasks.tick_count() as usize;
+            let expanded = crate::views::goal_workspace::goal_workspace_area(area);
+            // Keep the original compact native overlay for very small terminals.
+            let use_workspace = expanded.width >= 44 && expanded.height >= 16;
+            let overlay_rect = if use_workspace {
+                expanded
+            } else {
+                crate::views::goal_detail::goal_detail_area(area, goal, todos)
+            };
             let active_subagent_tokens = self.live_standalone_subagent_tokens();
-            let close_rect = crate::views::goal_detail::render_goal_detail(
-                buf,
-                overlay_rect,
-                goal,
-                todos,
-                tick,
-                self.context_state.as_ref().map(|c| c.used),
-                active_subagent_tokens,
-                self.hit_goal_close.hovered,
-            );
+            let close_rect = if use_workspace {
+                crate::views::goal_workspace::render_goal_workspace(
+                    buf,
+                    overlay_rect,
+                    goal,
+                    todos,
+                    &mut self.goal_workspace,
+                    self.context_state.as_ref().map(|c| c.used),
+                    active_subagent_tokens,
+                    self.hit_goal_close.hovered,
+                )
+            } else {
+                crate::views::goal_detail::render_goal_detail(
+                    buf,
+                    overlay_rect,
+                    goal,
+                    todos,
+                    self.tasks.tick_count() as usize,
+                    self.context_state.as_ref().map(|c| c.used),
+                    active_subagent_tokens,
+                    self.hit_goal_close.hovered,
+                )
+            };
             self.hit_goal_close.rect = close_rect;
             self.frame_occluder_rects.push(overlay_rect);
         }
@@ -5037,7 +5332,12 @@ impl AgentView {
                 self.frame_occluder_rects.push(popup);
             }
         }
-        self.draw_remote_tui_overlay(area, buf, &theme);
+        if let Some(remote_img_pf) = self.draw_remote_tui_overlay(area, buf, &theme) {
+            match prompt_post_flush {
+                Some(ref mut existing) => existing.append(remote_img_pf),
+                None => prompt_post_flush = Some(remote_img_pf),
+            }
+        }
         self.pane_areas = layout.pane_areas();
         {
             let route = crate::hyperlink_route::hyperlink_route();
@@ -5086,21 +5386,6 @@ impl AgentView {
                     std::mem::take(&mut status_line_link_spans),
                 );
             }
-        }
-        if let Some(rect) = self
-            .pi_remote_tui
-            .layout
-            .as_ref()
-            .filter(|_| self.pi_remote_tui.is_overlay())
-            .and_then(|layout| crate::app::pi_remote_tui::overlay_rect(area, layout, self.pi_remote_tui.lines.len()))
-        {
-            ratatui::widgets::Clear.render(rect, buf);
-            buf.set_style(rect, Style::default().bg(theme.bg_base));
-            for (y, line) in (rect.y..rect.bottom()).zip(&self.pi_remote_tui.lines) {
-                let line = crate::app::pi_remote_tui::ansi_line(line, &theme);
-                buf.set_line(rect.x, y, &line, rect.width);
-            }
-            self.frame_occluder_rects.push(rect);
         }
         // The prompt takes no keys while a Remote TUI component owns them.
         if self.pi_remote_tui.is_open() {
@@ -5183,6 +5468,31 @@ fn fit_toast_text(msg: &str, avail_width: u16) -> Option<String> {
     let truncated: String = msg.chars().take(max_msg_chars.saturating_sub(1)).collect();
     Some(format!(" {}… ", truncated.trim_end()))
 }
+/// Context usage segments for the subagent fullscreen title bar: `8.5K / 1.0M` at usage-colored
+/// urgency, matching the status-bar context bar. When only `context_usage_pct` survived, a `ctx
+/// 42.0%` fallback. Returns `None` when there is nothing to show, so callers leave no blank slot.
+fn subagent_context_spans(
+    used_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    usage_pct: Option<u8>,
+    theme: &Theme,
+) -> Option<Vec<Span<'static>>> {
+    use crate::views::context_bar::{blend_color, default_breakpoints, fmt_pct5, fmt_tokens};
+    if let (Some(used), Some(total)) = (used_tokens, total_tokens.filter(|t| *t > 0)) {
+        let pct = xai_token_estimation::usage_percentage(used, total);
+        let color = crate::theme::quantize(blend_color(pct, &default_breakpoints(theme)));
+        let text = format!("{} / {}", fmt_tokens(used), fmt_tokens(total));
+        return Some(vec![Span::styled(
+            text,
+            Style::default().fg(color).bg(theme.bg_base),
+        )]);
+    }
+    let pct = usage_pct?;
+    Some(vec![Span::styled(
+        format!("ctx {}", fmt_pct5(f64::from(pct))),
+        Style::default().fg(theme.gray).bg(theme.bg_base),
+    )])
+}
 #[cfg(test)]
 mod toast_fit_tests {
     use super::fit_toast_text;
@@ -5202,6 +5512,56 @@ mod toast_fit_tests {
     fn zero_width_slot_yields_none() {
         assert_eq!(fit_toast_text("Copied!", 4), None);
         assert_eq!(fit_toast_text("Copied!", 0), None);
+    }
+}
+#[cfg(test)]
+mod subagent_context_span_tests {
+    use super::subagent_context_spans;
+    use crate::theme::Theme;
+
+    fn spans_text(spans: &[ratatui::text::Span<'static>]) -> String {
+        spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn token_form_matches_context_bar_formatting() {
+        let theme = Theme::default();
+        let spans = subagent_context_spans(Some(8_500), Some(1_000_000), None, &theme)
+            .expect("token data provided");
+        assert_eq!(spans_text(&spans), "8.5K / 1.0M");
+    }
+
+    #[test]
+    fn pct_fallback_used_when_tokens_missing() {
+        let theme = Theme::default();
+        let spans = subagent_context_spans(None, Some(1_000_000), Some(42), &theme)
+            .expect("pct fallback");
+        assert_eq!(spans_text(&spans), "ctx 42.0%");
+    }
+
+    #[test]
+    fn nothing_to_show_yields_none() {
+        let theme = Theme::default();
+        assert!(subagent_context_spans(None, Some(1_000_000), None, &theme).is_none());
+        assert!(subagent_context_spans(Some(1_000), None, None, &theme).is_none());
+        // Zero total is treated as missing.
+        assert!(subagent_context_spans(Some(1_000), Some(0), None, &theme).is_none());
+        assert!(subagent_context_spans(None, None, None, &theme).is_none());
+    }
+
+    #[test]
+    fn high_usage_switches_off_the_default_text_color() {
+        let theme = Theme::default();
+        let low = subagent_context_spans(Some(0), Some(1_000_000), None, &theme).unwrap();
+        let high = subagent_context_spans(Some(960_000), Some(1_000_000), None, &theme).unwrap();
+        assert_eq!(
+            low[0].style.fg,
+            Some(crate::theme::quantize(theme.text_primary))
+        );
+        assert_eq!(
+            high[0].style.fg,
+            Some(crate::theme::quantize(theme.accent_error))
+        );
     }
 }
 #[cfg(test)]

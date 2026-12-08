@@ -424,6 +424,9 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         None => (None, app.cwd.clone(), false),
     };
     let mut effects = unregister_session_effect(previous_session_id);
+    // Drop the unused home husk before creating the real agent: a husk the
+    // user never typed into must not survive a New Agent from the dashboard.
+    effects.extend(abandon_unused_home_session(app));
     reseed_tip_for_new_session(app);
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -484,6 +487,9 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
             .prompt
             .file_search
             .set_default_hidden(app.current_ui.pi_at_search_hidden);
+        if let Some(catalog) = app.mention_catalog.clone() {
+            agent.prompt.file_search.set_mention_catalog(catalog);
+        }
         agent.apply_credit_balance(app.credit_balance.clone(), app.auto_topup.clone());
         agent.active_pane = ActivePane::Prompt;
     }
@@ -1408,6 +1414,9 @@ pub(in crate::app::dispatch) fn dispatch_new_worktree_session(
             .prompt
             .file_search
             .set_default_hidden(app.current_ui.pi_at_search_hidden);
+        if let Some(catalog) = app.mention_catalog.clone() {
+            agent.prompt.file_search.set_mention_catalog(catalog);
+        }
         agent.set_session_recap_available(app.session_recap_available);
         agent.set_voice_mode_available(app.voice_mode_enabled);
         agent.apply_app_scoped_gates(
@@ -1621,6 +1630,9 @@ pub(in crate::app::dispatch) fn handle_session_created(
         }
         if let Some(m) = new_models {
             let prompt_images = app.models.agent_prompt_images();
+            if app.external_agent {
+                crate::pi_model_cache::save_pi_models_async(m.clone());
+            }
             app.models = Some(m).into();
             app.models.set_agent_prompt_images(prompt_images);
             agent.session.models = app.models.clone();
@@ -1635,6 +1647,15 @@ pub(in crate::app::dispatch) fn handle_session_created(
         }
         let mut effects =
             deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
+        if let Some(switch) = deferred {
+            effects.push(Effect::SwitchModel {
+                agent_id,
+                session_id: session_id_clone.clone(),
+                model_id: switch.model_id,
+                effort: switch.effort,
+                prev_model_id: switch.prev_model_id,
+            });
+        }
         let mut drain = if app.reconnect_pending {
             QueueDrain {
                 effects: vec![],
@@ -1657,6 +1678,7 @@ pub(in crate::app::dispatch) fn handle_session_created(
         effects.push(Effect::RefreshAvailableCommands {
             agent_id,
             session_id: session_id_clone.clone(),
+            expected_generation: agent.session.available_commands_generation,
         });
         effects.push(Effect::CheckMarketplaceUpdates {
             agent_id,
@@ -1749,6 +1771,7 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         let session_id_clone = session_id.clone();
         agent.bind_session_id(session_id);
         agent.session.cwd = session_cwd.clone();
+        agent.prompt.slash_controller.set_cwd(&session_cwd);
         agent.session.is_worktree = true;
         agent.current_branch = None;
         agent.main_repo = None;
@@ -1756,6 +1779,9 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         crate::git_info::populate_from_cwd_async(session_cwd.clone());
         if let Some(m) = new_models {
             let prompt_images = app.models.agent_prompt_images();
+            if app.external_agent {
+                crate::pi_model_cache::save_pi_models_async(m.clone());
+            }
             app.models = Some(m).into();
             app.models.set_agent_prompt_images(prompt_images);
             agent.session.models = app.models.clone();
@@ -1778,6 +1804,15 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         }
         let mut effects =
             deferred_mode_effects(&session_id_clone, deferred_mode, deferred_permission);
+        if let Some(switch) = deferred {
+            effects.push(Effect::SwitchModel {
+                agent_id,
+                session_id: session_id_clone.clone(),
+                model_id: switch.model_id,
+                effort: switch.effort,
+                prev_model_id: switch.prev_model_id,
+            });
+        }
         let mut drain = if app.reconnect_pending {
             QueueDrain {
                 effects: vec![],
@@ -1800,6 +1835,7 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
         effects.push(Effect::RefreshAvailableCommands {
             agent_id,
             session_id: session_id_clone.clone(),
+            expected_generation: agent.session.available_commands_generation,
         });
         effects.push(Effect::CheckMarketplaceUpdates {
             agent_id,
@@ -2127,7 +2163,18 @@ pub(in crate::app::dispatch) fn handle_switch_model_complete(
                     .unwrap_or_else(|| model_id.0.to_string());
                 let prev_model = agent.session.models.current.clone();
                 let prev_effort = agent.session.models.reasoning_effort;
+                // The model that was active before this switch. A switch that
+                // was dispatched without a session already moved `models.current`
+                // optimistically, so the switch's own previous id is the better
+                // signal there.
+                let previous_model = prev_model_id.clone().or_else(|| prev_model.clone());
                 agent.session.models.set_current(model_id.clone(), effort);
+                // A confirmed switch is a real choice: count it for this project.
+                // Changing only the reasoning effort keeps the same model, so it
+                // must not add another model use.
+                if previous_model.as_ref() != Some(&model_id) {
+                    agent.prompt.slash_controller.record_model_use(&model_id);
+                }
                 if let Some(context_window) = agent.session.models.get_context_window() {
                     let used = agent
                         .context_state

@@ -14,6 +14,7 @@
 
 #![deny(clippy::indexing_slicing)]
 
+pub mod agent_scope;
 pub mod cache_file;
 pub mod campaigns;
 mod claude_import;

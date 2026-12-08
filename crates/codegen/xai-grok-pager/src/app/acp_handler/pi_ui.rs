@@ -88,6 +88,11 @@ pub(super) fn handle(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
                         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
                         .and_then(|value| Layout::from_json(&value));
                 }
+                "__pi_grok_remote_tui_image__" => {
+                    agent.pi_remote_tui.image = first
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .and_then(|value| crate::app::app_view::RemoteTuiImageOverlay::from_json(&value));
+                }
                 pi_remote_tui::WIDGET_KEY => {
                     // A command that opened a Remote TUI screen (`/login`) answered without text.
                     agent.session.turn_saw_agent_text |= lines.is_some();

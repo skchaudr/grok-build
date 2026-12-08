@@ -345,15 +345,8 @@ impl InitProgress {
     }
 }
 
-/// One in-process SDK MCP server registration: its tool-namespace name and the SDK-side id echoed back in `x.ai/mcp/sdk_call`.
-/// A named struct (rather than a `(String, String)` tuple) so callers can't transpose the two strings.
-/// `Deserialize`d from a `_meta["x.ai/mcp/servers"]` entry, so the `serverId` wire field name is declared (and serde-checked) exactly once here.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct AcpServerEntry {
-    pub name: McpServerName,
-    #[serde(rename = "serverId")]
-    pub server_id: String,
-}
+/// Canonical ACP SDK registration wire type, shared below the stock transport.
+pub use xai_grok_config_types::AcpServerEntry;
 
 /// The session's in-process SDK MCP servers (declared via `_meta["x.ai/mcp/servers"]`), bundled with the shared reverse-RPC invoker.
 /// The registry survives `update_configs` clears; config reloads only touch `configs`/`owned_clients`.
@@ -1195,41 +1188,14 @@ const CANCEL_NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 const ANONYMOUS_ACCESS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Per-MCP-server config overrides from `_meta.mcpConfig` in session/new or session/load.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerMetaConfig {
-    /// Init handshake timeout in ms. Overrides config.toml `startup_timeout_sec`.
-    #[serde(default)]
-    pub startup_timeout_ms: Option<u64>,
-    /// Per-tool-call timeout in ms. Overrides config.toml `tool_timeout_sec`.
-    #[serde(default)]
-    pub tool_timeout_ms: Option<u64>,
-    /// Per-tool timeout overrides in ms: `{ "create_issue": 120000, "search": 30000 }`.
-    /// Overrides config.toml `tool_timeouts` (and `tool_timeout_sec`) for matching tools.
-    #[serde(default)]
-    pub tool_timeouts_ms: Option<HashMap<ToolName, u64>>,
-    /// Also keep the raw base64 in tool-result text, in addition to the vision-token rendering.
-    /// The agent can then decode and forward it via path-based tools like `send_file`.
-    /// Costs ~2× tokens per image. Default `false`. See `call_result::format_mcp_image`.
-    #[serde(default)]
-    pub expose_image_base64: Option<bool>,
-}
-
-/// Maps MCP server name to its per-server config overrides from `_meta.mcpConfig`.
-pub type McpMetaConfigMap = HashMap<McpServerName, McpServerMetaConfig>;
-
-/// Parse `mcpConfig` from a session request's `_meta`. Empty map if absent/invalid.
-pub fn parse_mcp_meta_config(
-    meta: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> McpMetaConfigMap {
-    meta.and_then(|m| m.get("mcpConfig"))
-        .and_then(|v| serde_json::from_value::<McpMetaConfigMap>(v.clone()).ok())
-        .unwrap_or_default()
-}
+/// Metadata contract shared by ACP config parsing and stock MCP transport.
+pub use xai_grok_config_types::{McpMetaConfigMap, McpServerMetaConfig, parse_mcp_meta_config};
 
 /// MCP initialization strategy. Defined in `xai-grok-telemetry`; re-exported here so existing call sites continue to work.
 pub use xai_grok_telemetry::enums::McpInitStrategy;
+
+/// Compatibility re-export; the canonical parser lives with workspace wire types.
+pub use xai_grok_workspace_types::mcp_names::{parse_mcp_qualified_name, parse_mcp_tool_name};
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -5054,16 +5020,8 @@ pub async fn start_mcp_servers(
     .await
 }
 
-/// Extract the name from an MCP server enum variant.
-pub fn mcp_server_name(server: &acp::McpServer) -> &str {
-    match server {
-        acp::McpServer::Stdio(stdio) => &stdio.name,
-        acp::McpServer::Http(http) => &http.name,
-        acp::McpServer::Sse(sse) => &sse.name,
-        // TODO(acp-0.10): `McpServer` is #[non_exhaustive].
-        _ => "unknown",
-    }
-}
+/// Historical transport API for the canonical config-only server name.
+pub use xai_grok_config_types::mcp_server_name;
 
 pub fn mcp_transport_str(server: &acp::McpServer) -> &'static str {
     match server {

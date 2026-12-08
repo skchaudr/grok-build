@@ -8,8 +8,8 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, unlinkSync, watch } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { basename, dirname, join } from "node:path";
 import {
   CURSOR_MARKER,
   isKeyRelease,
@@ -17,12 +17,25 @@ import {
   setKeybindings,
   TUI_KEYBINDINGS,
   type Component,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { ensurePiTheme, shouldInstallRemoteHost } from "./env.ts";
 import { resolveRemoteTuiLayout, resolveViewport } from "./layout.ts";
-import { drainKeys, ensureKeyFile, publishRemoteTuiLayout, writeMeta } from "./transport.ts";
+import {
+  drainKeys,
+  ensureKeyFile,
+  publishRemoteTuiLayout,
+  readLatestViewport,
+  viewportPath,
+  writeMeta,
+} from "./transport.ts";
 import type { ActiveHost, ComponentLike, RemoteTuiDemoUi, RemoteTuiLayout } from "./shared.ts";
 import { SESSION_WIDGET_KEY, WIDGET_KEY } from "./shared.ts";
+
+// Pi does not export its fake-cursor APC markers; Pager needs visible SGR cursors.
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 
 let active: ActiveHost | null = null;
 /** Track which uiContext objects already have our custom() host. */
@@ -38,6 +51,90 @@ export function dispatchComponentInput(target: ComponentLike | null | undefined,
   if (!target?.handleInput) return;
   if (isKeyRelease(data) && !target.wantsKeyRelease) return;
   target.handleInput(data);
+}
+
+type MouseDispatchTarget = {
+  component: Component;
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+};
+
+type MouseDispatchResult = TuiMouseEventResult & {
+  handled: true;
+  target: MouseDispatchTarget;
+  focusTarget?: Component;
+};
+
+/** Mirror Pi TUI's component-level mouse dispatch without owning a terminal. */
+function dispatchComponentMouse(component: Component, event: TuiMouseEvent): MouseDispatchResult | undefined {
+  const result = component.handleMouse?.(event) as
+    | (TuiMouseEventResult & { target?: MouseDispatchTarget; focusTarget?: Component })
+    | undefined;
+  if (!result) return undefined;
+  if (result.target) {
+    const forwarded = result as MouseDispatchResult;
+    return forwarded.focus && component.handleInput
+      ? { ...forwarded, focusTarget: component }
+      : forwarded;
+  }
+  if (!result.handled && !result.capture && !result.focus) return undefined;
+  return {
+    ...result,
+    handled: true,
+    ...(result.focus ? { focusTarget: component } : {}),
+    target: {
+      component,
+      originX: event.screenX - event.x,
+      originY: event.screenY - event.y,
+      width: event.width,
+      height: event.height,
+    },
+  };
+}
+
+function retargetMouseEvent(event: TuiMouseEvent, target: MouseDispatchTarget): TuiMouseEvent {
+  return {
+    ...event,
+    x: event.screenX - target.originX,
+    y: event.screenY - target.originY,
+    width: target.width,
+    height: target.height,
+  };
+}
+
+/** Pi fullscreen TUI's default auto wheel-line acceleration. */
+class RemoteWheelScrollAccelerator {
+  private lastTime = Number.NEGATIVE_INFINITY;
+  private lastDirection = 0;
+  private averageGap: number | undefined;
+  private carry = 0;
+  private readonly accelerate = !(
+    process.platform === "darwin" &&
+    !process.env.SSH_CONNECTION &&
+    !process.env.SSH_CLIENT &&
+    !process.env.SSH_TTY
+  );
+
+  next(direction: -1 | 1, now: number): number {
+    if (!this.accelerate) return 1;
+    const gap = now - this.lastTime;
+    const sameGesture = direction === this.lastDirection && gap <= 200;
+    this.lastTime = now;
+    this.lastDirection = direction;
+    if (!sameGesture) {
+      this.averageGap = undefined;
+      this.carry = 0;
+      return 1;
+    }
+    if (gap < 5) return 1;
+    this.averageGap = this.averageGap === undefined ? gap : (this.averageGap + gap) / 2;
+    const lines = Math.min(6, Math.max(1, 100 / this.averageGap)) + this.carry;
+    const whole = Math.floor(lines);
+    this.carry = lines - whole;
+    return whole;
+  }
 }
 
 export function installCustomPatch(ui: PatchableUi): void {
@@ -58,10 +155,18 @@ export function installCustomPatch(ui: PatchableUi): void {
     }
 
     const id = randomUUID();
-    const { width, rows, terminalWidth, layout } = resolveViewport(_options);
-    let baseLayout: RemoteTuiLayout = layout;
-    publishRemoteTuiLayout(ui, layout);
-    const keysPath = join(tmpdir(), `pi-grok-remote-tui-keys-${id}.jsonl`);
+    const initialViewport = resolveViewport(_options);
+    const terminal = { columns: initialViewport.terminalWidth, rows: initialViewport.rows };
+    const updateSizeEnv = () => {
+      process.env.PI_GROK_REMOTE_TUI_WIDTH = String(terminal.columns);
+      process.env.PI_GROK_REMOTE_TUI_ROWS = String(terminal.rows);
+    };
+    let baseLayout = initialViewport.layout;
+    publishRemoteTuiLayout(ui, baseLayout);
+    const viewportFile = viewportPath();
+    const directory = dirname(viewportFile);
+    const keysFile = `pi-grok-remote-tui-keys-${id}.jsonl`;
+    const keysPath = join(directory, keysFile);
     ensureKeyFile(keysPath);
     writeMeta({ id, keysPath });
     // Claim input before an asynchronous factory can leave a visible/loading UI
@@ -79,7 +184,21 @@ export function installCustomPatch(ui: PatchableUi): void {
         focused = next;
         if (next && "focused" in next) (next as Component & { focused: boolean }).focused = true;
       };
-      let frameWidth = width;
+      let frameWidth = initialViewport.width;
+      let mouseCapture: MouseDispatchTarget | undefined;
+      let mousePressTarget: MouseDispatchTarget | undefined;
+      let mousePressPoint: { x: number; y: number } | undefined;
+      let mousePressMoved = false;
+      let lastComponentClick:
+        | { timestamp: number; count: number; component: Component; x: number; y: number }
+        | undefined;
+      const wheelScroll = new RemoteWheelScrollAccelerator();
+      const clearMouseGesture = () => {
+        mouseCapture = undefined;
+        mousePressTarget = undefined;
+        mousePressPoint = undefined;
+        mousePressMoved = false;
+      };
       // Auth select overlays LoginDialog; hide must restore the previous root.
       let previousComponent: ComponentLike | undefined;
       let previousFocus: Component | null = null;
@@ -91,6 +210,8 @@ export function installCustomPatch(ui: PatchableUi): void {
 
       const cleanup = () => {
         if (pollTimer) clearInterval(pollTimer);
+        clearMouseGesture();
+        lastComponentClick = undefined;
         try {
           host.watcher?.close();
         } catch {
@@ -124,15 +245,30 @@ export function installCustomPatch(ui: PatchableUi): void {
         resolve(result);
       };
 
-      const pushFrame = () => {
+      let lastPushedLines: string[] | null = null;
+      const framesEqual = (a: readonly string[] | null, b: readonly string[]): boolean => {
+        if (!a || a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] !== b[i]) return false;
+        }
+        return true;
+      };
+
+      const pushFrame = (force = false) => {
         if (closed || !component) return;
         try {
-          // Pi components emit this APC sequence only for their in-process
-          // terminal renderer to position a hardware cursor. Pager renders the
-          // projected frame itself, so forwarding it leaks its `pi:c` payload.
+          // Resolve Pi's terminal-only cursor markers before projecting to Pager:
+          // discard hardware positioning and preserve fake cursors as reverse video.
           const lines = component
             .render(frameWidth)
-            .map((line) => String(line).replaceAll(CURSOR_MARKER, ""));
+            .map((line) =>
+              String(line)
+                .replaceAll(CURSOR_MARKER, "")
+                .replaceAll(FAKE_CURSOR_START, "\x1b[7m")
+                .replaceAll(FAKE_CURSOR_END, "\x1b[27m"),
+            );
+          if (!force && framesEqual(lastPushedLines, lines)) return;
+          lastPushedLines = lines;
           ui.setWidget(WIDGET_KEY, lines, { placement: "aboveEditor" });
         } catch (error) {
           if (closed) return;
@@ -164,8 +300,138 @@ export function installCustomPatch(ui: PatchableUi): void {
         pushFrame();
       };
 
+      const applyMouseDispatchResult = (event: TuiMouseEvent, result: MouseDispatchResult): boolean => {
+        const focusTarget = result.focusTarget ?? result.target.component;
+        const focusChanged = result.focus === true && focused !== focusTarget;
+        if (result.focus) setFocus(focusTarget);
+        if (result.capture) mouseCapture = result.target;
+        return (
+          result.render ??
+          (focusChanged ||
+            event.type === "press" ||
+            event.type === "click" ||
+            event.type === "drag" ||
+            event.type === "wheel")
+        );
+      };
+
+      const getComponentClickCount = (target: MouseDispatchTarget, x: number, y: number): number => {
+        const now = Date.now();
+        const previous = lastComponentClick;
+        const count =
+          previous &&
+          now - previous.timestamp <= 500 &&
+          previous.component === target.component &&
+          previous.x === x &&
+          previous.y === y
+            ? (previous.count % 3) + 1
+            : 1;
+        lastComponentClick = { timestamp: now, count, component: target.component, x, y };
+        return count;
+      };
+
+      const handleMouse = (incoming: TuiMouseEvent) => {
+        if (closed || !component) return;
+        let event = incoming;
+        if (event.type === "wheel" && event.wheelDelta) {
+          const direction: -1 | 1 = event.wheelDelta < 0 ? -1 : 1;
+          const lines = wheelScroll.next(direction, performance.now());
+          event = {
+            ...event,
+            wheelDelta: direction * lines * (event.alt ? 5 : 1),
+          };
+        }
+
+        try {
+          let render = false;
+          if (mouseCapture || mousePressTarget) {
+            const target = mouseCapture ?? mousePressTarget!;
+            if (
+              mousePressPoint &&
+              (event.screenX !== mousePressPoint.x || event.screenY !== mousePressPoint.y)
+            ) {
+              mousePressMoved = true;
+              lastComponentClick = undefined;
+            }
+            const targetResult = dispatchComponentMouse(
+              target.component,
+              retargetMouseEvent(event, target),
+            );
+            if (targetResult) render = applyMouseDispatchResult(event, targetResult);
+            if (event.type === "release") {
+              if (
+                !mousePressMoved &&
+                mousePressPoint?.x === event.screenX &&
+                mousePressPoint.y === event.screenY
+              ) {
+                const clickEvent: TuiMouseEvent = {
+                  ...event,
+                  type: "click",
+                  clickCount: getComponentClickCount(target, event.screenX, event.screenY),
+                };
+                const clickResult = dispatchComponentMouse(
+                  target.component,
+                  retargetMouseEvent(clickEvent, target),
+                );
+                if (clickResult) {
+                  render = applyMouseDispatchResult(clickEvent, clickResult) || render;
+                }
+              }
+              clearMouseGesture();
+            }
+          } else {
+            const target = focused ?? component;
+            const result = dispatchComponentMouse(target, event);
+            if (result) {
+              render = applyMouseDispatchResult(event, result);
+              if (event.type === "press") {
+                mousePressTarget = result.target;
+                mousePressPoint = { x: event.screenX, y: event.screenY };
+                mousePressMoved = false;
+              }
+            }
+          }
+          if (render) pushFrame();
+        } catch (error) {
+          if (closed) return;
+          closed = true;
+          host.closed = true;
+          cleanup();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+
+      const syncViewport = () => {
+        if (closed) return;
+        const viewport = readLatestViewport(viewportFile);
+        if (!viewport || (viewport.cols === terminal.columns && viewport.rows === terminal.rows)) {
+          return;
+        }
+        terminal.columns = viewport.cols;
+        terminal.rows = viewport.rows;
+        updateSizeEnv();
+        const root = previousComponent ?? component;
+        baseLayout = resolveRemoteTuiLayout(
+          _options,
+          terminal.columns,
+          root && "width" in root ? root.width : undefined,
+        );
+        const layout = previousComponent
+          ? resolveRemoteTuiLayout({ overlay: true }, terminal.columns)
+          : baseLayout;
+        setLayout(layout);
+        for (const target of [previousComponent, component]) {
+          try {
+            target?.invalidate?.();
+          } catch {
+            /* ignore */
+          }
+        }
+        pushFrame();
+      };
+
       const tuiStub = {
-        terminal: { columns: terminalWidth, rows },
+        terminal,
         requestRender: () => {
           process.nextTick(() => {
             if (!closed) pushFrame();
@@ -179,7 +445,7 @@ export function installCustomPatch(ui: PatchableUi): void {
             previousComponent = component;
             previousFocus = focused;
           }
-          setLayout(resolveRemoteTuiLayout({ overlay: true }, terminalWidth));
+          setLayout(resolveRemoteTuiLayout({ overlay: true }, terminal.columns));
           component = overlay as ComponentLike;
           setFocus(overlay);
           pushFrame();
@@ -199,7 +465,7 @@ export function installCustomPatch(ui: PatchableUi): void {
               setFocus(component ?? null);
               pushFrame();
             },
-            show: () => pushFrame(),
+            show: () => pushFrame(true),
             setVisible: (visible: boolean) => {
               if (!visible) {
                 tuiStub.hideOverlay();
@@ -226,15 +492,14 @@ export function installCustomPatch(ui: PatchableUi): void {
 
       const host: ActiveHost = {
         id,
-        component: undefined as unknown as ComponentLike,
         closed: false,
-        width,
         keysPath,
         watcher: null,
         keyOffset: 0,
+        keyBuffer: Buffer.alloc(0),
         close,
-        pushFrame,
         handleInput,
+        handleMouse,
       };
       active = host;
 
@@ -267,31 +532,46 @@ export function installCustomPatch(ui: PatchableUi): void {
 
       // Real keybindings manager — many Pi components call keybindings.matches(...).
       // Empty {} caused: "this.keybindings.matches is not a function".
-      const keybindings = new KeybindingsManager(TUI_KEYBINDINGS, {});
+      // Include `app.message.copy` so Pi's `AuthUrlComponent` (used by `/mcp` OAuth
+      // sign-in in `builtin:mcp`) renders its copy hint and handles copy shortcuts.
+      const keybindings = new KeybindingsManager(
+        {
+          ...TUI_KEYBINDINGS,
+          "app.message.copy": { defaultKeys: "ctrl+x", description: "Copy" },
+        },
+        {},
+      );
       setKeybindings(keybindings);
 
+      const drain = () => {
+        syncViewport();
+        drainKeys(host);
+      };
+      const viewportName = basename(viewportFile);
       try {
-        host.watcher = watch(keysPath, () => drainKeys(host));
+        // Watch the directory so an atomic viewport replacement keeps notifying us.
+        host.watcher = watch(directory, (_event, filename) => {
+          if (filename === viewportName) syncViewport();
+          else if (filename === keysFile || filename === null) drain();
+        });
+        host.watcher.on("error", () => host.watcher?.close());
       } catch {
-        // The periodic drain below also supports platforms without fs.watch.
+        // The periodic drain also covers platforms without fs.watch.
       }
-      // Watch notifications may coalesce a burst before its final write; do not
-      // leave its tail unread until the next physical keypress.
-      pollTimer = setInterval(() => drainKeys(host), 50);
+      pollTimer = setInterval(drain, 50);
 
       // Prefer Pi theme when available (OAuthSelector/LoginDialog touch it).
       // Fall back to themeStub for unit tests / non-Pi argv hosts.
       void ensurePiTheme()
         .catch(() => undefined)
-        .then(() =>
-          (factory as (tui: unknown, theme: unknown, kb: unknown, done: (r: unknown) => void) => unknown)(
-            tuiStub,
-            themeStub,
-            keybindings,
-            close,
-          ),
-        )
+        .then(() => {
+          syncViewport();
+          if (closed) return;
+          updateSizeEnv();
+          return factory(tuiStub, themeStub, keybindings, close);
+        })
         .then((created) => {
+          syncViewport();
           if (closed) {
             try {
               (created as ComponentLike)?.dispose?.();
@@ -301,17 +581,16 @@ export function installCustomPatch(ui: PatchableUi): void {
             return;
           }
           component = created as ComponentLike;
-          host.component = component;
           setFocus(focused ?? component);
           baseLayout = resolveRemoteTuiLayout(
             _options,
-            terminalWidth,
-            (component as ComponentLike & { width?: unknown }).width,
+            terminal.columns,
+            "width" in component ? component.width : undefined,
           );
           setLayout(baseLayout);
           pushFrame();
           for (const data of pendingInputs.splice(0)) handleInput(data);
-          drainKeys(host);
+          drain();
         })
         .catch((error) => {
           if (closed) return;

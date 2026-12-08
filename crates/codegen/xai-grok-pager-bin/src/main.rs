@@ -44,8 +44,11 @@ use tokio_util::sync::CancellationToken;
 use xai_grok_pager::agent_runtime::AgentRuntime;
 use xai_grok_pager::app::{
     AgentCmd, Command, EARLY_PREFETCH_WAIT, HeadlessArgs, LeaderMgmtArgs, LeaderMgmtCommand,
-    LeaderMode, LeaderTargetArgs, PagerArgs, resolve_use_leader, warn_leader_disabled_by_sandbox,
+    LeaderMode, LeaderTargetArgs, PagerArgs, warn_leader_disabled_by_sandbox,
 };
+// Workspace exposure rides the stock leader topology (stock-agent).
+#[cfg(feature = "stock-agent")]
+use xai_grok_pager::app::resolve_use_leader;
 use xai_grok_pager::app::{WorkspaceMgmtArgs, WorkspaceMgmtCommand, WorkspaceStartArgs};
 use xai_grok_pager::client_identity::PAGER_CLIENT_VERSION;
 use xai_grok_shell::agent::app::{run_headless, run_leader};
@@ -67,17 +70,16 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
         Some(Command::Agent(_)) => return None,
         Some(Command::Dashboard) | Some(Command::Traces { .. }) => return None,
         Some(Command::Live) => (Entrypoint::Cli, Interactivity::Interactive),
+        #[cfg(feature = "stock-agent")]
         Some(Command::Login { .. }) => (Entrypoint::Cli, Interactivity::Interactive),
+        #[cfg(feature = "stock-mcp")]
+        Some(Command::Mcp(_)) => (Entrypoint::Cli, Interactivity::Unattended),
         Some(
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Leader(_)
             | Command::Logout
-            | Command::Mcp(_)
-            | Command::Plugin(_)
             | Command::Memory(_)
-            | Command::Models
-            | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Setup { .. }
             | Command::Share(_)
@@ -87,8 +89,14 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Update { .. }
             | Command::Version { .. }
             | Command::Completions { .. }
+            | Command::DiskUsage(_),
+        ) => (Entrypoint::Cli, Interactivity::Unattended),
+        #[cfg(feature = "stock-agent")]
+        Some(
+            Command::Plugin(_)
+            | Command::Models
+            | Command::Sessions(_)
             | Command::Worktree(_)
-            | Command::DiskUsage(_)
             | Command::Workspace(_),
         ) => (Entrypoint::Cli, Interactivity::Unattended),
         None if is_interactive => return None,
@@ -105,19 +113,18 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
     match command {
         None
         | Some(Command::Agent(_))
-        | Some(Command::Dashboard)
-        | Some(Command::Models)
+        | Some(Command::Dashboard) => true,
+        #[cfg(feature = "stock-agent")]
+        Some(Command::Models)
         | Some(Command::Worktree(_)) => true,
+        #[cfg(feature = "stock-mcp")]
+        Some(Command::Mcp(_)) => false,
         Some(
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Leader(_)
             | Command::Logout
-            | Command::Login { .. }
-            | Command::Mcp(_)
-            | Command::Plugin(_)
             | Command::Memory(_)
-            | Command::Sessions(_)
             | Command::Usage(_)
             | Command::Setup { .. }
             | Command::Share(_)
@@ -129,7 +136,13 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Completions { .. }
             | Command::Live
             | Command::Traces { .. }
-            | Command::DiskUsage(_)
+            | Command::DiskUsage(_),
+        ) => false,
+        #[cfg(feature = "stock-agent")]
+        Some(
+            Command::Login { .. }
+            | Command::Plugin(_)
+            | Command::Sessions(_)
             | Command::Workspace(_),
         ) => false,
     }
@@ -589,6 +602,7 @@ async fn fetch_remote_settings(
     .await;
     xai_grok_shell::agent::remote_config::settings_get::consume_wait(wait, None, grok_com_config)
 }
+#[cfg(feature = "stock-agent")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn run_workspace_mgmt(args: WorkspaceMgmtArgs) -> Result<()> {
     if matches!(
@@ -657,6 +671,7 @@ async fn run_workspace_mgmt(args: WorkspaceMgmtArgs) -> Result<()> {
         }
     }
 }
+#[cfg(feature = "stock-agent")]
 fn ensure_workspace_caps(reg: &LeaderRegistration) -> Result<()> {
     let caps = ensure_control_caps(reg)?;
     if !caps.workspace_exposure {
@@ -667,6 +682,7 @@ fn ensure_workspace_caps(reg: &LeaderRegistration) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "stock-agent")]
 /// Control connection for a leader door CLI: by PID when given, else the socket of the configured
 /// environment.
 #[tracing::instrument(level = "debug", skip_all)]
@@ -696,9 +712,11 @@ async fn connect_leader_control(
         )
     })
 }
+#[cfg(feature = "stock-agent")]
 /// The `start` handshake shared by the door CLIs: effective config, the leader-mode decision,
 /// cached credentials, `connect_or_spawn`, then a fresh control client on the leader socket.
 #[tracing::instrument(level = "debug", skip_all)]
+#[cfg(feature = "stock-agent")]
 async fn spawn_and_connect_leader(
     leader: bool,
     no_leader: bool,
@@ -746,6 +764,7 @@ async fn spawn_and_connect_leader(
     drop(conn);
     connect_leader_control(&agent_config, &LeaderTargetArgs::default(), door).await
 }
+#[cfg(feature = "stock-agent")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn workspace_control(
     target: &LeaderTargetArgs,
@@ -761,6 +780,7 @@ async fn workspace_control(
     client.cancel();
     Ok(())
 }
+#[cfg(feature = "stock-agent")]
 #[tracing::instrument(level = "debug", skip_all)]
 async fn workspace_start(
     args: WorkspaceStartArgs,
@@ -794,6 +814,7 @@ async fn workspace_start(
     client.cancel();
     Ok(())
 }
+#[cfg(feature = "stock-agent")]
 fn render_workspace_payload(payload: &ControlPayload, json: bool) {
     let ControlPayload::WorkspaceStatus {
         state,
@@ -2248,6 +2269,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
         xai_grok_pager::completions_cmd::run(*shell);
         return Ok(());
     }
+    #[cfg(feature = "stock-agent")]
     if let Some(Command::Wrap(ref wrap_args)) = args.command {
         return xai_grok_pager::wrap_cmd::run(wrap_args);
     }
@@ -2293,6 +2315,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
     }
     if command_needs_pre_sandbox_policy_heal(args.command.as_ref()) {
         match xai_grok_shell::config::load_agent_config_disk_only() {
+            #[cfg(feature = "stock-agent")]
             Ok(agent_cfg) => {
                 let auth_manager =
                     std::sync::Arc::new(xai_grok_login::AuthManager::new_with_proxy_base_url(
@@ -2307,6 +2330,9 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 xai_grok_cloud_config::managed_config::ensure_managed_policy_present(&auth_manager)
                     .await;
             }
+            // Pi closures carry no grok.com bearer, so there is nothing to heal.
+            #[cfg(not(feature = "stock-agent"))]
+            Ok(_) => {}
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -2378,15 +2404,18 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 run_setup_command(json).await;
                 return Ok(());
             }
+            #[cfg(feature = "stock-mcp")]
             Command::Mcp(mcp_args) => {
                 init_tracing_simple("cli");
                 return xai_grok_pager::mcp_cmd::run(mcp_args).await;
             }
+            #[cfg(feature = "stock-agent")]
             Command::Plugin(plugin_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 return xai_grok_pager::plugin_cmd::run(plugin_args).await;
             }
+            #[cfg(feature = "stock-agent")]
             Command::Models => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
@@ -2399,6 +2428,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 return run_leader_mgmt(leader_args).await;
             }
+            #[cfg(feature = "stock-agent")]
             Command::Worktree(worktree_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
@@ -2417,6 +2447,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 return run_workspace_mgmt(workspace_args).await;
             }
+            #[cfg(feature = "stock-agent")]
             Command::Sessions(sessions_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
@@ -2440,6 +2471,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 init_tracing_simple("cli");
                 return xai_grok_pager::export_cmd::run(export_args);
             }
+            #[cfg(feature = "stock-agent")]
             Command::Trace(trace_args) => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
@@ -2450,6 +2482,10 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                         fetch_remote_settings(&agent_config.grok_com_config).await;
                 }
                 return xai_grok_pager::trace_cmd::run(trace_args, &agent_config).await;
+            }
+            #[cfg(not(feature = "stock-agent"))]
+            Command::Trace(_) => {
+                anyhow::bail!("`grok trace` requires the stock-agent feature");
             }
             Command::Memory(memory_args) => {
                 let grok_com_config = load_grok_com_config_for_settings();
@@ -2495,6 +2531,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                     .await;
                 }
             }
+            #[cfg(feature = "stock-agent")]
             Command::Login {
                 legacy: _,
                 oauth,
@@ -2528,8 +2565,13 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 xai_grok_shell::agent::init::run_cli_logout(&config.grok_com_config)?;
                 xai_grok_shell::instrumentation::finalize_and_exit(0);
             }
+            #[cfg(feature = "stock-agent")]
             Command::Wrap(ref wrap_args) => {
                 return xai_grok_pager::wrap_cmd::run(wrap_args);
+            }
+            #[cfg(not(feature = "stock-agent"))]
+            Command::Wrap(_) => {
+                anyhow::bail!("`grok wrap` requires the stock-agent feature");
             }
             Command::Completions { shell } => {
                 xai_grok_pager::completions_cmd::run(shell);
@@ -2552,6 +2594,12 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
         args.prompt_json.as_deref(),
         args.prompt_file.as_deref(),
     )?;
+    // -p/--print spawns the in-process stock agent; the Pi-only build has none.
+    #[cfg(not(feature = "stock-agent"))]
+    if headless_prompt.is_some() || args.memory_flush {
+        anyhow::bail!("headless mode (-p/--print, --memory-flush) requires the stock agent build");
+    }
+    #[cfg(feature = "stock-agent")]
     if headless_prompt.is_some() || args.memory_flush {
         if args.memory_flush
             && headless_prompt.is_none()
@@ -2632,13 +2680,18 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
     }
     enforce_version_policy_or_exit();
     let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
-    type UpdateWaitHandle = tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>;
-    let bg_update_wait: std::sync::Arc<tokio::sync::Mutex<Option<UpdateWaitHandle>>> =
-        std::sync::Arc::new(tokio::sync::Mutex::new(None));
-    let check_updates = should_check_for_updates(args.no_auto_update)
-        && !xai_grok_pager::app::standalone_traces::is_standalone();
-    let bg_update_rx: Option<tokio::sync::oneshot::Receiver<Option<auto_update::UpdateAvailable>>> =
-        if check_updates {
+    // The full-screen TUI boots the in-process stock agent (connect/connect_via_leader
+    // plus the pre-TUI grok.com login); grok-pi ships its own binary entry instead.
+    #[cfg(feature = "stock-agent")]
+    {
+        type UpdateWaitHandle = tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>;
+        let bg_update_wait: std::sync::Arc<tokio::sync::Mutex<Option<UpdateWaitHandle>>> =
+            std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let check_updates = should_check_for_updates(args.no_auto_update)
+            && !xai_grok_pager::app::standalone_traces::is_standalone();
+        let bg_update_rx: Option<
+            tokio::sync::oneshot::Receiver<Option<auto_update::UpdateAvailable>>,
+        > = if check_updates {
             let update_config = update_config.clone();
             let wait_slot = bg_update_wait.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2653,24 +2706,31 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
         } else {
             None
         };
-    #[cfg(feature = "pi-grok")]
-    install_pi_host_ui(&args);
-    install_claude_host_ui(&args);
-    let result = xai_grok_pager::app::run(args, bg_update_rx).await;
-    xai_grok_sandbox::flush();
-    match result {
-        Ok(true) => {
-            let adopted = bg_update_wait.lock().await.take();
-            let grok = "grok";
-            if finish_update_on_exit(adopted, &update_config).await {
-                eprintln!("Update installed. Run `{grok}` to start.");
-            } else {
-                eprintln!("Update did not complete. Run `{grok} update` to retry.");
+        #[cfg(feature = "pi-grok")]
+        install_pi_host_ui(&args);
+        install_claude_host_ui(&args);
+        let result = xai_grok_pager::app::run(args, bg_update_rx).await;
+        xai_grok_sandbox::flush();
+        return match result {
+            Ok(true) => {
+                let adopted = bg_update_wait.lock().await.take();
+                let grok = "grok";
+                if finish_update_on_exit(adopted, &update_config).await {
+                    eprintln!("Update installed. Run `{grok}` to start.");
+                } else {
+                    eprintln!("Update did not complete. Run `{grok} update` to retry.");
+                }
+                Ok(())
             }
-            Ok(())
-        }
-        Ok(false) => Ok(()),
-        Err(e) => Err(e),
+            Ok(false) => Ok(()),
+            Err(e) => Err(e),
+        };
+    }
+    #[cfg(not(feature = "stock-agent"))]
+    {
+        anyhow::bail!(
+            "The full-screen TUI requires the stock agent build; use the grok-pi binary instead"
+        )
     }
 }
 /// Returns `true` when an update path completed without a reported failure. It falls back to a fresh blocking `grok
@@ -2719,12 +2779,18 @@ async fn finish_update_on_exit(
 fn build_update_config() -> UpdateConfig {
     let environment = xai_grok_shell::env::GrokBuildEnvironment::from_flags(false, false);
     let mut config = UpdateConfig::from_environment(&environment);
+    #[cfg(feature = "stock-obfuscation")]
     cryptify::flow_stmt!({
         {
             config.deployment_key =
                 xai_grok_shell::agent::config::EndpointsConfig::default().deployment_key;
         }
     });
+    #[cfg(not(feature = "stock-obfuscation"))]
+    {
+        config.deployment_key =
+            xai_grok_shell::agent::config::EndpointsConfig::default().deployment_key;
+    }
     config.npm_registry = std::env::var(obfstr::obfstr!("GROK_NPM_REGISTRY"))
         .ok()
         .or_else(xai_grok_shell::util::config::load_npm_registry_sync);
@@ -2845,9 +2911,12 @@ async fn run_update_command(
             v
         );
     }
+    // Pi closures carry no grok.com bearer; update telemetry stays uninitialized.
+    #[cfg(feature = "stock-agent")]
     let telemetry_cfg = xai_grok_shell::config::load_agent_config_disk_only()
         .map_err(|e| tracing::warn!("grok update: telemetry init skipped (agent config: {e})"))
         .ok();
+    #[cfg(feature = "stock-agent")]
     if let Some(agent_cfg) = telemetry_cfg {
         let auth_manager =
             std::sync::Arc::new(xai_grok_login::AuthManager::new_with_proxy_base_url(

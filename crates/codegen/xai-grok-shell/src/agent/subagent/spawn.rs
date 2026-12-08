@@ -154,12 +154,21 @@ impl coordinator::ChildRunner for ShellChildRunner {
                     "subagent.parent_snapshot",
                     parent_session_id = %parent_sid,
                 ));
-                let (pool, hooks, definitions) = tokio::join!(
+                #[cfg(feature = "stock-mcp")]
+                let (pool, hooks, mut definitions) = tokio::join!(
                     handle.snapshot_mcp_pool(),
                     handle.snapshot_client_hooks(),
                     handle.snapshot_tool_definitions()
                 );
-                ctx.parent_mcp_pool = pool;
+                #[cfg(not(feature = "stock-mcp"))]
+                let (hooks, mut definitions) = tokio::join!(
+                    handle.snapshot_client_hooks(),
+                    handle.snapshot_tool_definitions()
+                );
+                #[cfg(feature = "stock-mcp")]
+                {
+                    ctx.parent_mcp_pool = pool;
+                }
                 ctx.client_hooks = hooks;
                 ctx.parent_tool_definitions = definitions;
             }

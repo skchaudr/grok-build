@@ -742,6 +742,15 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             app.mark_external_session_catalog_failed();
             vec![]
         }
+        TaskResult::PiSessionRebound { session_id } => {
+            tracing::debug!(%session_id, "Pi session rebound for multi-agent switch");
+            vec![]
+        }
+        TaskResult::PiSessionRebindFailed { session_id } => {
+            tracing::warn!(%session_id, "Pi session rebind failed");
+            app.show_toast("Pi could not switch to the selected session");
+            vec![]
+        }
         TaskResult::SessionListFailed {
             host,
             generation,
@@ -947,6 +956,17 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
                 )));
             }
             vec![]
+        }
+        TaskResult::TimelineSaved { host, id, result } => {
+            crate::app::timeline::finish_save(app, &host, &id, result);
+            vec![]
+        }
+        TaskResult::OmpShellInstallDone { generation, result } => {
+            crate::app::dispatch::settings::setters::finish_omp_shell_install(
+                app,
+                generation,
+                result,
+            )
         }
         TaskResult::CancelComplete => {
             tracing::trace!("Cancel notification sent successfully");
@@ -2277,11 +2297,13 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         TaskResult::AvailableCommandsRefreshed {
             agent_id,
             session_id,
+            expected_generation,
             commands,
         } => {
-            if !commands.is_empty()
+            if let Some(commands) = commands
                 && let Some(agent) = app.agents.get_mut(&agent_id)
                 && agent.session.session_id.as_ref() == Some(&session_id)
+                && agent.session.available_commands_generation == expected_generation
             {
                 agent
                     .session

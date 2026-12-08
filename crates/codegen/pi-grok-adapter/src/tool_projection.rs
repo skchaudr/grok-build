@@ -3,6 +3,30 @@ use agent_client_protocol as acp;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
+pub(crate) fn pi_tool_metadata(name: &str, usage: Option<Value>) -> Option<acp::Meta> {
+    let mut meta = acp::Meta::new();
+    meta.insert("piToolName".into(), json!(name));
+    if let Some(usage) = usage {
+        meta.insert("piToolUsage".into(), usage);
+    }
+    Some(meta)
+}
+
+pub(crate) fn timeline_tool_result(mut normalized: Value, result: &Value, is_error: bool) -> Value {
+    let cancelled = result.get("cancelled").and_then(Value::as_bool) == Some(true)
+        || result
+            .pointer("/details/cancelled")
+            .and_then(Value::as_bool)
+            == Some(true)
+        || (is_error
+            && result.pointer("/content/0/text").and_then(Value::as_str)
+                == Some("Operation aborted"));
+    if cancelled && let Some(object) = normalized.as_object_mut() {
+        object.insert("piToolCancelled".into(), Value::Bool(true));
+    }
+    normalized
+}
+
 pub(crate) fn history_tool_content(content: Vec<PiToolContent>) -> Vec<acp::ToolCallContent> {
     content
         .into_iter()
@@ -84,6 +108,24 @@ pub(crate) fn edit_diff_content(
     args: Option<&Value>,
     result: Option<&Value>,
 ) -> Option<Vec<acp::ToolCallContent>> {
+    edit_diff_content_inner(tool_name, args, result, false)
+}
+
+/// Provisional diff while arguments are generated: oldText can arrive before
+/// newText. Expose those deletions immediately instead of a non-foldable card.
+pub(crate) fn streamed_edit_diff_content(
+    tool_name: &str,
+    args: &Value,
+) -> Option<Vec<acp::ToolCallContent>> {
+    edit_diff_content_inner(tool_name, Some(args), None, true)
+}
+
+fn edit_diff_content_inner(
+    tool_name: &str,
+    args: Option<&Value>,
+    result: Option<&Value>,
+    streaming: bool,
+) -> Option<Vec<acp::ToolCallContent>> {
     if tool_kind(tool_name) != acp::ToolKind::Edit {
         return None;
     }
@@ -96,7 +138,8 @@ pub(crate) fn edit_diff_content(
             .enumerate()
             .filter_map(|(index, edit)| {
                 let old_text = string(edit, &["oldText", "old_text"])?;
-                let new_text = string(edit, &["newText", "new_text"])?;
+                let new_text =
+                    string(edit, &["newText", "new_text"]).or_else(|| streaming.then_some(""))?;
                 Some(edit_diff(
                     path,
                     Some(old_text),
@@ -107,8 +150,9 @@ pub(crate) fn edit_diff_content(
             .collect::<Vec<_>>();
         return (!diffs.is_empty()).then_some(diffs);
     }
-    let new_text = string(args, &["newText", "new_text", "content"])?;
     let old_text = string(args, &["oldText", "old_text"]);
+    let new_text = string(args, &["newText", "new_text", "content"])
+        .or_else(|| (streaming && old_text.is_some()).then_some(""))?;
     Some(vec![edit_diff(
         path,
         old_text,
@@ -248,14 +292,105 @@ fn parse_patch_range_start(range: &str) -> Option<usize> {
 }
 
 fn find_edit_line_numbers(hunks: &[PatchHunk], old_text: &str) -> Option<EditLineNumbers> {
+    let normalized = old_text.replace("\r\n", "\n").replace('\r', "\n");
+    let needle: Vec<&str> = normalized.lines().collect();
+    if needle.iter().all(|line| line.trim().is_empty()) {
+        return None;
+    }
     for hunk in hunks {
-        let Some((line_index, old_line)) = find_hunk_line(hunk, old_text, false) else {
+        let Some(anchor) = anchor_in_hunk(hunk, &normalized, &needle) else {
             continue;
         };
-        let new_line = hunk_new_line_for_old_position(hunk, line_index)?;
+        let Some(old_line) = anchor.row_old_line.checked_sub(anchor.skipped_lines) else {
+            continue;
+        };
+        let Some(new_line) = hunk_new_line_for_anchor(hunk, anchor, old_line) else {
+            continue;
+        };
         return Some(EditLineNumbers { old_line, new_line });
     }
     None
+}
+
+/// Where a replacement starts inside a hunk's old side.
+#[derive(Clone, Copy)]
+struct HunkAnchor {
+    /// Hunk row index the match landed on.
+    row_index: usize,
+    /// Old-side number of that row.
+    row_old_line: usize,
+    /// Replacement lines above the matched row that the patch window does not show.
+    skipped_lines: usize,
+}
+
+/// Locate a replacement in a hunk's old side.
+///
+/// Pi allows a replacement to be a whole block or a mid-line fragment, so an exact block/substring match is tried
+/// first. When the replacement is longer than the patch's ±context window only part of it is shown, so a
+/// line-aligned run fallback anchors it by the shown lines instead of falling back to line 1 — which is what
+/// rendered an edit at line 329 as lines 6..16.
+fn anchor_in_hunk(hunk: &PatchHunk, needle: &str, needle_lines: &[&str]) -> Option<HunkAnchor> {
+    let rows = hunk_old_rows(hunk);
+    if rows.is_empty() {
+        return None;
+    }
+
+    let mut text = String::new();
+    let mut offsets = Vec::with_capacity(rows.len());
+    for (row_index, old_line, row_text) in &rows {
+        offsets.push((text.len(), *row_index, *old_line));
+        text.push_str(row_text);
+        text.push('\n');
+    }
+    if let Some(offset) = text.find(needle.trim_end_matches('\n'))
+        && let Some((_, row_index, row_old_line)) = offsets
+            .iter()
+            .take_while(|(start, _, _)| *start <= offset)
+            .last()
+    {
+        return Some(HunkAnchor {
+            row_index: *row_index,
+            row_old_line: *row_old_line,
+            skipped_lines: 0,
+        });
+    }
+
+    let (skipped_lines, row_start, _) = longest_shared_run(needle_lines, &rows)?;
+    let (row_index, row_old_line, _) = rows[row_start];
+    Some(HunkAnchor {
+        row_index,
+        row_old_line,
+        skipped_lines,
+    })
+}
+
+/// New-side number for the start of a replacement anchored at `old_line`.
+///
+/// When the anchor is the matched row itself, the existing row-number walk applies. When the replacement starts
+/// above the shown window, the skipped lines are unchanged context, so the hunk's old→new delta carries it.
+fn hunk_new_line_for_anchor(hunk: &PatchHunk, anchor: HunkAnchor, old_line: usize) -> Option<usize> {
+    if anchor.skipped_lines == 0 {
+        return hunk_new_line_for_old_position(hunk, anchor.row_index);
+    }
+    let delta = hunk.lines.iter().find_map(|line| match (line.old_line, line.new_line) {
+        (Some(old), Some(new)) => Some(new as isize - old as isize),
+        _ => None,
+    })?;
+    usize::try_from(old_line as isize + delta)
+        .ok()
+        .filter(|line| *line > 0)
+}
+
+/// Old-side rows of a hunk as `(row index, line number, text)`.
+fn hunk_old_rows(hunk: &PatchHunk) -> Vec<(usize, usize, &str)> {
+    hunk.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let number = line.old_line?;
+            Some((index, number, line.text.trim_end_matches('\r')))
+        })
+        .collect()
 }
 
 fn hunk_new_line_for_old_position(hunk: &PatchHunk, line_index: usize) -> Option<usize> {
@@ -274,34 +409,37 @@ fn hunk_new_line_for_old_position(hunk: &PatchHunk, line_index: usize) -> Option
         })
 }
 
-fn find_hunk_line(hunk: &PatchHunk, needle: &str, new_side: bool) -> Option<(usize, usize)> {
-    let needle = needle.replace("\r\n", "\n").replace('\r', "\n");
-    let needle = needle.trim_end_matches('\n');
-    if needle.is_empty() {
-        return None;
-    }
-
-    let mut text = String::new();
-    let mut starts = Vec::new();
-    for (index, line) in hunk.lines.iter().enumerate() {
-        let line_number = if new_side {
-            line.new_line
-        } else {
-            line.old_line
-        };
-        let Some(line_number) = line_number else {
+/// Longest contiguous run of `needle` lines present in `rows`, as `(needle start, row start, run length)`.
+///
+/// A replacement may be longer than the patch's ±context window, so only part of it is shown. Matching the
+/// longest shared run keeps the anchor at the real file position instead of falling back to line 1. Runs start
+/// only on a non-blank line, so indentation-only context never wins the match.
+fn longest_shared_run(
+    needle: &[&str],
+    rows: &[(usize, usize, &str)],
+) -> Option<(usize, usize, usize)> {
+    let mut best: Option<(usize, usize, usize)> = None;
+    for (needle_index, needle_line) in needle.iter().enumerate() {
+        if needle_line.trim().is_empty() {
             continue;
-        };
-        starts.push((text.len(), index, line_number));
-        text.push_str(&line.text);
-        text.push('\n');
+        }
+        for (row_index, (_, _, row_text)) in rows.iter().enumerate() {
+            if row_text != needle_line {
+                continue;
+            }
+            let mut length = 0;
+            while needle_index + length < needle.len()
+                && row_index + length < rows.len()
+                && rows[row_index + length].2 == needle[needle_index + length]
+            {
+                length += 1;
+            }
+            if best.is_none_or(|(best_length, _, _)| length > best_length) {
+                best = Some((length, needle_index, row_index));
+            }
+        }
     }
-    let offset = text.find(needle)?;
-    starts
-        .into_iter()
-        .take_while(|(start, _, _)| *start <= offset)
-        .last()
-        .map(|(_, index, line_number)| (index, line_number))
+    best.map(|(length, needle_start, row_start)| (needle_start, row_start, length))
 }
 
 /// Classify a Pi tool into the ACP kind the native Pager cards dispatch on.
@@ -338,6 +476,12 @@ fn is_find_tool(name: &str) -> bool {
 fn is_ls_tool(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name == "ls" || name == "list_dir" || name == "listdir" || name == "list_directory"
+}
+
+/// Goal lifecycle tool owned by the injected goal extension. Its control file
+/// is the SSOT, so a tool end must refresh the pager goal surface.
+pub(crate) fn is_goal_tool_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("goal")
 }
 
 /// Rewrite Pi tool args into shapes the native Grok cards already understand.
@@ -573,6 +717,25 @@ pub(crate) fn pi_result_text(value: &Value) -> String {
     }
 }
 
+fn pi_result_first_image(value: &Value) -> Option<(String, String)> {
+    let source = value.get("content").unwrap_or(value);
+    let items = source.as_array()?;
+    for item in items {
+        let kind = string(item, &["type", "kind"])
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if kind == "image"
+            && let (Some(data), Some(mime_type)) = (
+                string(item, &["data"]),
+                string(item, &["mimeType", "mime_type"]),
+            )
+        {
+            return Some((data.to_owned(), mime_type.to_owned()));
+        }
+    }
+    None
+}
+
 fn read_tool_output(args: Option<&Value>, result: &Value, is_error: bool) -> Value {
     let text = pi_result_text(result);
     if is_error {
@@ -584,6 +747,16 @@ fn read_tool_output(args: Option<&Value>, result: &Value, is_error: bool) -> Val
         return json!({
             "type": "ReadFile",
             "FileReadError": message,
+        });
+    }
+
+    if let Some((data, mime_type)) = pi_result_first_image(result) {
+        return json!({
+            "type": "ReadFile",
+            "ImageContent": {
+                "data": data,
+                "mime_type": mime_type,
+            }
         });
     }
 
@@ -921,6 +1094,17 @@ pub(crate) fn bash_tool_output(
                 .map(ToOwned::to_owned)
         });
 
+    let shell_trace = result
+        .pointer("/details/shellTrace")
+        .or_else(|| result.pointer("/details/shell_trace"))
+        .or_else(|| result.get("shell_trace"))
+        .filter(|value| {
+            value.is_object()
+                && value.get("version").and_then(Value::as_u64).is_some()
+                && value.get("nodes").and_then(Value::as_array).is_some()
+        })
+        .cloned();
+
     let bytes = text.as_bytes().to_vec();
     let total_bytes = bytes.len();
     json!({
@@ -937,6 +1121,7 @@ pub(crate) fn bash_tool_output(
         "output_file": output_file,
         "total_bytes": total_bytes,
         "was_bare_echo": false,
+        "shell_trace": shell_trace,
     })
 }
 

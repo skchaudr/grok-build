@@ -31,14 +31,11 @@ const EVAL_V1_PROMPTS: EvalPromptBundle = {
 	],
 };
 
-const EVAL_V2_HOST_GUIDELINE =
-	"Eval Bridge v2 host calls must be awaited. When data needed for an ongoing computation is available through an active session tool, call it inside eval with tool.<name>(...) instead of doing a top-level tool round trip. Discover tools synchronously with tools.list()/search(regex)/describe(name); search treats the query as a case-insensitive regular expression matched against injected tool names, descriptions, and guidelines, and throws on invalid patterns; tool.<name>.schema/.description expose the same per-tool metadata snapshot. In JavaScript Object.keys(tool) is also available; in Python use tool.keys(). Use skills.list()/search()/describe() to discover Pi-loaded model-invokable skills, then await skills.read(name) to read only an admitted skill file.";
-const EVAL_V2_CONCURRENCY_GUIDELINE =
-	"In Eval Bridge v2, use parallel([...]) for independent async operations and pipeline(items, ...stages) for staged fan-out/fan-in work. Set is_background=true for long-running isolated Eval work; manage the returned task_id with get_task_output, wait_tasks, or kill_task. Do not invoke eval recursively through tool.eval.";
-const EVAL_V2_AGENT_GUIDELINE =
-	"Eval Bridge v2 agent(prompt, options) is a blocking leaf wrapper around the active spawn_subagent tool. background=true is rejected; use parallel([() => agent(...), ...]) for concurrent leaf agents. Use agent only when spawn_subagent is active.";
-const EVAL_V2_COMPLETION_GUIDELINE =
-	"In Eval Bridge v2, completion(prompt, options) is a one-shot model call with no session history and no tools. Use it for cheap classification, extraction, synthesis, or local subproblems that do not need an agent loop.";
+// Eval v2 keeps its usage contract in a bundled skill so the always-on tool
+// description only routes the model instead of restating the whole API.
+const EVAL_V2_SKILL_NAME = "eval-bridge";
+const EVAL_V2_SKILL_POINTER =
+	`Read the \`${EVAL_V2_SKILL_NAME}\` skill before the first v2 cell: it owns the host-call, store/load, parallel/pipeline, agent, completion, background-task, and display contract.`;
 
 function evalV2LanguageLabel(selection: EvalV2LanguageSelection) {
 	if (selection === "js") return "JavaScript";
@@ -48,25 +45,12 @@ function evalV2LanguageLabel(selection: EvalV2LanguageSelection) {
 
 function buildEvalV2Prompts(completionAvailable: boolean, selection: EvalV2LanguageSelection): EvalPromptBundle {
 	const languageLabel = evalV2LanguageLabel(selection);
-	let completionHelper = "";
-	let completionDescription = "";
-	let completionSnippet = "";
+	const completionHelper = completionAvailable ? ", plus completion" : "";
 	const promptGuidelines = [
-		`Prefer eval over bash for non-shell computation: calculations, parsing or transforming JSON/text/data, collection analysis, quick algorithms/experiments, and multi-step ${languageLabel}. Each cell has a fresh lexical scope; use store(key, value)/load(key) only for JSON-serializable state that must cross cells.`,
-		"Eval v2 cells do not inherit prior cell-local bindings, so reuse local names freely. Persist only the minimal data needed by later cells with store/load; reset clears that stored state.",
+		`Prefer eval over bash for non-shell computation: calculations, parsing or transforming JSON/text/data, collection analysis, quick algorithms/experiments, and multi-step ${languageLabel}, because intermediate values stay in the kernel while only what you print reaches the transcript. Cells do not inherit prior cell-local bindings and keep only explicit store/load state.`,
+		EVAL_V2_SKILL_POINTER,
 		`Do not use bash with inline interpreters, heredocs, or temporary scripts for ordinary ${languageLabel} computation that eval can perform; reserve bash for shell-native filesystem/process/git/build/package/pipeline work.`,
-		EVAL_V2_HOST_GUIDELINE,
-		"display(imageBlock) forwards an image (for example a { type: \"image\", data, mimeType } block from tool.read content) to the model as vision content, like the native read tool; never print base64 image data as text.",
 	];
-
-	if (completionAvailable) {
-		completionHelper = ", plus completion";
-		completionDescription = "completion(prompt, options) runs a one-shot model call with no session history or tools. ";
-		completionSnippet = ", plus one-shot completion";
-		promptGuidelines.push(EVAL_V2_COMPLETION_GUIDELINE);
-	}
-
-	promptGuidelines.push(EVAL_V2_CONCURRENCY_GUIDELINE, EVAL_V2_AGENT_GUIDELINE);
 
 	return {
 		codeDescription:
@@ -74,12 +58,10 @@ function buildEvalV2Prompts(completionAvailable: boolean, selection: EvalV2Langu
 		description:
 			`Run a ${languageLabel} computation in Eval Bridge v2 with an isolated lexical scope per cell. ` +
 			EVAL_COMMON_DESCRIPTION +
-			"Eval Bridge v2 can call active session tools from inside a cell with await tool.<name>(...); discover active tools with tools.list()/search(regex)/describe(), inspect schema/description with tools.describe(name) or tool.<name>.schema/.description, and use Object.keys(tool) in JavaScript or tool.keys() in Python. Discover loaded model-invokable skills with skills.list()/search(regex)/describe() and read a trusted skill with await skills.read(name). Persist JSON-serializable data explicitly across cells with store(key, value) and load(key). Helpers parallel(...), pipeline(items, ...stages), and agent(prompt, options) are also available. Long-running foreground Eval may automatically become a background task; is_background=true starts one immediately. Manage task_id with get_task_output/wait_tasks/kill_task. Always await host calls. " +
-			completionDescription +
 			EVAL_BASH_BOUNDARY +
-			"Values saved with store/load survive across foreground cells until reset, timeout, abort, process failure, cwd change, automatic background promotion, or session shutdown.",
+			EVAL_V2_SKILL_POINTER,
 		promptSnippet:
-			`Eval Bridge v2: isolated ${languageLabel} cells with explicit store/load persistence, awaited host-tool calls, parallel/pipeline, agent${completionSnippet}, and managed background tasks.`,
+			`Eval Bridge v2: isolated ${languageLabel} cells with explicit store/load persistence; read the \`${EVAL_V2_SKILL_NAME}\` skill for the host-call, concurrency, and background-task contract.`,
 		promptGuidelines,
 	};
 }
@@ -100,6 +82,10 @@ const BASH_TASK_NAME_DESCRIPTION =
 	"Never annotate command with # comments — put the label in task_name only.";
 const BASH_BACKGROUND_WAIT_GUIDELINE =
 	"A long-running foreground Bash call may be automatically backgrounded and return a task_id. When wait_tasks/get_task_output returns a running task at the configured max-wait cap, continue the agent loop and call it again if the result is still needed.";
+
+const BASH_ENV_GUIDELINE =
+	"Project .env values appear as $ENV_<KEY>. Keys set with bash_env_tool are injected verbatim ($KEY, no prefix) " +
+	"and persist across Bash calls; bash_env_tool cannot change .env entries.";
 
 export function buildBashPrompts(
 	evalVersion: EvalVersion,
@@ -127,6 +113,6 @@ export function buildBashPrompts(
 	return {
 		description: `${nativeDescription} ${evalPreference}${BASH_TASK_NAME_DESCRIPTION}`,
 		promptSnippet,
-		promptGuidelines: [...nativeGuidelines, evalGuideline, BASH_BACKGROUND_WAIT_GUIDELINE],
+		promptGuidelines: [...nativeGuidelines, evalGuideline, BASH_BACKGROUND_WAIT_GUIDELINE, BASH_ENV_GUIDELINE],
 	};
 }

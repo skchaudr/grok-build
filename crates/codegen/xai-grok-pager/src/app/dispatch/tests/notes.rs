@@ -674,8 +674,9 @@ fn btw_no_session_feedback_is_mode_specific() {
 #[test]
 fn auth_meta_refreshes_feedback_trace_offer() {
     let mut app = test_app_with_agent();
-    app.shell_feedback_trace_offer = false;
-    let meta = xai_grok_login::AuthMeta {
+    app.shell_feedback_trace_offer = false; // initialize ran logged-out
+
+    let meta = xai_grok_shared::auth_types::AuthMeta {
         feedback_trace_offer: true,
         coding_data_retention_opt_out: false,
         ..Default::default()

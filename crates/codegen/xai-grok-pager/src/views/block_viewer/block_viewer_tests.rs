@@ -23,6 +23,35 @@ fn running_markdown_pane(text: &str) -> BlockViewerPane {
 }
 
 #[test]
+fn read_image_file_loads_for_iterm_and_falls_back_without_graphics() {
+    use crate::terminal::image::{GraphicsProtocol, set_protocol_for_test};
+    use std::io::Cursor;
+
+    let dir = tempfile::tempdir().expect("temporary image directory");
+    let path = dir.path().join("sample.png");
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(7, 5)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encode PNG");
+    let bytes = png.into_inner();
+    std::fs::write(&path, &bytes).expect("write image");
+
+    {
+        let _guard = set_protocol_for_test(GraphicsProtocol::ITerm2);
+        let image = BlockViewerPane::load_read_image(&path).expect("iTerm Read image");
+        assert_eq!((image.width, image.height), (7, 5));
+        assert_eq!(
+            image.bytes, bytes,
+            "iTerm must receive the original encoded image"
+        );
+    }
+    {
+        let _guard = set_protocol_for_test(GraphicsProtocol::None);
+        assert!(BlockViewerPane::load_read_image(&path).is_none());
+    }
+}
+
+#[test]
 fn codemode_viewer_shows_full_script_calls_and_output() {
     let block = crate::scrollback::blocks::tool::CodemodeToolCallBlock::new("const a = 1;")
         .with_raw_output(Some(&serde_json::json!({
@@ -455,4 +484,130 @@ fn a_failed_tool_search_viewer_shows_the_error() {
         .map(|item| item.plain_text.as_str())
         .collect();
     assert_eq!(text, ["0 results", "", "no such server"]);
+}
+
+#[test]
+fn streaming_edit_viewer_refreshes_same_length_changes_without_resize() {
+    use crate::scrollback::blocks::tool::EditToolCallBlock;
+    use xai_grok_pager_diff::diff_hunks_from_strings;
+    let block = |text: &str| {
+        RenderBlock::ToolCall(ToolCallBlock::Edit(EditToolCallBlock::new(
+            "live.rs",
+            diff_hunks_from_strings("before\n", text, 1),
+        )))
+    };
+    let mut entry = ScrollbackEntry::running(block("alpha\n"));
+    let mut pane = BlockViewerPane::for_edit(entry.id, &entry).expect("Enter opens running edit");
+    pane.prepare_for_test(area());
+    let mut buf = Buffer::empty(area());
+    pane.render_content(area(), &mut buf, &entry, true, &[]);
+    assert!(
+        !pane.tick(&entry),
+        "unchanged content must not rebuild each tick"
+    );
+    let text = |pane: &BlockViewerPane| {
+        pane.items
+            .iter()
+            .map(|i| i.plain_text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(text(&pane).contains("alpha"));
+    entry.block = block("bravo\n");
+    assert!(
+        pane.tick(&entry),
+        "same-length replacements must invalidate the viewer"
+    );
+    assert!(text(&pane).contains("bravo"));
+    assert!(!text(&pane).contains("alpha"));
+    assert!(!pane.tick(&entry));
+    if let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &mut entry.block {
+        edit.set_hunks(diff_hunks_from_strings("before\n", "bravo\ncharlie\n", 1));
+    }
+    assert!(pane.tick(&entry));
+    assert!(text(&pane).contains("charlie"));
+    entry.is_running = false;
+    assert!(pane.tick(&entry));
+    assert!(text(&pane).contains("charlie"));
+}
+
+#[test]
+fn execute_viewer_renders_omp_shell_trace_above_output_and_ticks_on_late_trace() {
+    use crate::scrollback::blocks::ExecuteToolCallBlock;
+    use xai_grok_tools::types::output::{
+        ShellTraceNode, ShellTraceNodeState, ShellTraceSummary,
+    };
+
+    let trace = ShellTraceSummary {
+        version: 1,
+        total_duration_ms: 19,
+        exit_code: Some(0),
+        truncated: false,
+        nodes: vec![
+            ShellTraceNode {
+                id: 0,
+                parent_id: None,
+                depth: 0,
+                kind: "pipeline".to_string(),
+                command: "echo a | wc -c".to_string(),
+                state: ShellTraceNodeState::Ok,
+                exit_code: Some(0),
+                duration_ms: 19,
+                runs: 1,
+                background: false,
+            },
+            ShellTraceNode {
+                id: 1,
+                parent_id: Some(0),
+                depth: 1,
+                kind: "simple".to_string(),
+                command: "echo a".to_string(),
+                state: ShellTraceNodeState::Ok,
+                exit_code: Some(0),
+                duration_ms: 4,
+                runs: 1,
+                background: false,
+            },
+            ShellTraceNode {
+                id: 2,
+                parent_id: Some(0),
+                depth: 1,
+                kind: "simple".to_string(),
+                command: "wc -c".to_string(),
+                state: ShellTraceNodeState::Ok,
+                exit_code: Some(0),
+                duration_ms: 15,
+                runs: 1,
+                background: false,
+            },
+        ],
+    };
+
+    let mut entry = ScrollbackEntry::running(RenderBlock::ToolCall(ToolCallBlock::Execute(
+        ExecuteToolCallBlock::new("echo a | wc -c").with_output("2\n"),
+    )));
+
+    let mut pane = BlockViewerPane::for_execute(entry.id, &entry).expect("execute viewer");
+    let plain = |p: &BlockViewerPane| {
+        p.items
+            .iter()
+            .map(|i| i.plain_text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(!plain(&pane).contains("Trace ·"));
+
+    if let RenderBlock::ToolCall(ToolCallBlock::Execute(exec)) = &mut entry.block {
+        exec.shell_trace = Some(trace);
+    }
+    entry.is_running = false;
+    assert!(
+        pane.tick(&entry),
+        "late-arriving shell_trace must trigger viewer rebuild"
+    );
+    let rendered = plain(&pane);
+    assert!(rendered.contains("Trace · 2 steps · 19ms"));
+    assert!(rendered.contains("echo a  4ms"));
+    assert!(rendered.contains("| wc -c  15ms"));
+    assert!(rendered.contains("Output\n2"));
 }

@@ -1,17 +1,12 @@
 //! Upload manifest: authoritative "turn upload is done" signal.
+pub(crate) use super::artifact_tracker::{
+    ArtifactResult, ArtifactStatus, ArtifactTracker, ArtifactTrackerInner, FailureDetail,
+    new_artifact_tracker, record_artifact, skip_artifact,
+};
 use super::turn::PromptTraceContext;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
-use std::sync::Arc;
 pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 3;
-#[derive(Debug, serde::Serialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ArtifactStatus {
-    Succeeded,
-    Failed,
-    Skipped,
-    Enqueued,
-}
 #[derive(serde::Serialize, Clone, Copy, strum::AsRefStr, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -19,12 +14,6 @@ pub(crate) enum ManifestUploadMethod {
     Proxy,
     Direct,
     S3,
-}
-#[derive(Debug, serde::Serialize, Clone)]
-pub(crate) struct FailureDetail {
-    pub reason: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 #[derive(serde::Serialize)]
 pub(crate) struct UploadManifest {

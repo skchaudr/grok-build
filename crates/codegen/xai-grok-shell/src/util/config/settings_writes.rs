@@ -470,6 +470,11 @@ pub async fn set_pi_eval_mcp(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.pi_eval_mcp = value).await
 }
 
+/// Persist the opt-in OMP shell backend (`PI_GROK_BASH_BACKEND=omp`) for grok-pi.
+pub async fn set_pi_omp_shell(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.pi_omp_shell = value).await
+}
+
 /// Persist the optional PSM SQLite session-index preference for grok-pi.
 pub async fn set_psm_resume_index(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.psm_resume_index = value).await
@@ -535,6 +540,11 @@ pub async fn set_review_include_reads(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.review_include_reads = value).await
 }
 
+/// Persist `[ui].pi_custom_tool_renderer` via `update_config`.
+pub async fn set_pi_custom_tool_renderer(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.pi_custom_tool_renderer = value).await
+}
+
 /// Bounds for [`set_max_thoughts_width`].
 /// They mirror the pager's registry consts; a CI test pins the agreement.
 const MAX_THOUGHTS_WIDTH_SHELL_MIN: i64 = 40;
@@ -587,9 +597,28 @@ pub async fn set_remember_tool_approvals(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.remember_tool_approvals = Some(value)).await
 }
 
+/// Persist visibility of status tool calls.
+pub async fn set_show_status_tool_calls(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.show_status_tool_calls = Some(value)).await
+}
+
 /// Persist `[ui].show_thinking_blocks` via `update_config`.
 pub async fn set_show_thinking_blocks(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.show_thinking_blocks = Some(value)).await
+}
+
+/// Persist `[ui].collapse_thinking_blocks` via `update_config`.
+pub async fn set_collapse_thinking_blocks(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.collapse_thinking_blocks = Some(value)).await
+}
+
+/// Persist `[ui].thinking_stream_mode` (`inline` | `single_line` | `height_hold`).
+pub async fn set_thinking_stream_mode(value: String) -> Result<()> {
+    anyhow::ensure!(
+        xai_grok_shared::ui_config::ThinkingStreamMode::from_canonical(&value).is_some(),
+        "invalid thinking stream mode"
+    );
+    update_config(|cfg| cfg.ui.thinking_stream_mode = Some(value)).await
 }
 
 /// Persist `[ui].thinking_border_colors` via `update_config`.
@@ -608,19 +637,37 @@ pub async fn set_ask_user_question_timeout_enabled(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ask_user_question.timeout_enabled = Some(value)).await
 }
 
-/// Persist `[ui].group_tool_verbs` via `update_config`.
-pub async fn set_group_tool_verbs(value: bool) -> Result<()> {
-    update_config(|cfg| cfg.ui.group_tool_verbs = Some(value)).await
+/// Persist `[ui].tool_call_density` via `update_config`.
+pub async fn set_tool_call_density(value: String) -> Result<()> {
+    update_config(|cfg| cfg.ui.tool_call_density = Some(value)).await
 }
 
-/// Persist `[ui].collapsed_edit_blocks` via `update_config`.
-pub async fn set_collapsed_edit_blocks(value: bool) -> Result<()> {
-    update_config(|cfg| cfg.ui.collapsed_edit_blocks = Some(value)).await
+/// Persist `[ui].codemode_expanded_by_default` via `update_config`.
+pub async fn set_codemode_expanded_by_default(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.codemode_expanded_by_default = Some(value)).await
 }
 
 /// Persist `[ui].ctrl_o_tool_expansion` (`write_edit` | `all_tools`).
 pub async fn set_ctrl_o_tool_expansion(value: String) -> Result<()> {
     update_config(|cfg| cfg.ui.ctrl_o_tool_expansion = Some(value)).await
+}
+
+/// Persist `[ui].tool_card_click_action`.
+pub async fn set_tool_card_click_action(value: String) -> Result<()> {
+    anyhow::ensure!(
+        xai_grok_shared::ui_config::ToolCardClickAction::from_canonical(&value).is_some(),
+        "invalid tool card click action"
+    );
+    update_config(|cfg| cfg.ui.tool_card_click_action = Some(value)).await
+}
+
+/// Persist `[ui].timeline_haptics` (`off` | `light` | `medium` | `strong`).
+pub async fn set_timeline_haptics(value: String) -> Result<()> {
+    anyhow::ensure!(
+        xai_grok_shared::ui_config::TimelineHapticStrength::from_canonical(&value).is_some(),
+        "invalid timeline haptic strength"
+    );
+    update_config(|cfg| cfg.ui.timeline_haptics = Some(value)).await
 }
 
 /// Persist `[ui].pi_bash_run_display`.

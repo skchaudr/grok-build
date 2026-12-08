@@ -14,12 +14,15 @@ use crate::input::line_editor::{LineEditOutcome, LineEditor};
 use crate::input::mouse::{MouseScrollState, ScrollConfig, ScrollDirection};
 use crate::key;
 use crate::notifications::NotificationService;
+use crate::notifications::program_resume as resume;
 use crate::render::draw::CursorState;
 use crate::scrollback::render::ScratchBuffer;
 use crate::views::prompt_widget::PromptWidget;
 use crate::views::welcome::WelcomePromptFocus;
 use agent_client_protocol as acp;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use indexmap::IndexMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -115,12 +118,25 @@ pub struct ExternalUiState {
     /// temporary extension UI and deliberately does not overwrite this value:
     /// Pi restores the session title during `resetExtensionUI()` on reload.
     pub session_title: Option<String>,
+    /// Latest text Pi published through `ctx.ui.setWorkingMessage()`.
+    ///
+    /// Pi's RPC mode implements that call as a no-op, so the injected
+    /// `pi-grok-working-message` extension mirrors it onto a private `setStatus`
+    /// key that the adapter forwards here. The turn status row may render this
+    /// instead of selected [`crate::acp::tracker::TurnActivity`] labels when the
+    /// F2 `pi_working_message` toggle is on. `None` means Pi is not publishing
+    /// one, and every activity label stays native.
+    pub working_message: Option<String>,
     /// Pi extension notifications retained by active session for `/notify`.
     /// This is process-local UI state and deliberately not persisted to Pi.
     pub notifications: std::collections::HashMap<String, Vec<ExternalNotification>>,
     pub widgets: std::collections::BTreeMap<String, ExternalWidget>,
     /// Layout metadata for the active `ctx.ui.custom(..., { overlay: true })`.
     pub remote_tui_layout: Option<RemoteTuiLayout>,
+    /// Last terminal dimensions queued for Pi, including between overlays.
+    remote_tui_viewport: Option<(u16, u16)>,
+    /// Optional HD image preview overlay anchored inside the active Remote TUI frame.
+    pub remote_tui_image: Option<RemoteTuiImageOverlay>,
     pub pending_toasts: std::collections::VecDeque<String>,
     /// Info notifications that arrived before any agent view existed (Pi
     /// extension `session_start` fires while the host is still bootstrapping).
@@ -133,6 +149,9 @@ pub struct ExternalUiState {
     /// Experimental Remote TUI session id (PI_GROK_REMOTE_TUI). When set,
     /// keyboard input is forwarded as Pi key sequences instead of prompt edit.
     pub remote_tui_id: Option<String>,
+    /// Mouse gesture that began inside the current Remote TUI frame. Keep
+    /// forwarding drag/release even after the pointer leaves the frame.
+    pub remote_tui_mouse_gesture: Option<(String, MouseButton)>,
     /// New hosts publish lifecycle separately from display-only frames.
     pub remote_tui_session_managed: bool,
     /// Overlay stack for Remote TUI components (push/pop/focus).
@@ -256,6 +275,47 @@ impl RemoteTuiLayout {
     }
 }
 
+/// HD image overlay rectangle emitted by a Remote TUI component (e.g. `@file` preview)
+/// via `setWidget("__pi_grok_remote_tui_image__", [JSON])`. Coordinates are 0-based
+/// cells relative to the active Remote TUI overlay rect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTuiImageOverlay {
+    pub path: std::path::PathBuf,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl RemoteTuiImageOverlay {
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let path_str = value.get("path")?.as_str()?.trim();
+        if path_str.is_empty() {
+            return None;
+        }
+        let u16_field = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v.min(u16::MAX as u64) as u16)
+        };
+        let x = u16_field("x")?;
+        let y = u16_field("y")?;
+        let width = u16_field("width")?;
+        let height = u16_field("height")?;
+        if width < 4 || height < 2 {
+            return None;
+        }
+        Some(Self {
+            path: std::path::PathBuf::from(path_str),
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalNotification {
     pub message: String,
@@ -267,7 +327,8 @@ fn append_external_widgets(
     widgets: &std::collections::BTreeMap<String, ExternalWidget>,
     placement: ExternalWidgetPlacement,
     skip_remote_tui: bool,
-) {
+) -> Option<usize> {
+    let mut remote_tui_offset = None;
     for (key, widget) in widgets {
         if skip_remote_tui && key == "remote_tui" {
             continue;
@@ -275,14 +336,20 @@ fn append_external_widgets(
         if widget.placement != placement {
             continue;
         }
+        if key == "remote_tui" {
+            remote_tui_offset = Some(output.len());
+        }
         // Align with Pi interactive setWidget: each widget keeps its own
         // multi-line frame. Do not join lines or prefix keys.
         for line in &widget.lines {
-            if !line.trim().is_empty() {
+            // Blank rows inside a Remote TUI frame are layout, not empty
+            // status content. Preserve them so mouse y coordinates line up.
+            if key == "remote_tui" || !line.trim().is_empty() {
                 output.push(line.clone());
             }
         }
     }
+    remote_tui_offset
 }
 
 /// Per-visit announcement UI state on the welcome screen. Reset on every
@@ -747,7 +814,12 @@ pub struct AppView {
     /// In-memory snapshot of the effective `UiConfig`.
     /// Seeded once at startup; updated synchronously by `set_X_inner` so dispatch stays sans-IO.
     pub current_ui: xai_grok_shell::agent::config::UiConfig,
+    pub(super) timeline_contents: xai_grok_shell::util::config::TimelineContents,
+    pub(super) timeline_host: Option<String>,
+    pub(super) timeline_saving: bool,
     pub cwd: PathBuf,
+    /// Explicit `--session-dir`, repeated in the OSC 7577 resume command. `None` uses Pi's default.
+    pub session_dir: Option<String>,
     /// Whether the cwd is inside a git repository (any ancestor has `.git`).
     /// Pre-computed at startup so dispatch stays free of filesystem I/O.
     pub cwd_has_git_ancestor: bool,
@@ -1144,7 +1216,7 @@ pub struct AppView {
     pub tip_seen_counts: std::collections::HashMap<&'static str, u32>,
     /// Session-wide: /copy or /export ran. Suppresses the export-copy tip on every view.
     pub export_copy_slash_used: bool,
-    /// Terminal height (rows) from startup / the last `Event::Resize`.
+    /// Last observed terminal height (rows).
     /// Feeds the auto-compact derivation (`views::agent::effective_compact`).
     /// 0 means unknown (never forces compact).
     pub last_known_terminal_rows: u16,
@@ -1177,6 +1249,13 @@ pub struct AppView {
     /// Initially populated from `InitializeResponse.meta.availableCommands` (AlwaysOn builtins only).
     /// Subsequent sessions thus start with the full command catalog immediately.
     pub bootstrap_acp_commands: Vec<agent_client_protocol::AvailableCommand>,
+    /// Latest `@` object-mention catalog pushed by Pi (`pi/ui/mentions_catalog`),
+    /// cached on `AppView` so agents created after startup prewarm receive it immediately.
+    pub mention_catalog: Option<crate::views::file_search::MentionCatalog>,
+    /// Hit-test rect for a Remote TUI overlay painted on the Welcome screen.
+    pub welcome_remote_tui_rect: Option<ratatui::layout::Rect>,
+    /// Last known Welcome Remote TUI overlay rect (keeps drag gestures alive across transient redraws).
+    pub welcome_remote_tui_last_rect: Option<ratatui::layout::Rect>,
     /// Auth methods from the ACP connection (preserved for re-login after logout).
     pub auth_methods: Vec<acp::AuthMethod>,
     /// Authentication state for the welcome screen login flow.
@@ -1245,6 +1324,9 @@ pub struct AppView {
     pub ask_user_question_timeout_enabled: Option<bool>,
     /// `[features].subagent_model_inheritance` as the settings modal shows it: the saved user key plus the tiers seeded at startup.
     pub subagent_model_inheritance: crate::settings::FeatureOverrideState,
+    /// Effective timeout in seconds, seeded from the merged TOML at startup.
+    /// `None` means the shell's default timeout applies.
+    pub ask_user_question_timeout_secs: Option<u64>,
     /// Whether ZDR users are allowed to use the product.
     /// Server-controlled via RemoteSettings (remote settings). Default `false` (blocked) during beta.
     pub zdr_access_enabled: bool,
@@ -1258,7 +1340,7 @@ pub struct AppView {
     pub announcement_cta_impressions_logged:
         std::collections::BTreeSet<(String, xai_grok_telemetry::events::AnnouncementCtaSurface)>,
     /// Access gate from `grok_build_access_gate`. `Some` means blocked.
-    pub gate: Option<xai_grok_login::GateInfo>,
+    pub gate: Option<xai_grok_shared::auth_types::GateInfo>,
     /// User-friendly subscription tier name (e.g. "SuperGrok", "Free").
     pub subscription_tier: Option<String>,
     /// When the pager started auto-checking subscriptions (for 10-min timeout).
@@ -1268,7 +1350,7 @@ pub struct AppView {
     /// Server override (seconds) for the subscription-watch cadence.
     pub subscription_watch_interval_secs: Option<u64>,
     /// A stale-source gate held out of `gate` while a live check verifies it (see [`super::subscription`]).
-    pub pending_gate_verification: Option<xai_grok_login::GateInfo>,
+    pub pending_gate_verification: Option<xai_grok_shared::auth_types::GateInfo>,
     /// Generation stamp of the current gate verification.
     pub gate_verify_gen: u64,
     /// Whether a leader reconnect is in progress (blocks prompt submission).
@@ -1296,6 +1378,11 @@ pub struct AppView {
     pub has_claude_import: bool,
     /// When set, the welcome screen renders an interactive import modal instead of normal content.
     pub import_claude_modal: Option<crate::views::import_claude_modal::ImportClaudeModalState>,
+    /// On-demand standalone `grok-pi-shell-host` download/install progress modal.
+    pub omp_shell_install_modal:
+        Option<crate::views::omp_shell_install_modal::OmpShellInstallModalState>,
+    /// Monotonic generation for in-flight OMP Shell install tasks so cancelled tasks are ignored.
+    pub omp_shell_install_generation: u64,
     /// Doc viewer overlay for the welcome screen (release notes via Ctrl+L).
     pub welcome_doc_viewer: Option<crate::views::modal::ActiveModal>,
     /// Whether the pager uses fullscreen (alt-screen) or inline mode.
@@ -1497,19 +1584,19 @@ impl AppView {
     /// Extract `GateInfo` from `RemoteSettings`.
     pub fn gate_from_settings(
         rs: &xai_grok_shell::util::config::RemoteSettings,
-    ) -> Option<xai_grok_login::GateInfo> {
+    ) -> Option<xai_grok_shared::auth_types::GateInfo> {
         let msg = rs.gate_message.as_ref()?;
         if msg.is_empty() {
             return None;
         }
-        Some(xai_grok_login::GateInfo {
+        Some(xai_grok_shared::auth_types::GateInfo {
             message: msg.clone(),
             url: rs.gate_url.clone(),
             label: rs.gate_label.clone(),
         })
     }
     /// Apply typed auth metadata from the shell.
-    pub fn apply_auth_meta(&mut self, meta: &xai_grok_login::AuthMeta) {
+    pub fn apply_auth_meta(&mut self, meta: &xai_grok_shared::auth_types::AuthMeta) {
         self.pending_gate_verification = None;
         let was_gated = self.gate.is_some();
         self.account_email = meta.email.clone();
@@ -1617,7 +1704,11 @@ impl AppView {
             registry: ActionRegistry::defaults(),
             settings_registry: Arc::new(crate::settings::SettingsRegistry::defaults()),
             current_ui: xai_grok_shell::agent::config::UiConfig::default(),
+            timeline_contents: Default::default(),
+            timeline_host: None,
+            timeline_saving: false,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            session_dir: None,
             cwd_has_git_ancestor: std::env::current_dir()
                 .ok()
                 .is_some_and(|c| c.ancestors().any(|p| p.join(".git").exists())),
@@ -1766,6 +1857,9 @@ impl AppView {
             resume_local_miss: None,
             agent_override: None,
             bootstrap_acp_commands,
+            mention_catalog: None,
+            welcome_remote_tui_rect: None,
+            welcome_remote_tui_last_rect: None,
             auth_methods: Vec::new(),
             auth_state: AuthState::Done,
             logout_pending: false,
@@ -1800,6 +1894,7 @@ impl AppView {
             subagent_model_inheritance: crate::settings::FeatureOverrideState::new(
                 xai_grok_shell::agent::config::Feature::SubagentModelInheritance,
             ),
+            ask_user_question_timeout_secs: None,
             zdr_access_enabled: false,
             usage_billing_redirect_url: None,
             access_gate_shown_logged: false,
@@ -1822,6 +1917,8 @@ impl AppView {
             relaunch: None,
             has_claude_import: false,
             import_claude_modal: None,
+            omp_shell_install_modal: None,
+            omp_shell_install_generation: 0,
             welcome_doc_viewer: None,
             screen_mode: ScreenMode::Inline,
             pending_screen_mode_switch: None,
@@ -1985,6 +2082,12 @@ impl AppView {
     pub fn is_pi_session(&self) -> bool {
         crate::slash::external_common::is_pi_label(self.agent_label(self.active_view.agent_id()))
     }
+    /// Only use a bundled TypeScript screen when this Pi host advertised its command.
+    pub(in crate::app) fn has_pi_screen(&self, command: &str) -> bool {
+        self.is_pi_session()
+            && self.active_agent().map(|agent| &agent.prompt).unwrap_or(&self.welcome_prompt)
+                .slash_controller.registry().get(command).is_some()
+    }
     /// Session `id` is hosted by Prime Agent (`prime-agent`).
     pub fn is_prime_agent(&self, id: AgentId) -> bool {
         crate::slash::external_common::is_prime_label(self.agent_label(Some(id)))
@@ -2130,6 +2233,7 @@ impl AppView {
             return true;
         }
         self.import_claude_modal.is_some()
+            || self.omp_shell_install_modal.is_some()
             || self.voice_listening()
             || self.voice_state.is_pending_cold_start()
     }
@@ -2369,6 +2473,650 @@ impl AppView {
         changed
     }
 
+    pub fn set_external_status(&mut self, key: String, text: Option<String>) -> bool {
+        match text.filter(|value| !value.trim().is_empty()) {
+            Some(value) => {
+                self.external_ui.statuses.insert(key, value);
+            }
+            None => {
+                self.external_ui.statuses.remove(&key);
+            }
+        }
+        self.refresh_external_ui_surface()
+    }
+
+    /// Store Pi's latest `ctx.ui.setWorkingMessage()` text.
+    ///
+    /// The turn status row reads this through the same projection as statuses
+    /// and widgets, so a change must refresh the external surface. Empty text
+    /// clears the slot, matching `setWorkingMessage()` restoring the default.
+    pub fn set_external_working_message(&mut self, text: Option<String>) -> bool {
+        let next = text.filter(|value| !value.trim().is_empty());
+        if self.external_ui.working_message == next {
+            return false;
+        }
+        self.external_ui.working_message = next;
+        self.refresh_external_ui_surface()
+    }
+
+    /// Project Pi's session name onto the native prompt-border inline title.
+    ///
+    /// Pi owns the session and its name (auto-generated or via rename), so the
+    /// name arriving over `pi/ui/title` is the authoritative session title. We
+    /// store it in the active agent's `display_name` — the field the prompt
+    /// border reads (see agent_view/render.rs) — reusing the existing native
+    /// surface rather than adding a second title channel. Sanitised here because
+    /// the prompt widget renders `display_name` verbatim. Returns whether the
+    /// stored title changed (drives a redraw).
+    pub fn set_external_session_title(&mut self, title: &str) -> bool {
+        let clean = crate::views::session_title::sanitize_display_text(title.trim());
+        let next = (!clean.trim().is_empty()).then(|| clean.into_owned());
+        self.external_ui.session_title = next.clone();
+        match self.active_agent_mut() {
+            Some(agent) if agent.display_name != next => {
+                agent.display_name = next;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Mirror Pi interactive's `resetExtensionUI()` for the subset of
+    /// extension state that Grok Pager projects onto its native surfaces.
+    ///
+    /// Pi calls this before replacing the extension runner during reload, so
+    /// do not wait for the new runner to send individual clear events: an
+    /// extension can be unloaded and never get a chance to emit them. Returns
+    /// the Pi-owned session title that must replace a temporary extension
+    /// terminal title.
+    pub fn reset_external_extension_ui(&mut self) -> Option<String> {
+        if !self.external_agent {
+            return None;
+        }
+
+        self.external_ui.statuses.clear();
+        self.external_ui.widgets.clear();
+        // The mirror extension is unloaded with the runner; its text belongs to
+        // the outgoing session and must not survive into the next one.
+        self.external_ui.working_message = None;
+        self.external_ui.remote_tui_layout = None;
+        self.external_ui.remote_tui_image = None;
+        self.external_ui.remote_tui_id = None;
+        self.external_ui.remote_tui_mouse_gesture = None;
+        self.external_ui.remote_tui_overlays.clear();
+        self.external_ui.extension_shortcuts = Default::default();
+        self.pending_effects
+            .retain(|effect| !matches!(effect, crate::app::actions::Effect::RemoteTuiInput { .. }));
+        for agent in self.agents.values_mut() {
+            agent.pi_shortcut_manager = None;
+        }
+        self.refresh_external_ui_surface();
+
+        Some(
+            self.external_ui
+                .session_title
+                .clone()
+                .unwrap_or_else(|| "Pi".to_string()),
+        )
+    }
+
+    /// Set or clear one Pi extension widget. The content remains owned and
+    /// rendered by Grok: we project it into the existing persistent banner
+    /// surface, preserving the requested above/status/below ordering without
+    /// introducing adapter-side Ratatui widgets.
+    pub fn set_external_widget(
+        &mut self,
+        key: String,
+        lines: Option<Vec<String>>,
+        placement: ExternalWidgetPlacement,
+    ) -> bool {
+        // Explicit ownership survives frame replacement and async factories.
+        // An old close cannot unlock the composer underneath a newer component.
+        if key == "__pi_grok_remote_tui_session__" {
+            let message = lines
+                .as_ref()
+                .and_then(|lines| lines.first())
+                .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+            if let Some(message) = message
+                && let Some(id) = message.get("id").and_then(serde_json::Value::as_str)
+            {
+                match message.get("op").and_then(serde_json::Value::as_str) {
+                    Some("open") => {
+                        if self.external_ui.remote_tui_id.as_deref() != Some(id) {
+                            self.external_ui.remote_tui_mouse_gesture = None;
+                        }
+                        self.external_ui.remote_tui_id = Some(id.to_owned());
+                    }
+                    Some("close") if self.external_ui.remote_tui_id.as_deref() == Some(id) => {
+                        self.external_ui.remote_tui_id = None;
+                        self.external_ui.remote_tui_mouse_gesture = None;
+                    }
+                    _ => {}
+                }
+                self.external_ui.remote_tui_session_managed = true;
+            }
+            return true;
+        }
+        // Pi extension shortcut catalog (pi-grok-shortcut-manager → setWidget).
+        // Never render as a banner; feed the native `/pi-shortcut-manager` registry.
+        if key == "__pi_extension_shortcuts__" {
+            if let Some(lines) = lines.as_ref() {
+                if let Some(raw) = lines.first() {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+                        let shortcuts: Vec<crate::app::extension_shortcuts::ExtensionShortcut> =
+                            value
+                                .get("shortcuts")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|v| {
+                                            Some(
+                                                crate::app::extension_shortcuts::ExtensionShortcut {
+                                                    key: v.get("key")?.as_str()?.to_string(),
+                                                    description: v
+                                                        .get("description")
+                                                        .and_then(|d| d.as_str())
+                                                        .unwrap_or("")
+                                                        .to_string(),
+                                                    extension: v
+                                                        .get("extension")
+                                                        .and_then(|e| e.as_str())
+                                                        .unwrap_or("unknown")
+                                                        .to_string(),
+                                                    enabled: v
+                                                        .get("enabled")
+                                                        .and_then(|e| e.as_bool())
+                                                        .unwrap_or(true),
+                                                    remapped_to: v
+                                                        .get("remappedTo")
+                                                        .and_then(|r| r.as_str())
+                                                        .map(|s| s.to_string()),
+                                                },
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                        self.external_ui
+                            .extension_shortcuts
+                            .set_shortcuts(shortcuts);
+                        self.refresh_external_ui_surface();
+                        // Refresh open manager snapshot if user has it open.
+                        if let ActiveView::Agent(id) = self.active_view
+                            && let Some(agent) = self.agents.get_mut(&id)
+                            && agent.pi_shortcut_manager.is_some()
+                        {
+                            agent.pi_shortcut_manager =
+                                Some(crate::views::shortcut_manager::ShortcutManagerModal::new(
+                                    &self.external_ui.extension_shortcuts,
+                                ));
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        // Extension-host Remote TUI reuses setWidget("remote_tui", lines).
+        // Arm keyboard capture whenever that widget is present.
+        if key == "remote_tui" {
+            if self.external_ui.remote_tui_session_managed {
+                if self.external_ui.remote_tui_id.is_none() && lines.is_some() {
+                    return false;
+                }
+            } else {
+                match &lines {
+                    Some(_) => {
+                        if self.external_ui.remote_tui_id.is_none() {
+                            self.external_ui.remote_tui_id = Some("widget".to_string());
+                        }
+                    }
+                    None => {
+                        if self.external_ui.remote_tui_id.as_deref() == Some("widget") {
+                            self.external_ui.remote_tui_id = None;
+                        }
+                    }
+                }
+            }
+        }
+        match lines.filter(|lines| lines.iter().any(|line| !line.trim().is_empty())) {
+            Some(lines) => {
+                self.external_ui
+                    .widgets
+                    .insert(key, ExternalWidget { lines, placement });
+            }
+            None => {
+                self.external_ui.widgets.remove(&key);
+            }
+        }
+        self.refresh_external_ui_surface()
+    }
+
+    /// Update the layout for the active Remote TUI component.
+    pub fn set_remote_tui_layout(&mut self, layout: Option<RemoteTuiLayout>) -> bool {
+        if self.external_ui.remote_tui_layout == layout {
+            return false;
+        }
+        self.external_ui.remote_tui_layout = layout;
+        self.refresh_external_ui_surface()
+    }
+
+    /// Update the active Remote TUI HD image overlay (or clear with `None`).
+    pub fn set_remote_tui_image(&mut self, image: Option<RemoteTuiImageOverlay>) -> bool {
+        if self.external_ui.remote_tui_image == image {
+            return false;
+        }
+        self.external_ui.remote_tui_image = image;
+        self.refresh_external_ui_surface()
+    }
+
+    /// Experimental Remote TUI open/frame/close (env-gated on Pi side).
+    pub fn apply_remote_tui(
+        &mut self,
+        op: &str,
+        id: Option<String>,
+        lines: Option<Vec<String>>,
+        title: Option<String>,
+    ) -> bool {
+        match op {
+            "open" => {
+                let overlay_id = id.unwrap_or_else(|| "default".to_string());
+                if self.external_ui.remote_tui_id.as_deref() != Some(&overlay_id) {
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                }
+                self.external_ui.remote_tui_id = Some(overlay_id.clone());
+                self.external_ui.remote_tui_overlays.push(RemoteTuiOverlay {
+                    id: overlay_id,
+                    title: title.clone(),
+                    lines: lines.unwrap_or_default(),
+                });
+                let _ = self.project_remote_tui_frame();
+                true
+            }
+            "frame" => {
+                if let Some(id) = &id {
+                    if self.external_ui.remote_tui_id.as_deref() != Some(id) {
+                        self.external_ui.remote_tui_mouse_gesture = None;
+                    }
+                    self.external_ui.remote_tui_id = Some(id.clone());
+                }
+                // Update the top overlay's lines (or create one if stack is empty)
+                if let Some(top) = self.external_ui.remote_tui_overlays.last_mut() {
+                    if let Some(lines) = lines {
+                        top.lines = lines;
+                    }
+                    if let Some(t) = title {
+                        top.title = Some(t);
+                    }
+                } else {
+                    let overlay_id = id.unwrap_or_else(|| "default".to_string());
+                    self.external_ui.remote_tui_id = Some(overlay_id.clone());
+                    self.external_ui.remote_tui_overlays.push(RemoteTuiOverlay {
+                        id: overlay_id,
+                        title,
+                        lines: lines.unwrap_or_default(),
+                    });
+                }
+                self.project_remote_tui_frame()
+            }
+            "overlay_push" => {
+                // showOverlay: push a new overlay onto the stack
+                let overlay_id = id.unwrap_or_else(|| {
+                    format!("overlay-{}", self.external_ui.remote_tui_overlays.len())
+                });
+                if self.external_ui.remote_tui_id.as_deref() != Some(&overlay_id) {
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                }
+                self.external_ui.remote_tui_id = Some(overlay_id.clone());
+                self.external_ui.remote_tui_overlays.push(RemoteTuiOverlay {
+                    id: overlay_id,
+                    title,
+                    lines: lines.unwrap_or_default(),
+                });
+                let _ = self.project_remote_tui_frame();
+                true
+            }
+            "overlay_pop" => {
+                // hideOverlay: pop the top overlay, restore previous
+                self.external_ui.remote_tui_overlays.pop();
+                if let Some(top) = self.external_ui.remote_tui_overlays.last() {
+                    if self.external_ui.remote_tui_id.as_deref() != Some(&top.id) {
+                        self.external_ui.remote_tui_mouse_gesture = None;
+                    }
+                    self.external_ui.remote_tui_id = Some(top.id.clone());
+                    self.project_remote_tui_frame()
+                } else {
+                    // Stack empty — close entirely
+                    self.external_ui.remote_tui_id = None;
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                    self.external_ui.remote_tui_image = None;
+                    let _ = self.set_external_widget(
+                        "remote_tui".to_string(),
+                        None,
+                        ExternalWidgetPlacement::AboveEditor,
+                    );
+                    true
+                }
+            }
+            "close" => {
+                // Close a specific overlay by id, or the top one
+                if let Some(id) = &id {
+                    self.external_ui.remote_tui_overlays.retain(|o| &o.id != id);
+                } else {
+                    self.external_ui.remote_tui_overlays.pop();
+                }
+                if let Some(top) = self.external_ui.remote_tui_overlays.last() {
+                    if self.external_ui.remote_tui_id.as_deref() != Some(&top.id) {
+                        self.external_ui.remote_tui_mouse_gesture = None;
+                    }
+                    self.external_ui.remote_tui_id = Some(top.id.clone());
+                    self.project_remote_tui_frame()
+                } else {
+                    self.external_ui.remote_tui_id = None;
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                    self.external_ui.remote_tui_image = None;
+                    let _ = self.set_external_widget(
+                        "remote_tui".to_string(),
+                        None,
+                        ExternalWidgetPlacement::AboveEditor,
+                    );
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Project the top overlay's frame lines to the widget surface.
+    fn project_remote_tui_frame(&mut self) -> bool {
+        let Some(top) = self.external_ui.remote_tui_overlays.last() else {
+            return self.set_external_widget(
+                "remote_tui".to_string(),
+                None,
+                ExternalWidgetPlacement::AboveEditor,
+            );
+        };
+        let mut frame = Vec::new();
+        if let Some(title) = &top.title {
+            if !title.trim().is_empty() {
+                frame.push(format!("\x1b[1m{}\x1b[0m", title));
+            }
+        }
+        frame.extend(top.lines.iter().cloned());
+        self.set_external_widget(
+            "remote_tui".to_string(),
+            Some(frame),
+            ExternalWidgetPlacement::AboveEditor,
+        )
+    }
+
+    /// Encode a key in Kitty CSI-u form so Pi-TUI can preserve repeat/release
+    /// events. Plain presses keep the legacy sequences used by existing widgets.
+    pub fn remote_tui_key_sequence(key: &crossterm::event::KeyEvent) -> Option<String> {
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+
+        fn kitty_modifier_value(modifiers: KeyModifiers) -> u8 {
+            let mut value = 1;
+            if modifiers.contains(KeyModifiers::SHIFT) {
+                value += 1;
+            }
+            if modifiers.contains(KeyModifiers::ALT) {
+                value += 2;
+            }
+            if modifiers.contains(KeyModifiers::CONTROL) {
+                value += 4;
+            }
+            if modifiers.contains(KeyModifiers::SUPER) {
+                value += 8;
+            }
+            value
+        }
+
+        fn kitty_sequence(key: &crossterm::event::KeyEvent) -> Option<String> {
+            let event = match key.kind {
+                KeyEventKind::Repeat => ":2",
+                KeyEventKind::Release => ":3",
+                KeyEventKind::Press => "",
+            };
+            let modifier = kitty_modifier_value(key.modifiers);
+            let functional = match key.code {
+                KeyCode::Up => Some(("1", 'A')),
+                KeyCode::Down => Some(("1", 'B')),
+                KeyCode::Right => Some(("1", 'C')),
+                KeyCode::Left => Some(("1", 'D')),
+                KeyCode::Home => Some(("1", 'H')),
+                KeyCode::End => Some(("1", 'F')),
+                KeyCode::PageUp => Some(("5", '~')),
+                KeyCode::PageDown => Some(("6", '~')),
+                KeyCode::Insert => Some(("2", '~')),
+                KeyCode::Delete => Some(("3", '~')),
+                _ => None,
+            };
+            if let Some((code, terminator)) = functional {
+                return Some(format!("\u{001b}[{code};{modifier}{event}{terminator}"));
+            }
+            let codepoint = match key.code {
+                KeyCode::Char(c) => c as u32,
+                KeyCode::Enter => 13,
+                KeyCode::Esc => 27,
+                KeyCode::Backspace => 127,
+                KeyCode::Tab => 9,
+                KeyCode::BackTab => 9,
+                _ => return None,
+            };
+            Some(format!("\u{001b}[{codepoint};{modifier}{event}u"))
+        }
+
+        // Native terminals normally deliver Shift+letters as uppercase text.
+        // Keep Pi components using literal letter actions compatible, while
+        // preserving modifiers and event types for other keys/repeat/release.
+        if key.kind == KeyEventKind::Press
+            && key.modifiers == KeyModifiers::SHIFT
+            && let KeyCode::Char(c) = key.code
+            && c.is_ascii_alphabetic()
+        {
+            return Some(c.to_ascii_uppercase().to_string());
+        }
+
+        if key.kind != KeyEventKind::Press
+            || key.modifiers.intersects(
+                KeyModifiers::SHIFT
+                    | KeyModifiers::ALT
+                    | KeyModifiers::CONTROL
+                    | KeyModifiers::SUPER,
+            )
+        {
+            if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::CONTROL {
+                match key.code {
+                    KeyCode::Char('c') => return Some("\u{0003}".to_string()),
+                    KeyCode::Char('d') => return Some("\u{0004}".to_string()),
+                    _ => {}
+                }
+            }
+            return kitty_sequence(key);
+        }
+
+        match key.code {
+            KeyCode::Up => Some("\u{001b}[A".to_string()),
+            KeyCode::Down => Some("\u{001b}[B".to_string()),
+            KeyCode::Right => Some("\u{001b}[C".to_string()),
+            KeyCode::Left => Some("\u{001b}[D".to_string()),
+            KeyCode::Enter => Some("\r".to_string()),
+            KeyCode::Esc => Some("\u{001b}".to_string()),
+            KeyCode::Backspace => Some("\u{007f}".to_string()),
+            KeyCode::Tab => Some("\t".to_string()),
+            KeyCode::BackTab => Some("\u{001b}[Z".to_string()),
+            KeyCode::Home => Some("\u{001b}[H".to_string()),
+            KeyCode::End => Some("\u{001b}[F".to_string()),
+            KeyCode::PageUp => Some("\u{001b}[5~".to_string()),
+            KeyCode::PageDown => Some("\u{001b}[6~".to_string()),
+            KeyCode::Char(c) => Some(c.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Convert a terminal mouse event to Pi's normalized component contract.
+    /// The hit box comes from the last rendered frame so inline widgets and
+    /// positioned overlays use the same coordinate transform as the renderer.
+    fn remote_tui_mouse_event(
+        &mut self,
+        id: &str,
+        mouse: &MouseEvent,
+    ) -> Option<serde_json::Value> {
+        fn button_name(button: MouseButton) -> &'static str {
+            match button {
+                MouseButton::Left => "left",
+                MouseButton::Middle => "middle",
+                MouseButton::Right => "right",
+            }
+        }
+
+        if self
+            .external_ui
+            .remote_tui_mouse_gesture
+            .as_ref()
+            .is_some_and(|(gesture_id, _)| gesture_id != id)
+        {
+            self.external_ui.remote_tui_mouse_gesture = None;
+            self.welcome_remote_tui_last_rect = None;
+            if let Some(agent) = self.active_agent_mut() {
+                agent.remote_tui_last_rect = None;
+            }
+        }
+        let gesture_button = self
+            .external_ui
+            .remote_tui_mouse_gesture
+            .as_ref()
+            .filter(|(gesture_id, _)| gesture_id == id)
+            .map(|(_, button)| *button);
+        let rect = if matches!(self.active_view, ActiveView::Welcome) {
+            if self.welcome_remote_tui_rect.is_some() {
+                self.welcome_remote_tui_last_rect = self.welcome_remote_tui_rect;
+            }
+            self.welcome_remote_tui_rect
+                .or(self.welcome_remote_tui_last_rect)
+        } else {
+            let current_rect = self.active_agent().and_then(|agent| agent.remote_tui_rect);
+            if current_rect.is_some() {
+                if let Some(agent) = self.active_agent_mut() {
+                    agent.remote_tui_last_rect = current_rect;
+                }
+            }
+            current_rect.or_else(|| {
+                self.active_agent()
+                    .and_then(|agent| agent.remote_tui_last_rect)
+            })
+        };
+        let Some(rect) = rect else {
+            self.external_ui.remote_tui_mouse_gesture = None;
+            return None;
+        };
+        let inside = rect.contains((mouse.column, mouse.row).into());
+        let (event_type, button, wheel_delta) = match mouse.kind {
+            MouseEventKind::Down(button) => {
+                if !inside {
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                    if let Some(agent) = self.active_agent_mut() {
+                        agent.remote_tui_last_rect = None;
+                    }
+                    return None;
+                }
+                self.external_ui.remote_tui_mouse_gesture = Some((id.to_owned(), button));
+                ("press", button_name(button), None)
+            }
+            MouseEventKind::Up(button) => {
+                if !inside && gesture_button.is_none() {
+                    if let Some(agent) = self.active_agent_mut() {
+                        agent.remote_tui_last_rect = None;
+                    }
+                    return None;
+                }
+                self.external_ui.remote_tui_mouse_gesture = None;
+                ("release", button_name(button), None)
+            }
+            MouseEventKind::Drag(button) => {
+                if !inside && gesture_button.is_none() {
+                    return None;
+                }
+                ("drag", button_name(gesture_button.unwrap_or(button)), None)
+            }
+            MouseEventKind::Moved => {
+                if !inside && gesture_button.is_none() {
+                    return None;
+                }
+                match gesture_button {
+                    Some(button) => ("drag", button_name(button), None),
+                    None => ("move", "none", None),
+                }
+            }
+            MouseEventKind::ScrollUp if inside || gesture_button.is_some() => {
+                ("wheel", "none", Some(-1))
+            }
+            MouseEventKind::ScrollDown if inside || gesture_button.is_some() => {
+                ("wheel", "none", Some(1))
+            }
+            // Pi's TuiMouseEvent contract models vertical logical-line scrolling.
+            // Do not misrepresent horizontal touchpad scroll as vertical input.
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => return None,
+        };
+
+        let mut event = serde_json::json!({
+            "type": event_type,
+            "button": button,
+            "x": i32::from(mouse.column) - i32::from(rect.x),
+            "y": i32::from(mouse.row) - i32::from(rect.y),
+            "screenX": mouse.column,
+            "screenY": mouse.row,
+            "width": self.external_ui.remote_tui_layout.as_ref().map_or(rect.width, |layout| layout.width),
+            "height": rect.height,
+            "shift": mouse.modifiers.contains(KeyModifiers::SHIFT),
+            "alt": mouse.modifiers.contains(KeyModifiers::ALT),
+            "ctrl": mouse.modifiers.contains(KeyModifiers::CONTROL),
+        });
+        if let Some(wheel_delta) = wheel_delta {
+            event["wheelDelta"] = serde_json::json!(wheel_delta);
+        }
+        if event_type == "release" {
+            if let Some(agent) = self.active_agent_mut() {
+                agent.remote_tui_last_rect = None;
+            }
+        }
+        Some(event)
+    }
+
+    /// Replace the text in whichever native Grok composer currently owns
+    /// keyboard input.
+    pub fn set_external_editor_text(&mut self, text: String) -> bool {
+        match self.active_view {
+            ActiveView::Agent(id) => {
+                let Some(agent) = self.agents.get_mut(&id) else {
+                    return false;
+                };
+                if let Some(child_sid) = agent.active_subagent.clone()
+                    && let Some(child) = agent.subagent_views.get_mut(&child_sid)
+                {
+                    child.prompt.set_text(&text);
+                } else {
+                    agent.prompt.set_text(&text);
+                }
+                true
+            }
+            ActiveView::Welcome => {
+                self.welcome_prompt.set_text(&text);
+                true
+            }
+            ActiveView::AgentDashboard => {
+                if let Some(dashboard) = self.dashboard.as_mut() {
+                    dashboard.dispatch.set_text(&text);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+
     /// Dismiss a Pi-backed interaction that expired in Pi's RPC layer.
     ///
     /// The production QuestionView owns prompt stashing/restoration, so this
@@ -2398,7 +3146,7 @@ impl AppView {
             .as_ref()
             .is_some_and(|layout| layout.overlay);
         let mut widgets_above_editor = Vec::new();
-        append_external_widgets(
+        let remote_tui_inline_offset = append_external_widgets(
             &mut widgets_above_editor,
             &self.external_ui.widgets,
             ExternalWidgetPlacement::AboveEditor,
@@ -2417,13 +3165,16 @@ impl AppView {
             })
             .collect::<Vec<_>>();
         let mut widgets_below_editor = Vec::new();
-        append_external_widgets(
+        let _ = append_external_widgets(
             &mut widgets_below_editor,
             &self.external_ui.widgets,
             ExternalWidgetPlacement::BelowEditor,
             remote_tui_overlay,
         );
         let global_shortcuts_enabled = self.external_ui.extension_shortcuts.is_global_enabled();
+        // Clone before borrowing `self.agents` mutably in the projection loop:
+        // reading `self.external_ui` inside that closure is a borrow conflict.
+        let working_message = self.external_ui.working_message.clone();
         let mut extension_shortcuts = self
             .external_ui
             .extension_shortcuts
@@ -2443,6 +3194,7 @@ impl AppView {
             .map(|widget| widget.lines.as_slice())
             .unwrap_or(&[]);
         let remote_tui_layout = self.external_ui.remote_tui_layout.clone();
+        let remote_tui_image = self.external_ui.remote_tui_image.clone();
         self.agents.values_mut().fold(false, |changed, agent| {
             agent
                 .pi_extension_shortcuts
@@ -2451,8 +3203,12 @@ impl AppView {
                 &widgets_above_editor,
                 &widgets_below_editor,
                 &statuses,
+                remote_tui_inline_offset,
+                working_message.as_deref(),
             ) || changed;
-            agent.set_remote_tui_surface(remote_tui_lines, remote_tui_layout.clone()) || changed
+            let changed = agent.set_remote_tui_surface(remote_tui_lines, remote_tui_layout.clone())
+                || changed;
+            agent.set_remote_tui_image(remote_tui_image.clone()) || changed
         })
     }
     /// Insert or replace a leader roster entry, keyed by `session_id`.
@@ -2626,6 +3382,54 @@ impl AppView {
             agent.prompt.set_compact(derived);
         }
     }
+    fn note_terminal_resize(&mut self, rows: u16) {
+        for agent in self.agents.values_mut() {
+            agent.note_terminal_resize();
+            for child in agent.subagent_views.values_mut() {
+                child.note_terminal_resize();
+            }
+        }
+        self.last_known_terminal_rows = rows;
+        self.apply_effective_compact();
+    }
+
+    pub(super) fn has_remote_tui_component(&self) -> bool {
+        self.active_agent().is_some_and(|agent| agent.pi_remote_tui.is_open())
+            || self.external_ui.remote_tui_id.is_some()
+    }
+
+    pub(super) fn sync_remote_tui_viewport(&mut self, cols: u16, rows: u16) -> bool {
+        if cols == 0 || rows == 0 {
+            return false;
+        }
+        if let Some(agent) = self.active_agent_mut()
+            && agent.pi_remote_tui.is_open()
+            && let Some(session_id) = agent.session.session_id.clone()
+        {
+            if agent.pi_remote_tui.viewport == Some((cols, rows)) {
+                return false;
+            }
+            agent.pi_remote_tui.viewport = Some((cols, rows));
+            self.note_terminal_resize(rows);
+            self.pending_effects.push(crate::app::actions::Effect::PiUiInput {
+                session_id,
+                method: "pi/ui/remote_tui/resize",
+                params: serde_json::json!({ "cols": cols, "rows": rows }),
+            });
+            return true;
+        }
+        if (!self.external_agent && self.external_ui.remote_tui_id.is_none())
+            || self.external_ui.remote_tui_viewport == Some((cols, rows))
+        {
+            return false;
+        }
+        self.external_ui.remote_tui_viewport = Some((cols, rows));
+        self.note_terminal_resize(rows);
+        self.pending_effects
+            .push(crate::app::actions::Effect::RemoteTuiResize { cols, rows });
+        true
+    }
+
     /// Viewport height (rows) of the surface a scroll would move.
     /// That is the active agent's (or its fullscreen subagent's) scrollback pane, as measured at the last draw.
     /// 0 means unknown (welcome/dashboard views), which keeps the trackpad per-flush cap at its floor.
@@ -2687,6 +3491,19 @@ impl AppView {
     }
     /// Route a scroll delta to the active view.
     fn dispatch_scroll(&mut self, lines: i32, column: u16, row: u16) {
+        // Never let accumulated trackpad/wheel scroll leak into the underlying
+        // scrollback while a Remote TUI overlay (e.g. TS `/resume` or `/tree`)
+        // owns the screen.
+        if self.external_agent
+            && self.external_ui.remote_tui_id.is_some()
+            && self
+                .external_ui
+                .remote_tui_layout
+                .as_ref()
+                .is_some_and(|layout| layout.overlay)
+        {
+            return;
+        }
         match self.active_view {
             ActiveView::Agent(id) => {
                 if let Some(agent) = self.agents.get_mut(&id) {
@@ -2803,8 +3620,11 @@ impl AppView {
                 }
                 Event::Key(key) => crate::app::pi_remote_tui::key_sequence(key)
                     .map(|data| input("pi/ui/remote_tui/input", serde_json::json!({ "id": id, "data": data }))),
-                // Unsupported keys and clicks must not edit the hidden prompt; resize and focus go on.
-                Event::Mouse(_) | Event::Paste(_) => None,
+                Event::Mouse(mouse) => agent.remote_tui_rect
+                    .and_then(|rect| agent.pi_remote_tui.mouse_payload(rect, mouse))
+                    .map(|event| input("pi/ui/remote_tui/mouse", serde_json::json!({ "id": id, "event": event }))),
+                // Unsupported inputs must not edit the hidden prompt. Resize and focus go on.
+                Event::Paste(_) => None,
                 _ => return None,
             };
             self.pending_effects.extend(effect);
@@ -2837,6 +3657,12 @@ impl AppView {
         );
         let normalized = self.keyboard_normalizer.rescue(ev);
         let ev: &Event = &normalized;
+        if let Event::Resize(cols, rows) = ev
+            && (!self.external_agent || (*cols > 0 && *rows > 0))
+            && !self.sync_remote_tui_viewport(*cols, *rows)
+        {
+            self.note_terminal_resize(*rows);
+        }
         let key_event = match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => Some(k),
             _ => None,
@@ -2900,6 +3726,120 @@ impl AppView {
             }
             self.last_known_terminal_rows = *rows;
             self.apply_effective_compact();
+        }
+        // Native dialogs opened by a remote component temporarily own input.
+        let native_dialog = self.active_agent().is_some_and(|agent| {
+            agent.active_modal.is_some()
+                || agent
+                    .question_view
+                    .as_ref()
+                    .is_some_and(|q| q.is_pi_extension_ui())
+        });
+        // Contextual `@mention` provider shortcut (e.g. `@session` → Ctrl+O):
+        // takes priority while the `@` dropdown is visible so extensions can open
+        // rich Remote TUI pickers without hardcoding provider kinds in Rust.
+        if self.external_agent
+            && self.external_ui.remote_tui_id.is_none()
+            && !native_dialog
+            && let Some(key) = key_event
+            && let Some(agent) = self.active_agent()
+            && agent.active_pane == crate::views::agent::ActivePane::Prompt
+            && agent.prompt.file_search_visible()
+            && let Some((kind, action, query)) = agent.prompt.file_search.active_mention_action()
+            && crate::app::extension_shortcuts::key_id_matches_event(&action.key, key)
+        {
+            let kind_owned = kind.to_owned();
+            let command_owned = action.command.clone();
+            self.pending_effects
+                .push(crate::app::actions::Effect::MentionAction {
+                    kind: kind_owned,
+                    command: command_owned,
+                    query,
+                });
+            return InputOutcome::Changed;
+        }
+        // Global shortcuts must not steal a modal component's letter actions.
+        if self.external_agent
+            && self.external_ui.remote_tui_id.is_none()
+            && !native_dialog
+            && let Some(key) = key_event
+        {
+            if let Some(shortcut_key) = self.external_ui.extension_shortcuts.match_key(key) {
+                let key_owned = shortcut_key.to_string();
+                tracing::debug!(key = %key_owned, "extension shortcut matched");
+                // Brief toast so match failures are distinguishable from dispatch failures.
+                self.show_toast(&format!("Shortcut: {key_owned}"));
+                self.pending_effects
+                    .push(crate::app::actions::Effect::ShortcutDispatch { key: key_owned });
+                return InputOutcome::Changed;
+            }
+        }
+        // Experimental Remote TUI: when a remote component session is open,
+        // forward keys to the Pi process host instead of editing the prompt.
+        if self.external_agent
+            && !native_dialog
+            && let Some(id) = self.external_ui.remote_tui_id.clone()
+        {
+            if let Event::Mouse(mouse) = ev {
+                if let Some(event) = self.remote_tui_mouse_event(&id, mouse) {
+                    self.pending_effects
+                        .push(crate::app::actions::Effect::RemoteTuiMouse { id, event });
+                    return InputOutcome::Changed;
+                }
+                // When a Remote TUI overlay owns the screen, absorb unhandled
+                // mouse events (such as macOS trackpad ScrollLeft/ScrollRight
+                // emitted alongside vertical scroll) so they never fall through
+                // to the underlying Rust scrollback or hover state.
+                if self
+                    .external_ui
+                    .remote_tui_layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.overlay)
+                {
+                    return InputOutcome::Unchanged;
+                }
+            }
+            // Bracketed paste: forward as a Pi-TUI paste sequence so remote
+            // input components treat it as a paste (newlines insert instead
+            // of submitting). Without this, Event::Paste falls through to the
+            // local prompt editor.
+            if let Event::Paste(text) = ev
+                && !text.is_empty()
+            {
+                let data = format!("\u{001b}[200~{}\u{001b}[201~", text);
+                self.pending_effects
+                    .push(crate::app::actions::Effect::RemoteTuiInput { id, data });
+                return InputOutcome::Changed;
+            }
+            if let Some(key) = remote_key_event {
+                if key.code == KeyCode::Esc
+                    && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    && key.kind == KeyEventKind::Press
+                {
+                    // Explicit escape hatch; ordinary Esc belongs to the component
+                    // (back from details, cancel a split, then close the root).
+                    self.pending_effects
+                        .push(crate::app::actions::Effect::RemoteTuiCancel { id });
+                    self.external_ui.remote_tui_id = None;
+                    self.external_ui.remote_tui_layout = None;
+                    self.external_ui.remote_tui_image = None;
+                    self.external_ui.remote_tui_mouse_gesture = None;
+                    self.external_ui.remote_tui_overlays.clear();
+                    self.external_ui.widgets.remove("remote_tui");
+                    self.refresh_external_ui_surface();
+                    return InputOutcome::Changed;
+                }
+                if let Some(data) = Self::remote_tui_key_sequence(key) {
+                    self.pending_effects
+                        .push(crate::app::actions::Effect::RemoteTuiInput { id, data });
+                    return InputOutcome::Changed;
+                }
+            }
+            // Even an unsupported key or mouse click must not edit the hidden
+            // composer. Resize/focus events still reach the normal host path.
+            if matches!(ev, Event::Key(_) | Event::Paste(_)) {
+                return InputOutcome::Changed;
+            }
         }
         if let Some(key) = key_event
             && let Some(pending) = &self.pending_action
@@ -3047,6 +3987,7 @@ impl AppView {
                     sp_entries_query: &self.session_picker_entries_query,
                     has_claude_import: self.has_claude_import,
                     import_claude_modal: &mut self.import_claude_modal,
+                    omp_shell_install_modal: &self.omp_shell_install_modal,
                     welcome_doc_viewer: &mut self.welcome_doc_viewer,
                     changelog_markdown: &self.changelog_markdown,
                     show_changelog_action: self.welcome_show_changelog_action,
@@ -3234,6 +4175,24 @@ impl AppView {
                             mouse.column,
                             mouse.row,
                         ));
+                    }
+                    return InputOutcome::Unchanged;
+                }
+                if let Some(modal) = self.omp_shell_install_modal.as_ref() {
+                    use crate::views::omp_shell_install_modal::OmpShellInstallOutcome;
+                    if let Event::Key(key) = ev {
+                        if key.kind == KeyEventKind::Release {
+                            return InputOutcome::Unchanged;
+                        }
+                        return match modal.handle_key(key) {
+                            OmpShellInstallOutcome::Cancel => {
+                                InputOutcome::Action(Action::OmpShellInstallCancel)
+                            }
+                            OmpShellInstallOutcome::Retry => {
+                                InputOutcome::Action(Action::OmpShellInstallRetry)
+                            }
+                            OmpShellInstallOutcome::Unchanged => InputOutcome::Unchanged,
+                        };
                     }
                     return InputOutcome::Unchanged;
                 }
@@ -3792,6 +4751,8 @@ struct WelcomeInputCtx<'a> {
     sp_entries_query: &'a Option<String>,
     has_claude_import: bool,
     import_claude_modal: &'a mut Option<crate::views::import_claude_modal::ImportClaudeModalState>,
+    omp_shell_install_modal:
+        &'a Option<crate::views::omp_shell_install_modal::OmpShellInstallModalState>,
     welcome_doc_viewer: &'a mut Option<crate::views::modal::ActiveModal>,
     changelog_markdown: &'a Option<String>,
     /// Whether the welcome menu currently includes a "Changelog" row (above Quit), so index-to-action mapping accounts for it.
@@ -3827,6 +4788,24 @@ struct WelcomeInputCtx<'a> {
 }
 /// Welcome view input: overlays first, then composer, then the menu.
 fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutcome {
+    if let Some(modal) = ctx.omp_shell_install_modal.as_ref() {
+        use crate::views::omp_shell_install_modal::OmpShellInstallOutcome;
+        if let Event::Key(key) = ev {
+            if key.kind == crossterm::event::KeyEventKind::Release {
+                return InputOutcome::Unchanged;
+            }
+            return match modal.handle_key(key) {
+                OmpShellInstallOutcome::Cancel => {
+                    InputOutcome::Action(Action::OmpShellInstallCancel)
+                }
+                OmpShellInstallOutcome::Retry => {
+                    InputOutcome::Action(Action::OmpShellInstallRetry)
+                }
+                OmpShellInstallOutcome::Unchanged => InputOutcome::Unchanged,
+            };
+        }
+        return InputOutcome::Unchanged;
+    }
     if let Some(modal) = ctx.import_claude_modal.as_mut() {
         use crate::views::import_claude_modal::ImportClaudeModalOutcome;
         let outcome_to_input = |o: ImportClaudeModalOutcome| match o {
@@ -4384,7 +5363,11 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                 });
             }
             if key!(F(3)).matches(key) {
-                return InputOutcome::Action(Action::FetchSessionList);
+                return InputOutcome::Action(if ctx.external_agent {
+                    Action::ShowSessionPicker
+                } else {
+                    Action::FetchSessionList
+                });
             }
             if ctx.registry.matches_id(ActionId::CommandPalette, key)
                 && !crate::input::key::is_text_input_key(key)
@@ -5421,6 +6404,30 @@ impl AppView {
                                     compact,
                                 );
                             }
+                            self.welcome_remote_tui_rect = if self.external_ui.remote_tui_id.is_some()
+                                && let Some(layout) = self
+                                    .external_ui
+                                    .remote_tui_layout
+                                    .as_ref()
+                                    .filter(|l| l.overlay)
+                            {
+                                let lines = self
+                                    .external_ui
+                                    .widgets
+                                    .get("remote_tui")
+                                    .map(|w| w.lines.as_slice())
+                                    .unwrap_or(&[]);
+                                let theme = crate::theme::Theme::current();
+                                crate::app::agent_view::render_remote_tui_overlay_surface(
+                                    view_area,
+                                    f.buffer_mut(),
+                                    lines,
+                                    layout,
+                                    &theme,
+                                )
+                            } else {
+                                None
+                            };
                             if let Some(fps) = &fps_overlay {
                                 fps.render(full_area, f.buffer_mut());
                             }
@@ -5435,7 +6442,7 @@ impl AppView {
                                 panel.render(full_area, f.buffer_mut());
                             }
                             let has_cloud_modal = false;
-                            let has_remote_modal = false;
+                            let has_remote_modal = self.welcome_remote_tui_rect.is_some();
                             let cursor =
                                 if has_cloud_modal || has_remote_modal || self.tutorial.is_some() {
                                     None
@@ -5569,6 +6576,10 @@ impl AppView {
                                             .workspace_dashboard_enabled,
                                         esc_owned_before_agent,
                                         overlay_header,
+                                        timeline: Some((
+                                            &self.timeline_contents,
+                                            self.timeline_host.as_deref(),
+                                        )),
                                         overlay_stop_label: None,
                                     },
                                 );
@@ -5782,6 +6793,13 @@ impl AppView {
                 (None, Self::merge_escapes(notif_escapes, None))
             },
         );
+        if let Some((session_id, mut request)) = self.active_agent_mut().and_then(|agent| {
+            let session_id = agent.session.session_id.clone()?;
+            agent.timeline_request.take().map(|request| (session_id, request))
+        }) {
+            request["sessionId"] = session_id.0.to_string().into();
+            super::effects::send_timeline_message(&self.acp_tx, request);
+        }
         if let Some(started) = fps_frame_started {
             self.fps_hud.record(started.elapsed());
         }
@@ -5908,6 +6926,7 @@ impl AppView {
         let cloud_modal_open = false;
         matches!(self.active_view, ActiveView::Agent(id) if self.agents.get(&id).is_some_and(|a| a.extensions_modal.is_some() || a.active_modal.is_some()))
             || self.import_claude_modal.is_some()
+            || self.omp_shell_install_modal.is_some()
             || self.new_worktree_dialog.is_some()
             || self.welcome_doc_viewer.is_some()
             || self.tutorial.is_some()
@@ -6366,6 +7385,13 @@ impl AppView {
         if scroll_update.lines != 0
             && let Some((col, row)) = self.last_scroll_pos
             && !self.is_scroll_blocking_modal_open()
+            && !(self.external_agent
+                && self.external_ui.remote_tui_id.is_some()
+                && self
+                    .external_ui
+                    .remote_tui_layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.overlay))
         {
             self.dispatch_scroll(scroll_update.lines, col, row);
             needs_redraw = true;
@@ -6464,6 +7490,9 @@ impl AppView {
             {
                 let is_running = task.status == crate::app::agent::BgTaskStatus::Running;
                 needs_redraw |= viewer.tick_bg_task(&task.stdout, is_running);
+            } else if viewer.kind == crate::views::block_viewer::ViewerKind::PlainText {
+                // Standalone plain-text / image-path modals use sentinel EntryId(0)
+                // and are not backed by a live scrollback entry (mirrors render.rs).
             } else if let Some(entry) = agent.scrollback.get_by_id(viewer.entry_id) {
                 needs_redraw |= viewer.tick(entry);
             } else {
@@ -6486,6 +7515,13 @@ impl AppView {
     }
     fn view_tick_demand(&self) -> TickDemand {
         if self.pending_action.is_some() {
+            return TickDemand::Fast;
+        }
+        if self
+            .omp_shell_install_modal
+            .as_ref()
+            .is_some_and(|modal| modal.is_in_progress())
+        {
             return TickDemand::Fast;
         }
         if self.minimal_state.needs_frames() {
@@ -6690,6 +7726,53 @@ impl AppView {
                 .get_or_insert_with(String::new)
                 .push_str(&esc);
         }
+        if self.notification_service.wants_program_resume() {
+            self.notification_service
+                .report_program_resume(self.program_resume_command().as_ref());
+        }
+    }
+
+    /// The command a terminal runs to bring the active session back (OSC 7577), or `None` while it has nothing
+    /// to resume.
+    ///
+    /// Restore the active Pi session through the launcher that owns its storage and transport.
+    fn program_resume_command(&self) -> Option<resume::ProgramResumeCommand> {
+        if !self.is_pi_session() {
+            return None;
+        }
+        let agent = self.active_agent()?;
+        let session_id = agent.session.session_id.as_ref()?.0.as_ref();
+        if session_id.is_empty() {
+            return None;
+        }
+        let cwd = Some(agent.session.cwd.to_string_lossy().into_owned());
+        if matches!(
+            std::env::var(super::GROK_RESUME_CMD_ENV).ok().as_deref(),
+            Some("grok grok-pi" | "grok pi")
+        ) {
+            // The interactive shell defines `grok`. Give it a constant command
+            // and pass the session as an argument, never as shell source.
+            return Some(resume::ProgramResumeCommand {
+                argv: ["/bin/zsh", "-ic", "grok --resume \"$1\"", "grok", session_id]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                cwd,
+            });
+        }
+        let mut argv = vec!["grok-pi".to_owned()];
+        if let Some(dir) = self
+            .session_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            argv.push("--session-dir".to_owned());
+            argv.push(dir.to_owned());
+        }
+        argv.push("--session".to_owned());
+        argv.push(session_id.to_owned());
+        Some(resume::ProgramResumeCommand { argv, cwd })
     }
 }
 #[cfg(test)]

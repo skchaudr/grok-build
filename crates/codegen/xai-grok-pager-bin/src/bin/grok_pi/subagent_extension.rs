@@ -1,16 +1,9 @@
-use anyhow::{Context, Result};
-use std::{
-    fs::{File, create_dir_all},
-    io::Write,
-    path::{Path, PathBuf},
-};
-use tempfile::TempDir;
+use anyhow::Result;
+use std::path::{Path, PathBuf};
 
-/// Materialized pi-grok-subagents extension bundle. The source directory
-/// remains alive for the Pi process lifetime so relative imports between the
-/// authored TypeScript modules continue to resolve.
+/// Materialized pi-grok-subagents extension bundle in a content-addressed cache
+/// directory so `jiti`'s `fsCache` hits across launches.
 pub(super) struct SubagentExtension {
-    _source_dir: TempDir,
     source_path: PathBuf,
 }
 
@@ -20,102 +13,102 @@ impl SubagentExtension {
     }
 }
 
-fn write_source_file(dir: &Path, name: &str, source: &str) -> Result<PathBuf> {
-    let path = dir.join(name);
-    if let Some(parent) = path.parent() {
-        create_dir_all(parent)
-            .with_context(|| format!("create Pi subagent extension module directory for {name}"))?;
-    }
-    let mut file = File::create(&path)
-        .with_context(|| format!("create Pi subagent extension module {name}"))?;
-    file.write_all(source.as_bytes())
-        .with_context(|| format!("write Pi subagent extension module {name}"))?;
-    file.flush()
-        .with_context(|| format!("flush Pi subagent extension module {name}"))?;
-    File::open(&path).and_then(|source| source.sync_all()).ok();
-    Ok(path)
-}
-
-/// Materialize the bundled Pi child-session lifecycle owner as a standalone
-/// extension. The source remains a TypeScript Pi extension; this wrapper only
-/// gives the launched Pi process a durable `.ts` entry path for its lifetime.
-/// Every authored module must be materialized: Pi loads the entry `index.ts`
-/// from the temp directory and resolves its relative imports there.
+/// Materialize the bundled Pi child-session lifecycle owner into a deterministic
+/// content-addressed cache directory so `jiti` reuses compiled output across runs.
 pub(super) fn write_subagent_extension() -> Result<SubagentExtension> {
-    let source_dir = tempfile::Builder::new()
-        .prefix("pi-grok-subagents-")
-        .tempdir()
-        .context("create Pi subagent extension source directory")?;
-    let source_path = write_source_file(
-        source_dir.path(),
-        "index.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/index.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "shared.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/shared.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "definitions.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/definitions.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "config-ui.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/config-ui.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "bridge.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/bridge.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "runtime.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/runtime.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "tools-v1.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/tools-v1.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "teams.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/teams.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "v2.ts",
-        include_str!("../../../../../../extensions/pi-grok-subagents/v2.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "skills/multi-agent-proactive/SKILL.md",
-        include_str!(
-            "../../../../../../extensions/pi-grok-subagents/skills/multi-agent-proactive/SKILL.md"
-        ),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "teams/research.json",
-        include_str!("../../../../../../extensions/pi-grok-subagents/teams/research.json"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "teams/implementation.json",
-        include_str!("../../../../../../extensions/pi-grok-subagents/teams/implementation.json"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "teams/review.json",
-        include_str!("../../../../../../extensions/pi-grok-subagents/teams/review.json"),
+    let root = super::tui_kit::materialize_cached_bundle(
+        "pi-grok-subagents",
+        &[
+            (
+                "index.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/index.ts"),
+            ),
+            (
+                "shared.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/shared.ts"),
+            ),
+            (
+                "definitions.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/definitions.ts"),
+            ),
+            (
+                "config-ui.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/config-ui.ts"),
+            ),
+            (
+                "ui-primitives.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/ui-primitives.ts"),
+            ),
+            (
+                "runtime-settings.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/runtime-settings.ts"),
+            ),
+            (
+                "control-center.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/control-center.ts"),
+            ),
+            (
+                "bridge.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/bridge.ts"),
+            ),
+            (
+                "runtime.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/runtime.ts"),
+            ),
+            (
+                "fork.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/fork.ts"),
+            ),
+            (
+                "tools-v1.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/tools-v1.ts"),
+            ),
+            (
+                "teams.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/teams.ts"),
+            ),
+            (
+                "thinking.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/thinking.ts"),
+            ),
+            (
+                "team-ui.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/team-ui.ts"),
+            ),
+            (
+                "v2.ts",
+                include_str!("../../../../../../extensions/pi-grok-subagents/v2.ts"),
+            ),
+            (
+                "skills/multi-agent-proactive/SKILL.md",
+                include_str!(
+                    "../../../../../../extensions/pi-grok-subagents/skills/multi-agent-proactive/SKILL.md"
+                ),
+            ),
+            (
+                "skills/multitask/SKILL.md",
+                include_str!(
+                    "../../../../../../extensions/pi-grok-subagents/skills/multitask/SKILL.md"
+                ),
+            ),
+            (
+                "teams/research.json",
+                include_str!("../../../../../../extensions/pi-grok-subagents/teams/research.json"),
+            ),
+            (
+                "teams/implementation.json",
+                include_str!(
+                    "../../../../../../extensions/pi-grok-subagents/teams/implementation.json"
+                ),
+            ),
+            (
+                "teams/review.json",
+                include_str!("../../../../../../extensions/pi-grok-subagents/teams/review.json"),
+            ),
+        ],
     )?;
     Ok(SubagentExtension {
-        _source_dir: source_dir,
-        source_path,
+        source_path: root.join("index.ts"),
     })
 }
 
@@ -189,6 +182,28 @@ mod tests {
     }
 
     #[test]
+    fn subagent_extension_materializes_every_bundled_skill() {
+        let extension = write_subagent_extension().expect("write extension");
+        let dir = extension.source_path().parent().expect("source dir");
+        let authored = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../extensions/pi-grok-subagents/skills");
+        for entry in std::fs::read_dir(authored).expect("authored skills") {
+            let entry = entry.expect("skill entry");
+            let source = entry.path().join("SKILL.md");
+            if !source.is_file() {
+                continue;
+            }
+            let bundled = dir.join("skills").join(entry.file_name()).join("SKILL.md");
+            assert_eq!(
+                std::fs::read_to_string(&source).expect("authored skill"),
+                std::fs::read_to_string(&bundled)
+                    .unwrap_or_else(|_| panic!("missing bundled skill {}", bundled.display())),
+                "bundled skill must match its authored content"
+            );
+        }
+    }
+
+    #[test]
     fn subagent_extension_source_is_a_loadable_typescript_module() {
         let extension = write_subagent_extension().expect("write extension");
         let dir = extension.source_path().parent().expect("source dir");
@@ -198,7 +213,9 @@ mod tests {
         let index = read("index.ts");
         let shared = read("shared.ts");
         let config_ui = read("config-ui.ts");
+        let control_center = read("control-center.ts");
         let bridge = read("bridge.ts");
+        let fork = read("fork.ts");
         let runtime = read("runtime.ts");
         let tools_v1 = read("tools-v1.ts");
         let teams = read("teams.ts");
@@ -232,10 +249,20 @@ mod tests {
         assert!(tools_v1.contains("__pi_grok_subagent_cancel"));
         assert!(shared.contains("__pi_grok_subagent_replay"));
         assert!(tools_v1.contains("pi.registerCommand(\"subagents\""));
+        assert!(tools_v1.contains("pi.registerCommand(\"subagent-control\""));
+        assert!(control_center.contains("openSubagentControlCenter"));
         assert!(config_ui.contains("PI_GROK_SUBAGENT_EXTENSION_CATALOG"));
+        assert!(fork.contains("createForkedChildSessionManager"));
+        assert!(fork.contains("isHostSingletonBridgeExtension"));
+        assert!(runtime.contains("createForkedChildSessionManager"));
         assert!(runtime.contains("noExtensions: true"));
-        assert!(runtime.contains("noSkills: true"));
-        assert!(runtime.contains("additionalExtensionPaths: definition?.extensions ?? []"));
+        assert!(runtime.contains("noSkills: definition?.inheritSkills === false"));
+        assert!(runtime.contains("noContextFiles: definition?.inheritContext === false"));
+        assert!(runtime.contains("additionalExtensionPaths: [...defaultSubagentExtensions(), ...(definition?.extensions ?? [])]"));
+        // Children load no auto-discovered extensions, so the search extension the
+        // operator installed for the root session must be added explicitly.
+        assert!(runtime.contains("\"@ff-labs\", \"pi-fff\""));
+        assert!(runtime.contains("function defaultSubagentExtensions"));
         assert!(runtime.contains("additionalSkillPaths: definition?.skills ?? []"));
         assert!(runtime.contains("customTools"));
         assert!(v2.contains("pi-grok-team-message/v2"));

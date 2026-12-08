@@ -389,6 +389,7 @@ impl MvpAgent {
                 .map(|h| crate::session::agent_mcp::mcp_servers_for_fork(&h.mcp_servers))
                 .unwrap_or_default(),
             managed_mcp_state: self.managed_mcp_cache.clone(),
+            #[cfg(feature = "stock-mcp")]
             parent_mcp_pool: None,
             parent_tool_definitions: None,
             parent_skills: None,

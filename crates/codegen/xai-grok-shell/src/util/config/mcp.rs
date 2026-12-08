@@ -17,6 +17,17 @@ use xai_grok_config::mcp_servers::{
     load_mcp_preferences_from, mcp_preferences_path,
 };
 pub use xai_grok_config_types::{McpConfig, RelaySyncConfig};
+
+pub fn mcp_server_name(s: &acp::McpServer) -> &str {
+    match s {
+        acp::McpServer::Http(acp::McpServerHttp { name, .. })
+        | acp::McpServer::Sse(acp::McpServerSse { name, .. })
+        | acp::McpServer::Stdio(acp::McpServerStdio { name, .. }) => name,
+        // TODO(acp-0.10): `McpServer` is #[non_exhaustive].
+        _ => "",
+    }
+}
+// MCP server config value types moved to `xai-grok-config-types`; the re-export keeps `crate::util::config::*` paths working
 pub use xai_grok_config_types::{
     McpJsonOAuthBlock, McpPreferenceSource, McpPreferencesFile, McpServerConfig,
     McpServerConfigProblem, McpServerPreferences, McpServerProblemSeverity,
@@ -784,6 +795,8 @@ pub async fn delete_mcp_server_config_at(
     })
     .await?;
 
+    // Stock Grok OAuth credentials belong to stock MCP, not Pi's disk config.
+    #[cfg(feature = "stock-mcp")]
     if wrote
         && let Ok(mut cred_store) = xai_grok_mcp::credentials::McpCredentialStore::load_default()
     {
@@ -818,9 +831,10 @@ pub(crate) fn load_mcp_server_problems_with_project(
     )
 }
 
-/// Excludes gateway connectors (`managed_gateway:…`), which the `/mcps` Space disables through
-/// `disabled_mcp_tools.__managed_gateway_connectors`. A `grok_com_*` name is known only when a
-/// definition declares it, not by its prefix.
+/// Names `grok mcp enable`/`disable` may target. Covers user/project TOML (including setup-required/invalid entries that session merge drops) and the user `disabled_mcp_servers` list.
+/// Also covers compat JSON (`.mcp.json`, Claude, Cursor) and **plugin** MCP servers (same discovery as doctor/`/mcps`).
+/// Does **not** include gateway connectors (`managed_gateway:…`); those use `disabled_mcp_tools.__managed_gateway_connectors` via the `/mcps` Space. `grok_com_*` is known only when a TOML / disabled / compat / plugin definition exists, not by prefix.
+#[cfg(feature = "stock-mcp")]
 pub fn cli_known_mcp_server_names(cwd: &std::path::Path) -> std::collections::HashSet<String> {
     let mut names = disabled_mcp_server_names(cwd);
     // The merge drops setup-required and invalid entries, which `mcp list` still shows
@@ -833,7 +847,7 @@ pub fn cli_known_mcp_server_names(cwd: &std::path::Path) -> std::collections::Ha
         Some(&registry),
         &compat,
     ) {
-        let name = crate::session::managed_mcp::mcp_server_name(&server);
+        let name = mcp_server_name(&server);
         if !name.is_empty() {
             names.insert(name.to_string());
         }

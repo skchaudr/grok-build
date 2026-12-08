@@ -221,13 +221,15 @@ pub(crate) async fn spawn_session_actor(
     credentials: xai_chat_state::Credentials,
     auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
     auth_manager: Option<Arc<AuthManager>>,
-    attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback>,
+    attribution_callback: Option<xai_grok_sampling_types::SharedAttributionCallback>,
     mut tool_context: ToolContext,
     mcp_servers: Vec<acp::McpServer>,
     initial_client_mcp_servers: Vec<acp::McpServer>,
     mcp_meta_config_map: McpMetaConfigMap,
-    parent_mcp_pool: Option<crate::session::mcp_servers::SharedMcpPool>,
-    acp_mcp_servers: Vec<crate::session::mcp_servers::AcpServerEntry>,
+    #[cfg(feature = "stock-mcp")] parent_mcp_pool: Option<
+        crate::session::mcp_servers::SharedMcpPool,
+    >,
+    acp_mcp_servers: Vec<xai_grok_config_types::AcpServerEntry>,
     support_permission: bool,
     telemetry_enabled: bool,
     auto_update: Option<bool>,
@@ -285,7 +287,7 @@ pub(crate) async fn spawn_session_actor(
     inference_idle_timeout_secs: u64,
     max_retries: Option<u32>,
     subagent_rate_limit_max_attempts: u32,
-    web_search_sampling_config: Option<xai_grok_sampler::SamplerConfig>,
+    web_search_sampling_config: Option<xai_grok_sampling_types::SamplerConfig>,
     web_fetch_config: xai_grok_tools::implementations::grok_build::web_fetch::WebFetchConfig,
     image_gen_config: xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig,
     video_gen_config: xai_grok_tools::implementations::grok_build::video_gen::VideoGenConfig,
@@ -1250,6 +1252,7 @@ pub(crate) async fn spawn_session_actor(
         blocking_wait_depth: tool_context.blocking_wait_depth.clone(),
         respect_gitignore,
         path_not_found_hints,
+        #[cfg(feature = "stock-mcp")]
         mcp_state: mcp_state.clone(),
         managed_gateway_tool_client: managed_gateway_tool_client.clone(),
         is_non_interactive: startup_hints.non_interactive,
@@ -1330,7 +1333,7 @@ pub(crate) async fn spawn_session_actor(
                 },
                 mcp_server_names: mcp_servers
                     .iter()
-                    .map(|s| mcp_server_name(s).to_owned())
+                    .map(|s| crate::session::managed_mcp::mcp_server_name(s).to_owned())
                     .collect(),
                 lsp_server_names: tool_context.lsp_server_names.clone(),
                 memory_enabled: memory_config.as_ref().is_some_and(|config| config.enabled),
@@ -1718,7 +1721,13 @@ pub(crate) async fn spawn_session_actor(
                     tracing::info!(event = name, %fields, "workflow telemetry");
                 }
             }),
-            cmd_tx.clone(),
+            Some(Arc::new({
+                let cmd_tx = cmd_tx.clone();
+                move |run_id, revision| {
+                    let _ =
+                        cmd_tx.send(SessionCommand::WorkflowCompletionTurn { run_id, revision });
+                }
+            })),
             std::collections::HashMap::new(),
             workflow_max_concurrent_agents,
             task_model_selection,
@@ -1831,6 +1840,7 @@ pub(crate) async fn spawn_session_actor(
         permissions,
         tool_context,
         deny_read_globs,
+        #[cfg(feature = "stock-mcp")]
         mcp_state: mcp_state.clone(),
         mcp_strategy: std::cell::Cell::new(mcp_strategy),
         initial_client_mcp_servers: std::cell::RefCell::new(initial_client_mcp_servers.clone()),
@@ -2034,20 +2044,27 @@ pub(crate) async fn spawn_session_actor(
         goal_classifier_in_flight: std::sync::atomic::AtomicBool::new(false),
         managed_mcp_handle,
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
+        #[cfg(feature = "stock-mcp")]
         mcp_announcements: Mutex::new(
             persisted_announcement_state
                 .map(crate::session::announcement_state::McpAnnounced::from_persisted)
                 .unwrap_or_default(),
         ),
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_mode: McpReminderMode::from_env(),
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        #[cfg(feature = "stock-mcp")]
         mcp_connecting_reminder_injected: std::cell::Cell::new(false),
+        #[cfg(feature = "stock-mcp")]
         mcp_refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
         user_input_generation: std::sync::atomic::AtomicU64::new(0),
         laziness_debug_log: laziness_debug_log.map(|p| std::sync::Arc::from(p.as_path())),
         last_live_orphan_reconcile: std::cell::Cell::new(None),
         deferred_prefix: DeferredPrefix::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_startup_waits: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_init_tasks: Default::default(),
         vcs_root,
         extension_registry: session_extension_registry(weak.clone()),
@@ -2557,13 +2574,15 @@ pub(crate) async fn spawn_session_on_thread(
     credentials: xai_chat_state::Credentials,
     auth_method_id: crate::agent::auth_method::SharedAuthMethodId,
     auth_manager: Option<Arc<AuthManager>>,
-    attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback>,
+    attribution_callback: Option<xai_grok_sampling_types::SharedAttributionCallback>,
     tool_context: ToolContext,
     mcp_servers: Vec<acp::McpServer>,
     initial_client_mcp_servers: Vec<acp::McpServer>,
     mcp_meta_config_map: McpMetaConfigMap,
-    parent_mcp_pool: Option<crate::session::mcp_servers::SharedMcpPool>,
-    acp_mcp_servers: Vec<crate::session::mcp_servers::AcpServerEntry>,
+    #[cfg(feature = "stock-mcp")] parent_mcp_pool: Option<
+        crate::session::mcp_servers::SharedMcpPool,
+    >,
+    acp_mcp_servers: Vec<xai_grok_config_types::AcpServerEntry>,
     support_permission: bool,
     telemetry_enabled: bool,
     auto_update: Option<bool>,
@@ -2619,7 +2638,7 @@ pub(crate) async fn spawn_session_on_thread(
     inference_idle_timeout_secs: u64,
     max_retries: Option<u32>,
     subagent_rate_limit_max_attempts: u32,
-    web_search_sampling_config: Option<xai_grok_sampler::SamplerConfig>,
+    web_search_sampling_config: Option<xai_grok_sampling_types::SamplerConfig>,
     web_fetch_config: xai_grok_tools::implementations::grok_build::web_fetch::WebFetchConfig,
     image_gen_config: xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig,
     video_gen_config: xai_grok_tools::implementations::grok_build::video_gen::VideoGenConfig,
@@ -2776,6 +2795,7 @@ pub(crate) async fn spawn_session_on_thread(
                     mcp_servers,
                     initial_client_mcp_servers,
                     mcp_meta_config_map,
+                    #[cfg(feature = "stock-mcp")]
                     parent_mcp_pool,
                     acp_mcp_servers,
                     support_permission,
@@ -2921,10 +2941,12 @@ pub(crate) async fn spawn_session_on_thread(
     Ok((init, SessionThread { join_handle }))
 }
 /// Production [`crate::session::mcp_restart::RestartActions`] impl, captured by the dispatcher task when `mcp.auto_restart=true`.
+#[cfg(feature = "stock-mcp")]
 pub(crate) struct SessionRestartActions {
     session: Arc<SessionActor>,
     shutdown: crate::session::mcp_dispatcher::SharedShutdownState,
 }
+#[cfg(feature = "stock-mcp")]
 impl SessionRestartActions {
     pub(crate) fn new(
         session: Arc<SessionActor>,
@@ -2933,6 +2955,7 @@ impl SessionRestartActions {
         Self { session, shutdown }
     }
 }
+#[cfg(feature = "stock-mcp")]
 #[async_trait::async_trait(?Send)]
 impl crate::session::mcp_restart::RestartActions for SessionRestartActions {
     #[tracing::instrument(level = "debug", skip_all)]

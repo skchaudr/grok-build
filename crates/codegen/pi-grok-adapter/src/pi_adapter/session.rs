@@ -2,6 +2,43 @@ use super::*;
 use crate::model::PiSessionInfo;
 
 impl PiAgent {
+    /// Resolve a Pi session ID to its local JSONL file path.
+    ///
+    /// Fast-paths through the in-memory `session_paths` map; on a miss (for
+    /// example when the TS `/resume` overlay picks a session directly from PSM
+    /// SQLite without first invoking Rust's `publish_session_catalog`), lazily
+    /// hydrates `session_paths` from PSM's global index and falls back to
+    /// scanning the local session directory.
+    pub(super) async fn resolve_session_path(&self, session_id: &str) -> Option<PathBuf> {
+        if let Some(path) = self.state.borrow().session_paths.get(session_id).cloned() {
+            return Some(path);
+        }
+        let session_dir = {
+            let state = self.state.borrow();
+            catalog_session_dir(&state.bootstrap.state, &state.session_dir)
+        };
+        let target_id = session_id.to_owned();
+        let discovered = tokio::task::spawn_blocking(move || {
+            // Fast O(1) indexed point lookup in PSM `sessions.db` or fallback
+            // `sessions-lite.db` before scanning local JSONL files on disk.
+            if let Some(found) = crate::psm_session_catalog::resolve_session_path(&target_id) {
+                let mut paths = HashMap::with_capacity(1);
+                paths.insert(target_id, PathBuf::from(found));
+                return paths;
+            }
+            let mut paths = HashMap::new();
+            for session in scan_local_sessions(&session_dir) {
+                paths.entry(session.id).or_insert(session.path);
+            }
+            paths
+        })
+        .await
+        .unwrap_or_default();
+        let mut state = self.state.borrow_mut();
+        state.session_paths.extend(discovered);
+        state.session_paths.get(session_id).cloned()
+    }
+
     /// Publish Pi's local session catalog for Grok's existing native picker.
     ///
     /// Pi keeps ownership of the JSONL format and of switching; this read-only
@@ -104,34 +141,18 @@ impl PiAgent {
         Ok(result)
     }
 
-    /// Read-only projection of Pi's current entry tree (`get_tree`).
+    /// Read-only projection of Pi's current entry tree.
     ///
-    /// Parse + flatten + drop of the nested Value happen on a large-stack
-    /// worker: long sessions produce trees deep enough to overflow the default
-    /// Tokio worker stack even after serde_json recursion limits are disabled.
+    /// Built from Pi's flat `get_entries` append log rather than `get_tree`:
+    /// Pi's `get_tree` serializes a recursively nested `{entry, children}` graph
+    /// and blows the JS call stack on long linear sessions (a few thousand
+    /// entries), failing the whole request before any payload exists.
     pub(super) async fn fetch_session_tree(&self) -> Result<PiSessionTree> {
-        let (tree, _) = self.fetch_session_tree_with_editor_text(None).await?;
-        Ok(tree)
-    }
-
-    pub(super) async fn fetch_session_tree_with_editor_text(
-        &self,
-        entry_id: Option<&str>,
-    ) -> Result<(PiSessionTree, Option<String>)> {
-        let entry_id = entry_id.map(str::to_owned);
-        let data = self.rpc.request(json!({ "type": "get_tree" })).await?;
-        tokio::task::spawn_blocking(move || {
-            crate::pi_rpc::with_large_stack(move || {
-                let editor_text = entry_id
-                    .as_deref()
-                    .and_then(|entry_id| tree_entry_editor_text(&data, entry_id));
-                let tree = parse_session_tree(&data);
-                drop(data);
-                (tree, editor_text)
-            })
-        })
-        .await
-        .map_err(|error| anyhow!("Pi get_tree worker failed: {error}"))
+        self.refresh_entry_replay_cache().await?;
+        let cache = self.state.borrow().entry_replay_cache.clone();
+        Ok(tokio::task::spawn_blocking(move || cache.session_tree())
+            .await
+            .map_err(|error| anyhow!("Pi session tree worker failed: {error}"))?)
     }
 
     /// Refresh the retained flat entry log. Once a session has been loaded,
@@ -466,6 +487,11 @@ impl PiAgent {
 
     pub(super) async fn emit_goal_updated_from_control(&self, control: &GoalControl) {
         let session_id = self.session_id().0.to_string();
+        // A late old-session bridge notification must not enter the new
+        // session's Pager state, including a late goal_cleared tombstone.
+        if !control.matches_session(&session_id) {
+            return;
+        }
         let payload = {
             let host = self.goal_host.borrow();
             let Some(host) = host.as_ref() else {
@@ -478,9 +504,24 @@ impl PiAgent {
     }
 
     pub(super) async fn refresh_goal_from_disk(&self) -> Option<GoalControl> {
+        let session_id = self.session_id().0.to_string();
         let mut host = self.goal_host.borrow_mut();
         let host = host.as_mut()?;
-        host.load()
+        host.load_for_session(&session_id)
+    }
+
+    /// Called after bootstrap switches and on initial attach. A missing
+    /// current-session goal clears the Pager instead of preserving a prior
+    /// session's stale status chip.
+    pub async fn sync_goal_for_current_session(&self) {
+        if self.goal_host.borrow().is_none() {
+            return;
+        }
+        let control = match self.refresh_goal_from_disk().await {
+            Some(control) => control,
+            None => GoalControl::cleared(self.session_id().0.to_string()),
+        };
+        self.emit_goal_updated_from_control(&control).await;
     }
 
     /// Extension bridge: control file already written; reload + GoalUpdated.
@@ -499,14 +540,37 @@ impl PiAgent {
         if custom_type != Some("pi-grok-goal/v1") {
             return Ok(false);
         }
-        if let Some(control) = self.refresh_goal_from_disk().await {
-            self.emit_goal_updated_from_control(&control).await;
-        } else if let Some(control) = message
+        // Validate the event's original session even when the process control
+        // file has already been overwritten by a newer session switch.
+        let event_control = message
             .get("details")
             .or_else(|| message.get("data"))
             .and_then(|d| d.get("control"))
-            .and_then(|c| serde_json::from_value::<GoalControl>(c.clone()).ok())
+            .and_then(|c| serde_json::from_value::<GoalControl>(c.clone()).ok());
+        let session_id = self.session_id().0.to_string();
+        if let Some(ref control) = event_control
+            && !control.matches_session(&session_id)
         {
+            return Ok(true);
+        }
+        // Tree navigation carries an authoritative branch snapshot. Use its
+        // event payload rather than a file that a later navigation may replace.
+        let tree_restored = message
+            .get("data")
+            .and_then(|data| data.get("event"))
+            .and_then(Value::as_str)
+            == Some("goal_tree_restored");
+        if tree_restored {
+            if let Some(mut control) = event_control {
+                if let Some(host) = self.goal_host.borrow_mut().as_mut() {
+                    host.apply_control(control.clone());
+                }
+                control.last_event = Some("goal_tree_restored".into());
+                self.emit_goal_updated_from_control(&control).await;
+            }
+        } else if let Some(control) = self.refresh_goal_from_disk().await {
+            self.emit_goal_updated_from_control(&control).await;
+        } else if let Some(control) = event_control {
             if let Some(host) = self.goal_host.borrow_mut().as_mut() {
                 host.apply_control(control.clone());
             }
@@ -588,6 +652,7 @@ impl PiAgent {
             });
             if let Some(blocked) = blocked {
                 self.emit_goal_updated_from_control(&blocked).await;
+                self.journal_goal_control(blocked.goal_id.clone());
             }
             return;
         }
@@ -598,6 +663,29 @@ impl PiAgent {
         if let Some(host) = self.goal_host.borrow_mut().as_mut() {
             host.record_continuation(&control);
         }
+    }
+
+    /// Adapter-owned transitions exist only in the IPC control file: Pi owns
+    /// the session log. Ask the goal extension (hidden command) to append the
+    /// same state as a bridge entry, without starting an agent turn. The
+    /// extension also reconciles at lifecycle boundaries if this is missed.
+    fn journal_goal_control(&self, goal_id: String) {
+        let agent = self.clone();
+        tokio::task::spawn_local(async move {
+            let message = bridge_command_message(GOAL_PERSIST_COMMAND, &goal_id);
+            match agent
+                .rpc
+                .request(json!({ "type": "prompt", "message": message }))
+                .await
+            {
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    %goal_id,
+                    "failed to journal goal control into the Pi session log"
+                ),
+            }
+        });
     }
 
     pub(super) async fn handle_workflow_bridge_message(&self, event: &Value) -> Result<bool> {
@@ -710,7 +798,11 @@ impl PiAgent {
             return Err(acp::Error::invalid_params()
                 .data("wait for the current Pi response before navigating the session tree"));
         }
-        let mut args = entry_id.to_string();
+        let session = self.state.borrow().acp_session_id.clone();
+        let request_id = uuid::Uuid::now_v7().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.state.borrow_mut().pending_tree_leaves.insert(request_id.clone(), tx);
+        let mut args = format!("{entry_id} --leaf-reply {request_id}");
         if summarize {
             args.push_str(" --summarize");
         }
@@ -719,23 +811,52 @@ impl PiAgent {
             args.push_str(" --instructions ");
             args.push_str(instructions);
         }
-        self.run_bridge_command(NAVIGATE_TREE_COMMAND, &args)
-            .await?;
-
-        // The leaf moved inside the same session file. Reuse Pi's flat append
-        // log instead of reloading models, commands, state, and the full nested
-        // tree. The following Pager session/load consumes this fresh snapshot.
-        self.refresh_entry_replay_cache()
-            .await
-            .map_err(acp_internal)?;
+        let result = self.run_bridge_command(NAVIGATE_TREE_COMMAND, &args).await;
+        if let Err(error) = result {
+            self.state.borrow_mut().pending_tree_leaves.remove(&request_id);
+            return Err(error);
+        }
+        // New tree bridges report the active leaf directly from Pi's indexed
+        // SessionManager. Older bridges and newly appended summary nodes fall
+        // back to the established append-log refresh.
+        let navigation = tokio::time::timeout(std::time::Duration::from_millis(150), rx)
+            .await.ok().and_then(|reply| reply.ok());
+        self.state.borrow_mut().pending_tree_leaves.remove(&request_id);
+        let reused = {
+            let mut state = self.state.borrow_mut();
+            if state.acp_session_id != session {
+                return Err(acp::Error::invalid_params().data("Pi session changed during tree navigation"));
+            }
+            !summarize && state.entry_replay_cache.matches_session(&session)
+                && navigation.as_ref().and_then(|reply| reply.get("leafId"))
+                    .filter(|leaf| leaf.is_null() || leaf.is_string())
+                    .is_some_and(|leaf| state.entry_replay_cache.select_cached_leaf(leaf.as_str()))
+        };
+        if !reused {
+            self.refresh_entry_replay_cache().await.map_err(acp_internal)?;
+        }
         let (session_id, leaf_id, editor_text) = {
             let state = self.state.borrow();
             let session_id = state.acp_session_id.clone();
             let leaf_id = state.entry_replay_cache.leaf_id().map(str::to_owned);
-            let editor_text = state.entry_replay_cache.editor_text(entry_id);
+            let editor_text = navigation.as_ref()
+                .and_then(|reply| string(reply, &["editorText"]))
+                .map(str::to_owned)
+                .or_else(|| state.entry_replay_cache.editor_text(entry_id));
             (session_id, leaf_id, editor_text)
         };
+        let projection = if summarize {
+            None
+        } else {
+            self.state.borrow().entry_replay_cache.text_tree_projection()
+        };
+        if projection.is_some() {
+            let bootstrap = self.state.borrow().bootstrap.clone();
+            self.publish_bootstrap(&bootstrap).await;
+            self.refresh_context_usage().await;
+        }
         Ok(json!({
+            "textProjection": projection,
             "sessionId": session_id,
             "leafId": leaf_id,
             "editorText": editor_text,
@@ -896,7 +1017,10 @@ impl PiAgent {
             let mut state = self.state.borrow_mut();
             let plan_path = plan_file_path(&bootstrap.state, &state.session_dir);
             state.plan_mode = load_plan_tracker(&plan_path).map_err(acp_internal)?;
+            state.active_plan_approval_id = None;
         }
+        self.sync_plan_mode_control().map_err(acp_internal)?;
+        self.publish_plan_file_path().await;
         self.publish_bootstrap(&bootstrap).await;
         // Fork/clone rebinds session identity; refresh bar from the new JSONL.
         self.refresh_context_usage().await;
@@ -907,21 +1031,43 @@ impl PiAgent {
         let mut state = self.state.borrow_mut();
         let session_changed = state.acp_session_id != bootstrap.state.session_id;
         state.acp_session_id = bootstrap.state.session_id.clone();
+        // Register the session path so the multi-agent switcher can rebind to
+        // this session later (load_session and x.ai/session/rebind look up
+        // session_paths). Without this, switching back to a newly-created
+        // session fails with "not in the local catalog".
+        if let Some(path) = bootstrap
+            .state
+            .session_file
+            .as_deref()
+            .filter(|p| !p.is_empty())
+        {
+            state
+                .session_paths
+                .insert(bootstrap.state.session_id.clone(), PathBuf::from(path));
+        }
+        if session_changed {
+            if let Some(host) = self.goal_host.borrow_mut().as_mut() {
+                host.reset_session();
+            }
+        }
         state.model_map = bootstrap
             .models
             .iter()
             .cloned()
             .map(|model| (model_key(&model), model))
             .collect();
-        // A session change invalidates the previous session's isolated queue.
-        // Dropping completion senders resolves waiting ACP requests as cancelled.
-        state.queue_mirror = QueueMirror::default();
-        state.queued_prompt_completions.clear();
-        state.agent_running = false;
-        state.cancelling = false;
-        // Drop cached context usage so publish_bootstrap cannot re-stamp the
-        // previous session's totalTokens onto a fresh AgentView (context bar).
+        // A session change invalidates the previous session's isolated queue,
+        // live turn state, and cached context usage so publish_bootstrap cannot
+        // re-stamp the previous session's data onto a fresh AgentView.
+        // Same-session metadata refreshes (e.g. set_model, thinking_level_changed,
+        // session_info_changed) MUST preserve in-flight turns and queued rows.
         if session_changed {
+            state.queue_mirror = QueueMirror::default();
+            state.queued_prompt_completions.clear();
+            state.agent_running = false;
+            state.cancelling = false;
+            state.primary_user_echo_pending = false;
+            state.active_direct_bash = None;
             state.entry_replay_cache = PiEntryReplayCache::default();
             state.last_context_tokens = None;
             state.turn_start_ms = None;
@@ -987,8 +1133,46 @@ impl PiAgent {
         let body = serde_json::to_vec(&json!({
             "active": active,
             "planFilePath": plan_file_path,
+            "syncResponses": true,
         }))?;
         atomic_write(&control_path, &body)
+    }
+
+    /// Atomically write the synchronous tool response for `enter_plan_mode` /
+    /// `exit_plan_mode` into the private `plan_mode_control` directory.
+    /// Callers must call `sync_plan_mode_control()` strictly before writing
+    /// this response so the `tool_call` gate observes the updated `active`
+    /// flag before Pi continues the turn.
+    pub(super) fn write_plan_mode_response(&self, tool_call_id: &str, payload: Value) -> bool {
+        let Some(control_path) = self.state.borrow().plan_mode_control.clone() else {
+            return false;
+        };
+        let Some(dir) = control_path.parent() else {
+            tracing::warn!(
+                path = %control_path.display(),
+                "plan control path has no parent directory"
+            );
+            return false;
+        };
+        let path = dir.join(plan_response_file_name(tool_call_id));
+        match serde_json::to_vec(&payload) {
+            Ok(bytes) => {
+                if let Err(error) = atomic_write(&path, &bytes) {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "failed to write plan mode response"
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, tool_call_id, "failed to serialize plan mode response");
+                false
+            }
+        }
     }
 
     /// Notify the Pager of the session plan file path so `/view-plan` and the

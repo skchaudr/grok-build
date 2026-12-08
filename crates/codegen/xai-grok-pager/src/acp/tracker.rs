@@ -17,7 +17,7 @@ use crate::scrollback::blocks::tool::{
     MemorySearchToolCallBlock, OtherToolCallBlock, ReadMediaKind, ReadToolCallBlock, ToolCallBlock,
     UseToolCallBlock, WebFetchToolCallBlock, WebSearchToolCallBlock,
 };
-use crate::scrollback::entry::{EntryId, ScrollbackEntry, ToolTraceSnapshot};
+use crate::scrollback::entry::{EntryId, ScrollbackEntry, ToolFileChange, ToolTraceSnapshot};
 use crate::scrollback::state::ScrollbackState;
 use crate::scrollback::state::verb_group::verb_group_kind_changed;
 use agent_client_protocol as acp;
@@ -61,9 +61,18 @@ fn replay_elapsed_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<i64> 
         _ => None,
     }
 }
-fn tool_trace_from_call(tc: &acp::ToolCall, meta: &NotificationMeta) -> ToolTraceSnapshot {
+fn tool_trace_from_call(
+    tc: &acp::ToolCall,
+    meta: &NotificationMeta,
+    finalized_block: Option<&RenderBlock>,
+) -> ToolTraceSnapshot {
+    let pi_tool_name = tc.meta.as_ref()
+        .and_then(|meta| meta.get("piToolName"))
+        .and_then(serde_json::Value::as_str);
     ToolTraceSnapshot {
         tool_call_id: tc.tool_call_id.0.to_string(),
+        pi_tool_name: pi_tool_name.map(str::to_owned),
+        file_change: finalized_block.and_then(|block| tool_file_change(tc, pi_tool_name?, block)),
         title: tc.title.clone(),
         status: format!("{:?}", tc.status),
         raw_input: tc.raw_input.clone(),
@@ -80,16 +89,49 @@ fn tool_trace_from_call(tc: &acp::ToolCall, meta: &NotificationMeta) -> ToolTrac
     }
 }
 
+fn tool_file_change(
+    tc: &acp::ToolCall,
+    name: &str,
+    block: &RenderBlock,
+) -> Option<ToolFileChange> {
+    if tc.status != acp::ToolCallStatus::Completed
+        || tc.raw_output.as_ref()
+            .and_then(|output| output.get("piToolCancelled"))
+            .and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = block else {
+        return None;
+    };
+    let (added, deleted, written) = match name {
+        "edit" => {
+            let (added, deleted) = edit.count_changes();
+            (added, deleted, 0)
+        }
+        "write" => {
+            let written = tc.content.iter().find_map(|content| match content {
+                acp::ToolCallContent::Diff(diff) => Some(diff.new_text.lines().count()),
+                _ => None,
+            })?;
+            (0, 0, written)
+        }
+        _ => return None,
+    };
+    Some(ToolFileChange { path: edit.path.clone(), added, deleted, written })
+}
+
 fn refresh_tool_trace(
     scrollback: &mut ScrollbackState,
     entry_id: EntryId,
     tc: &acp::ToolCall,
     meta: &NotificationMeta,
+    finalized_block: Option<&RenderBlock>,
 ) {
     let Some(entry) = scrollback.get_by_id_mut(entry_id) else {
         return;
     };
-    let incoming = tool_trace_from_call(tc, meta);
+    let incoming = tool_trace_from_call(tc, meta, finalized_block);
     if let Some(trace) = entry
         .tool_traces
         .iter_mut()
@@ -97,6 +139,12 @@ fn refresh_tool_trace(
     {
         trace.title = incoming.title;
         trace.status = incoming.status;
+        if finalized_block.is_some() {
+            trace.file_change = incoming.file_change;
+        }
+        if incoming.pi_tool_name.is_some() {
+            trace.pi_tool_name = incoming.pi_tool_name;
+        }
         if incoming.raw_input.is_some() {
             trace.raw_input = incoming.raw_input;
         }
@@ -724,7 +772,11 @@ impl AcpUpdateTracker {
         if self.current_thinking.is_some() {
             return Some(TurnActivity::Thinking);
         }
-        if let Some(tool) = self.pending_tools.values().next() {
+        if let Some(tool) = self
+            .pending_tools
+            .iter()
+            .find_map(|(id, tool)| (!self.suppressed_tools.contains_key(id)).then_some(tool))
+        {
             let description = tool
                 .base
                 .raw_input
@@ -1090,7 +1142,7 @@ impl AcpUpdateTracker {
         scrollback: &mut ScrollbackState,
         is_replay: bool,
     ) {
-        if !crate::appearance::cache::load_collapsed_edit_blocks() {
+        if !crate::appearance::cache::load_tool_call_density().edits_collapsed() {
             return;
         }
         if scrollback
@@ -1160,6 +1212,7 @@ impl AcpUpdateTracker {
             entry.invalidate_cache();
         }
         scrollback.mark_structurally_dirty(survivor);
+        scrollback.move_hidden_timeline_tools(removed, survivor);
         scrollback.remove_entry(removed);
         self.pending_edit_hl.retain(|id| *id != removed);
         if !is_replay && !self.pending_edit_hl.contains(&survivor) {
@@ -1193,7 +1246,16 @@ impl AcpUpdateTracker {
         {
             self.hooks_running = None;
         }
-        if let Some(new_start) = meta.stream_start_ms {
+        let is_agent_output = is_agent_output_update(&update);
+        let is_empty_agent_chunk = matches!(
+            &update,
+            acp::SessionUpdate::AgentMessageChunk(chunk)
+                if matches!(&chunk.content, acp::ContentBlock::Text(text) if text.text.is_empty())
+        );
+        if let Some(new_start) = meta.stream_start_ms
+            && is_agent_output
+            && !is_empty_agent_chunk
+        {
             let stream_boundary = self
                 .last_stream_start_ms
                 .map(|prev| prev != new_start)
@@ -1220,7 +1282,6 @@ impl AcpUpdateTracker {
             }
             self.last_stream_start_ms = Some(new_start);
         }
-        let is_agent_output = is_agent_output_update(&update);
         if is_agent_output && !matches!(&update, acp::SessionUpdate::ToolCallUpdate(_)) {
             self.writing_tool_call = None;
             self.writing_tool_names.clear();
@@ -1278,6 +1339,7 @@ impl AcpUpdateTracker {
     pub fn finish_turn(&mut self, scrollback: &mut ScrollbackState) {
         self.epoch_at_last_finish = self.agent_output_epoch;
         self.finish_thinking(scrollback);
+        scrollback.settle_hidden_timeline_tools();
         scrollback.note_pin_reserve_turn_finished();
         if let Some(agent_id) = self.current_agent_msg.take() {
             scrollback.finish_running(agent_id);
@@ -1479,6 +1541,15 @@ impl AcpUpdateTracker {
         meta: &NotificationMeta,
     ) -> bool {
         let is_replay = meta.is_replay;
+        if tc
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("piTimelineOnly"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            return scrollback.record_hidden_timeline_tool(&tc, meta.agent_timestamp_ms);
+        }
         self.finish_thinking(scrollback);
         self.current_agent_msg = None;
         if is_todo_tool(&tc)
@@ -1495,8 +1566,11 @@ impl AcpUpdateTracker {
                 tc.status,
                 acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed
             ) {
-                if matches!(tc.status, acp::ToolCallStatus::Completed) || is_bg_plumbing_tool(&tc) {
-                    return false;
+                if !crate::appearance::cache::load_show_status_tool_calls()
+                    && (matches!(tc.status, acp::ToolCallStatus::Completed)
+                        || is_bg_plumbing_tool(&tc))
+                {
+                    return scrollback.record_hidden_timeline_tool(&tc, meta.agent_timestamp_ms);
                 }
             } else {
                 if is_task_tool(&tc) {
@@ -1523,12 +1597,20 @@ impl AcpUpdateTracker {
                         },
                     );
                 }
-                self.suppressed_tools
-                    .insert(tc.tool_call_id.0.to_string(), tc);
-                return false;
+                let id = tc.tool_call_id.0.to_string();
+                let visible = if self.suppressed_tools.contains_key(&id) {
+                    self.pending_tools.contains_key(&id)
+                } else {
+                    crate::appearance::cache::load_show_status_tool_calls()
+                };
+                self.suppressed_tools.insert(id, tc.clone());
+                if !visible {
+                    return scrollback.record_hidden_timeline_tool(&tc, meta.agent_timestamp_ms);
+                }
             }
         }
         let tc_id = tc.tool_call_id.0.to_string();
+        scrollback.remove_hidden_timeline_tool(&tc_id);
         // Repeated ToolCall for an id already on screen is an upsert (claude-code-acp sends one at stream start
         // with empty input and another with the full input); without this each one pushes a duplicate card.
         if self.pending_tools.contains_key(&tc_id) {
@@ -1540,7 +1622,7 @@ impl AcpUpdateTracker {
                 .locations(Some(tc.locations))
                 .raw_input(tc.raw_input)
                 .raw_output(tc.raw_output);
-            let update = acp::ToolCallUpdate::new(tc.tool_call_id, fields);
+            let update = acp::ToolCallUpdate::new(tc.tool_call_id, fields).meta(tc.meta);
             return self.handle_tool_call_update(update, scrollback, meta);
         }
         if let Some(orphan) = self.orphan_updates.remove(&tc_id) {
@@ -1550,7 +1632,7 @@ impl AcpUpdateTracker {
                 self.session_cwd.as_deref(),
                 &self.subagent_labels.borrow(),
             );
-            let trace = tool_trace_from_call(&merged, meta);
+            let trace = tool_trace_from_call(&merged, meta, Some(&block));
             let id = self.finish_completed_tool(block, trace, scrollback, is_replay);
             stamp_replayed_row(scrollback, id, meta);
             return true;
@@ -1565,7 +1647,7 @@ impl AcpUpdateTracker {
                 self.session_cwd.as_deref(),
                 &self.subagent_labels.borrow(),
             );
-            let trace = tool_trace_from_call(&tc, meta);
+            let trace = tool_trace_from_call(&tc, meta, Some(&block));
             let id = self.finish_completed_tool(block, trace, scrollback, is_replay);
             stamp_replayed_row(scrollback, id, meta);
         } else {
@@ -1577,7 +1659,7 @@ impl AcpUpdateTracker {
             // A replayed call keeps a live clock too: joining a live grok session, its completion arrives live with no
             // duration of its own. A past transcript drops these clocks before finishing (`clear_running_clocks`).
             let id = scrollback.push_block(block);
-            refresh_tool_trace(scrollback, id, &tc, meta);
+            refresh_tool_trace(scrollback, id, &tc, meta, None);
             scrollback.set_last_running(true);
             stamp_replayed_row(scrollback, id, meta);
             let started_at = Some(std::time::Instant::now());
@@ -1603,10 +1685,14 @@ impl AcpUpdateTracker {
     ) -> bool {
         let is_replay = meta.is_replay;
         let tc_id_str = tcu.tool_call_id.0.to_string();
+        let hidden_changed = scrollback.update_hidden_timeline_tool(&tcu);
         if self.bg_deferred_tools.contains_key(&tc_id_str) {
             return false;
         }
         if self.suppressed_tools.contains_key(&tc_id_str) {
+            // Visibility is fixed at start, so toggling F2 mid-call cannot
+            // orphan an update or produce a second card on completion.
+            let visible = self.pending_tools.contains_key(&tc_id_str);
             if let Some(ref raw_input) = tcu.fields.raw_input {
                 let variant = raw_input.get("variant").and_then(|v| v.as_str());
                 if is_task_variant(variant) {
@@ -1646,15 +1732,17 @@ impl AcpUpdateTracker {
                 acp::ToolCallStatus::Failed => {
                     self.blocking_waits.remove(&tc_id_str);
                     if let Some(mut base) = self.suppressed_tools.remove(&tc_id_str)
+                        && !visible
                         && !is_bg_plumbing_tool(&base)
                     {
                         base.update(tcu.fields);
+                        scrollback.remove_hidden_timeline_tool(&tc_id_str);
                         let block = tool_call_to_block(
                             &base,
                             self.session_cwd.as_deref(),
                             &self.subagent_labels.borrow(),
                         );
-                        let trace = tool_trace_from_call(&base, meta);
+                        let trace = tool_trace_from_call(&base, meta, Some(&block));
                         self.finish_completed_tool(block, trace, scrollback, is_replay);
                         return true;
                     }
@@ -1665,11 +1753,16 @@ impl AcpUpdateTracker {
                 }
                 _ => {
                     if let Some(base) = self.suppressed_tools.get_mut(&tc_id_str) {
-                        base.update(tcu.fields);
+                        base.update(tcu.fields.clone());
                     }
                 }
             }
-            return false;
+            if !visible {
+                return hidden_changed.unwrap_or(false);
+            }
+        }
+        if let Some(changed) = hidden_changed {
+            return changed;
         }
         let status = tcu.fields.status.unwrap_or_default();
         let is_completed = matches!(
@@ -1683,7 +1776,7 @@ impl AcpUpdateTracker {
                 pending.base.update(tcu.fields);
                 accumulate_terminal_output(&mut pending.base, tcu.meta.as_ref());
                 if let Some(entry_id) = pending.entry_id {
-                    refresh_tool_trace(scrollback, entry_id, &pending.base, meta);
+                    refresh_tool_trace(scrollback, entry_id, &pending.base, meta, None);
                 }
                 if pending.entry_id.is_none() && is_bg_tool(&pending.base) {
                     let desc = extract_raw_field(&pending.base, "description");
@@ -1745,7 +1838,7 @@ impl AcpUpdateTracker {
                         pending.entry_id = Some(id);
                         id
                     };
-                    refresh_tool_trace(scrollback, entry_id, &pending.base, meta);
+                    refresh_tool_trace(scrollback, entry_id, &pending.base, meta, None);
                     if let Some(bash_output) = bash_output {
                         if let Some(delta) = &bash_output.output_delta {
                             let text = pending.utf8_decoder.decode(delta);
@@ -1779,19 +1872,25 @@ impl AcpUpdateTracker {
             accumulate_terminal_output(&mut pending.base, tcu.meta.as_ref());
             let merged = merge_tool_call_update(pending.base, tcu);
             let mut block = self.tool_block(&merged);
-            // Replay timing: the stashed `Instant` spans only the batching
-            // latency between the replayed start and completion, so the card
-            // would show 0ms. Prefer the agent-stamped start/end delta there;
-            // live completions keep the monotonic `Instant` measurement.
-            if is_replay
-                && let Some(elapsed_ms) =
-                    replay_elapsed_ms(pending.started_at_ms, meta.agent_timestamp_ms)
-                && let RenderBlock::ToolCall(tc) = &mut block
+            // Prefer authoritative agent-reported `durationMs` (Pi 1.1.0+) when
+            // present; otherwise use replay start/end timestamps during replay
+            // and fall back to the local monotonic `Instant` for live runs.
+            let reported_duration_ms = merged
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("durationMs"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|ms| i64::try_from(ms).ok());
+            if let Some(elapsed_ms) = reported_duration_ms.or_else(|| {
+                is_replay
+                    .then(|| replay_elapsed_ms(pending.started_at_ms, meta.agent_timestamp_ms))
+                    .flatten()
+            }) && let RenderBlock::ToolCall(tc) = &mut block
             {
                 tc.set_elapsed_ms(elapsed_ms);
             }
             if let Some(entry_id) = pending.entry_id {
-                refresh_tool_trace(scrollback, entry_id, &merged, meta);
+                refresh_tool_trace(scrollback, entry_id, &merged, meta, Some(&block));
                 if scrollback.replace_tool_block(entry_id, block, pending.started_at)
                     && let Some(entry) = scrollback.get_by_id(entry_id)
                 {
@@ -1800,7 +1899,7 @@ impl AcpUpdateTracker {
                 scrollback.finish_running(entry_id);
                 self.try_coalesce_edit(entry_id, scrollback, is_replay);
             } else {
-                let trace = tool_trace_from_call(&merged, meta);
+                let trace = tool_trace_from_call(&merged, meta, Some(&block));
                 self.finish_completed_tool(block, trace, scrollback, is_replay);
             }
             true
@@ -1831,6 +1930,7 @@ impl AcpUpdateTracker {
             return false;
         }
         self.finish_thinking(scrollback);
+        scrollback.settle_hidden_timeline_tools();
         if let Some(agent_id) = self.current_agent_msg.take() {
             scrollback.finish_running(agent_id);
         }
@@ -2078,6 +2178,7 @@ fn extract_cron_prompt_body(text: &str) -> Option<String> {
 /// Merge ToolCallUpdate fields with the base ToolCall.
 /// Update fields take precedence when present.
 fn merge_tool_call_update(base: acp::ToolCall, update: acp::ToolCallUpdate) -> acp::ToolCall {
+    let merged_meta = merge_tool_meta(base.meta, update.meta);
     acp::ToolCall::new(
         update.tool_call_id,
         update.fields.title.unwrap_or(base.title),
@@ -2088,9 +2189,7 @@ fn merge_tool_call_update(base: acp::ToolCall, update: acp::ToolCallUpdate) -> a
     .raw_input(update.fields.raw_input.or(base.raw_input))
     .raw_output(update.fields.raw_output.or(base.raw_output))
     .locations(update.fields.locations.unwrap_or(base.locations))
-    // Later updates often carry a new `_meta` object (terminal_exit) that omits
-    // keys from the previous one (terminal_output, parentToolCallId). Keep both.
-    .meta(merge_tool_meta(base.meta, update.meta))
+    .meta(merged_meta)
 }
 
 fn merge_tool_meta(base: Option<acp::Meta>, update: Option<acp::Meta>) -> Option<acp::Meta> {
@@ -2492,13 +2591,16 @@ fn tool_call_to_block_inner(
                 .or_else(|| extract_raw_field(tc, "path"));
             let path_from_title = raw_path.is_none();
             let path = raw_path.unwrap_or_else(|| tc.title.clone());
-            let untrusted_summary = path_from_title
-                || tc
-                    .content
-                    .iter()
-                    .filter(|c| matches!(c, acp::ToolCallContent::Diff(_)))
-                    .count()
-                    > 1;
+            let diff_count = tc
+                .content
+                .iter()
+                .filter(|c| matches!(c, acp::ToolCallContent::Diff(_)))
+                .count();
+            // Argument streaming pushes the card before any diff exists: an
+            // empty preview has no one-liner to mistrust, so a missing path
+            // there must not force-expand. Once diffs arrive, a title-fallback
+            // path or a multi-file patch still marks the summary untrusted.
+            let untrusted_summary = (path_from_title && diff_count > 0) || diff_count > 1;
             let is_write = is_write_tool(tc);
             let mut block = if success {
                 let (hunks, _count) = xai_grok_pager_diff::extract_edit_hunks(tc);
@@ -3185,12 +3287,16 @@ fn is_todo_variant(variant: Option<&str>) -> bool {
 ///
 /// Suppressed from scrollback because the dedicated todo pane provides
 /// better visibility. Covers the `todo_write` / `TodoWrite` ids, the
-/// `Updating plan` title, TodoWrite-family variant tags, and Pi
-/// `@juicesharp/rpiv-todo`'s tool name `todo` (projected via ACP Plan).
+/// `Updating plan` title, and TodoWrite-family variant tags. Pi
+/// `@juicesharp/rpiv-todo`'s `todo` calls stay visible (they still project
+/// their ACP Plan snapshot into the todo pane).
 fn is_todo_tool(tc: &acp::ToolCall) -> bool {
+    // Stock Grok todo shapes only. Pi's merged `todo` tool renders its own card:
+    // its Plan snapshot still refreshes the TodoPane, but suppressing the card
+    // left successful calls with no scrollback echo at all.
     matches!(
         tc.title.as_str(),
-        "todo_write" | "TodoWrite" | "Updating plan" | "todo"
+        "todo_write" | "TodoWrite" | "Updating plan"
     ) || is_todo_variant(extract_variant(tc))
 }
 /// Check if a tool call is a task tool (subagent spawn).
@@ -3200,7 +3306,12 @@ fn is_task_tool(tc: &acp::ToolCall) -> bool {
     xai_grok_tools::is_task_tool_id(&tc.title) || is_task_variant(extract_variant(tc))
 }
 fn is_goal_tool(tc: &acp::ToolCall) -> bool {
+    // Stock Grok goal titles only. Pi's merged `goal` tool renders its own card
+    // (the goal pane mirrors state separately); suppressing it hid successful
+    // goal calls from the scrollback entirely.
     tc.title == "update_goal"
+        || tc.title == "create_goal"
+        || tc.title == "resume_goal"
         || tc.title.starts_with("Goal:")
         || matches!(extract_variant(tc), Some("UpdateGoal" | "WorkflowSignal"))
 }
@@ -3220,10 +3331,10 @@ fn is_workflow_tool(tc: &acp::ToolCall) -> bool {
 }
 /// Check if a tool call is a scheduler tool (scheduler_create/delete/list).
 /// Suppressed from scrollback because the tasks pane provides visibility.
-/// Uses convention-based prefixes rather than exhaustive names.
+/// Stock Grok scheduler tools serialize a `Scheduler*` variant; Pi's
+/// `scheduler_*` extension tools carry no variant and render their own card.
 fn is_scheduler_tool(tc: &acp::ToolCall) -> bool {
-    tc.title.starts_with("scheduler_")
-        || extract_variant(tc).is_some_and(|v| v.starts_with("Scheduler"))
+    extract_variant(tc).is_some_and(|v| v.starts_with("Scheduler"))
 }
 /// grok-pi Eval bridge generation (`v1` cell, `v2` orchestration), from the input or the result details.
 fn extract_eval_bridge_version(tc: &acp::ToolCall) -> Option<String> {
@@ -3349,6 +3460,7 @@ fn finish_execute_block(
     success: bool,
 ) -> RenderBlock {
     let bash = extract_bash_output_from_value(&tc.raw_output);
+    block.shell_trace = bash.as_ref().and_then(|result| result.shell_trace.clone());
     let output = extract_execute_output(tc);
     if let Some(output) = &output {
         block = block.with_output(output);

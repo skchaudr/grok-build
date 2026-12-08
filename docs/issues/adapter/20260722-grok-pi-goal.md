@@ -12,7 +12,7 @@ tags: ["goal", "pi-grok", "f2", "extension"]
 
 ## Goal
 
-在 **grok-pi（External ACP + Pi Core）** 上提供与 Grok 原生 `/goal` 对齐的**可用** goal loop：Pager 原生 `GoalUpdated` UI + `/goal` slash + `update_goal` 工具；**F2 开关默认关闭**。
+在 **grok-pi（External ACP + Pi Core）** 上提供与 Grok 原生 `/goal` 对齐的**可用** goal loop：Pager 原生 `GoalUpdated` UI + `/goal` slash + 单个 `goal` 工具（`create`/`get`/`update`/`resume` action）；**F2 开关默认关闭**。
 
 ## 边界（不可违反）
 
@@ -21,7 +21,7 @@ tags: ["goal", "pi-grok", "f2", "extension"]
 | Grok Pager | 唯一 TUI；`GoalDisplayState` / `goal_detail` / status 条零仿造 |
 | Pi Core | Agent loop、会话、工具执行 |
 | `pi-grok-adapter` | headless GoalHost：状态机 + `x.ai/session_notification` GoalUpdated + turn-end continuation |
-| Injected extension | `/goal` slash + `update_goal` tool；写 control 文件；不渲染 UI |
+| Injected extension | `/goal` slash + `goal` tool（create/get/update/resume）；写 control 文件；不渲染 UI |
 
 **禁止：** 在 adapter 画 UI；改 Pi 源码扩 RPC；把 shell `SessionActor` 当 grok-pi agent 跑完整 multi-agent classifier stack。
 
@@ -64,6 +64,35 @@ tags: ["goal", "pi-grok", "f2", "extension"]
 - [x] A8 cancel idle probe 不得清除刚启动的 Goal successor turn
 - [x] A9 Goal 自动续作期间 Pager 保持 Working/Waiting；用户消息进入 follow-up，不触发 `already processing`
 
+## 当前状态补充
+
+下文 S7 和验证记录保留当时的历史行为。当前 Pi goal 扩展拒绝任何 token budget，因为此路径没有可靠的预算强制执行；历史带预算目标也不能恢复。模型工具的显式用户请求要求只是提示词约束，并非可强制验证的授权。模型工具已合并为单个 `goal` 工具（`create`/`get`/`update`/`resume` action）。会话恢复和 `goal({ action: "resume" })` 的当前行为见 [Goal Session Ownership and Resume](20261111-goal-session-recovery.md)。
+
+## S7（2026-10-29）：模型自设目标 `create_goal`
+
+对齐 codex `codex-rs/ext/goal`：模型可通过工具自行创建 goal，而不只依赖用户输入 `/goal`。
+
+| 项 | 实现 |
+|----|------|
+| 工具 | `create_goal({ objective, token_budget? })`，与 `/goal` 共用 `activateGoal`（control 文件 + bridge entry） |
+| 前置条件 | 仅当用户显式要求设目标时调用；工具描述已写明，不推断普通任务 |
+| 冲突策略 | 已有 `active` goal 时拒绝（`goal_in_progress`），返回提示让模型完成或用 `/goal` 替换 |
+| 校验 | 空 objective 拒绝；上限 4000 字符（对齐 codex `MAX_THREAD_GOAL_OBJECTIVE_CHARS`）；`token_budget` 必须为正 |
+| 投递 | 工具在 turn 内执行，reminder 用 `triggerTurn:false`（不额外起 turn），由 adapter `agent_settled` continuation 续跑 |
+| UI | adapter `is_goal_tool_name` 覆盖 create/update，tool end 刷新 control → `GoalUpdated`；Pager `is_goal_tool` 同样归入 goal 面，不新增卡片 |
+
+## Verification (2026-10-29)
+
+| Command / scenario | Result |
+|---|---|
+| `./scripts/cargo-shared.sh test -p pi-grok-adapter goal_tool` | PASS 1（`is_goal_tool_name`） |
+| `./scripts/cargo-shared.sh test -p pi-grok-adapter` | PASS 198 |
+| `./scripts/cargo-shared.sh test -p xai-grok-pager-bin --bin grok-pi` | PASS 96（含 `goal_extension_source_loads` 断言 `create_goal`） |
+| `./scripts/cargo-shared.sh check -p pi-grok-adapter` | PASS（既有 warnings） |
+| `./scripts/cargo-shared.sh check -p xai-grok-pager-bin --bin grok-pi` | PASS（既有 warnings） |
+| Bun 探测 `create_goal` 分支 | PASS：注册名 `create_goal,update_goal`；空 objective→`invalid_objective`；`token_budget:0`→`invalid_budget`；正常→`ok:true` 且 control 写入 `goal_created`+budget；active 时再建→`goal_in_progress` |
+| Pi RPC `-ne --extension extensions/pi-grok-goal/index.ts` | PASS：扩展可加载，`/goal` 出现在 command catalog |
+
 ## Residual（后续）
 
 | 项 | 说明 |
@@ -82,6 +111,7 @@ tags: ["goal", "pi-grok", "f2", "extension"]
 - [x] S4 adapter bridge + continuation + grok-pi inject
 - [x] S5 窄测 + cargo check 结果回写
 - [x] S6 修复 cancel idle probe 覆盖 Goal successor 状态的竞态
+- [x] S7 `create_goal` 工具（模型自设目标，对齐 codex goal 扩展）
 
 ## Regression: cancel → Goal successor 状态丢失（2026-08-15）
 

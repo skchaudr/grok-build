@@ -20,7 +20,7 @@ use crossterm::event::MouseEvent;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
-/// Two fold/nav double-clicks on assistant text within this window count as a repeated selection attempt and fire the word-select tip.
+/// Two repeated double-click attempts on assistant text within this window fire the word-select tip.
 /// Must be well over [`MULTI_CLICK_TIMEOUT_MS`] so it measures separate gestures.
 /// It is also short enough that the second gesture plausibly continues the first intent.
 const WORD_SELECT_REPEAT_WINDOW: Duration = Duration::from_secs(10);
@@ -870,6 +870,7 @@ impl AgentView {
     pub(in crate::app) fn finish_text_drag(&mut self) -> bool {
         let drag = self.drag_selection;
         let copied = drag.and_then(|d| self.reconstruct_drag_copy(&d));
+        self.pending_scrollback_click = None;
         self.pending_text_drag = None;
         self.drag_selection = None;
         self.drag_autoscroll = None;
@@ -999,6 +1000,7 @@ impl AgentView {
 
     pub(in crate::app) fn finish_block_drag(&mut self) -> bool {
         let drag = self.block_drag_selection.take();
+        self.pending_scrollback_click = None;
         self.pending_block_drag = None;
         self.drag_autoscroll = None;
         self.last_drag_mouse = None;
@@ -1077,8 +1079,9 @@ impl AgentView {
     }
 
     /// Handle a click on a scrollback entry with multi-click detection.
-    /// It only fires while Text selection is still fold/nav (not `word_select`), so dispatch can teach `/settings → Text selection`.
-    /// A lone double-click, or one on fold-affordance rows (headers, prompts, tool rows), never tips.
+    /// Tool cards follow the configured click policy; other foldable summary cards toggle on the first click.
+    /// Conversation messages keep their text-selection and double-click behavior.
+    /// Special double-click actions (for example opening a viewer or editing a prompt) remain intact.
     pub(in crate::app) fn handle_scrollback_click(
         &mut self,
         now: Instant,
@@ -1095,18 +1098,18 @@ impl AgentView {
         };
 
         let entry_block = self.scrollback.entry(idx).map(|e| &e.block);
+        let is_agent_message = entry_block.is_some_and(|b| b.is_agent_message());
+        let is_tool_card = entry_block.is_some_and(|b| b.is_tool_call());
         let is_bg_task = entry_block
             .is_some_and(|b| matches!(b, crate::scrollback::block::RenderBlock::BgTask(_)));
         let is_child_row = entry_block.is_some_and(|b| b.child_session_id().is_some());
         let is_workflow = entry_block
             .is_some_and(|b| matches!(b, crate::scrollback::block::RenderBlock::Workflow(_)));
 
-        // Word-select tip probe (see WORD_SELECT_REPEAT_WINDOW): assistant messages only
-        // On headers / prompts / tool rows double-click is the designed fold-nav gesture
-        // Bg-task / subagent double-clicks open a viewer that owns input
-        let word_select_probe = click_count == 2
-            && entry_block.is_some_and(|b| b.is_agent_message())
-            && !super::is_text_selection_on_double_click();
+        // Word-select tip probe (see WORD_SELECT_REPEAT_WINDOW): assistant messages only.
+        // Foldable tool/summary cards use a single-click fold gesture; message text keeps its existing multi-click behavior.
+        let word_select_probe =
+            click_count == 2 && is_agent_message && !super::is_text_selection_on_double_click();
         let show_word_select_tip = word_select_probe
             && self
                 .last_word_select_probe
@@ -1116,6 +1119,19 @@ impl AgentView {
         }
 
         self.scrollback.set_selected(Some(idx));
+
+        // Tool-card mouse policy is independent of text selection and non-tool cards.
+        // OpenViewer is dispatched by the mouse handler through the same action as Enter.
+        if is_tool_card
+            && crate::appearance::cache::load_tool_card_click_action()
+                != crate::appearance::cache::ToolCardClickAction::Toggle
+        {
+            return (Some((now, idx, click_count.min(2))), false);
+        }
+
+        // Group-header rows are the group's fold affordance; the entry under a header is member 0 / the
+        // first hidden tool call, so header clicks must never reach the member fold toggles below.
+        let is_group_header = self.scrollback.is_selected_group_header();
 
         // Expanded verb-group slot, header row (`header_row_click`): the slot acts as member 0 everywhere else, so the group affordance lives here
         // Double-click on the header row collapses the group; a single click just selects
@@ -1128,19 +1144,23 @@ impl AgentView {
             if click_count >= 3 {
                 return (None, false);
             }
+            return (Some((now, idx, 1)), show_word_select_tip);
         }
 
-        // Double-click on a group header expands or collapses the group
-        // Both expand ("N more") and collapse ("▾ N tool calls") headers are standalone entries with their own index
-        let is_group_header = self.scrollback.is_selected_group_header();
+        // A single click on a standalone group header toggles the WHOLE group — expand the folded
+        // ("N more" / verb-run) card or collapse the expanded ("▾ N tool calls") one — never the first
+        // member's own fold. Reported count 2 keeps later clicks in the gesture from re-toggling (a verb
+        // header can become an expanded slot after the toggle; its double-click collapse must not undo it).
         if is_group_header {
-            if click_count == 2 {
+            if click_count == 1 {
                 self.scrollback.toggle_group_expansion();
-                return (None, show_word_select_tip);
             }
-            if click_count >= 3 {
-                return (None, false);
-            }
+            let last_click = if click_count >= 3 {
+                None
+            } else {
+                Some((now, idx, click_count.max(2)))
+            };
+            return (last_click, show_word_select_tip);
         }
 
         let foldable = self.scrollback.get(idx).is_some_and(|e| e.is_foldable());
@@ -1148,6 +1168,7 @@ impl AgentView {
             .scrollback
             .entry(idx)
             .is_some_and(|e| e.block.is_user_prompt());
+        let single_click_foldable = foldable && !is_prompt && !is_agent_message;
 
         // A single click on a plan mode tool call shows the plan preview/toast
         let is_plan_tool = !is_group_header
@@ -1162,6 +1183,9 @@ impl AgentView {
         match click_count {
             1 if is_plan_tool => {
                 self.show_plan_preview();
+            }
+            1 if single_click_foldable => {
+                self.scrollback.toggle_fold_selected();
             }
             2 if is_bg_task => {
                 // Double-click bg task: open block viewer (same as Enter).
@@ -1195,18 +1219,21 @@ impl AgentView {
                 }
             }
             2 if is_prompt => {
-                if foldable {
-                    self.scrollback.toggle_fold_selected();
+                // Edit in place; if inline edit is unavailable, retain the existing double-click fold behavior.
+                // Gated OFF for now (unsolved scroll jump on enter; see inline_edit::INLINE_EDIT_ENABLED)
+                // When disabled this is a no-op, so the block below runs
+                if !(crate::app::inline_edit::INLINE_EDIT_ENABLED && self.enter_inline_edit(idx)) {
+                    if foldable {
+                        self.scrollback.toggle_fold_selected();
+                    }
+                    self.scrollback.scroll_to_entry_top(idx);
                 }
-                self.scrollback.scroll_to_entry_top(idx);
             }
-            2 => {
-                if foldable {
-                    self.scrollback.toggle_fold_selected();
-                }
+            2 if foldable && !single_click_foldable => {
+                self.scrollback.toggle_fold_selected();
             }
             3.. if !is_prompt => {
-                if foldable {
+                if foldable && !single_click_foldable {
                     self.scrollback.toggle_fold_selected();
                 }
                 self.scrollback.scroll_to_entry_top(idx);
@@ -1553,6 +1580,21 @@ mod tests {
     use super::*;
     use crate::actions::ActionRegistry;
     use crate::app::agent_view::test_fixtures::make_agent;
+    use crate::appearance::cache::ToolCardClickAction;
+
+    struct ToolCardClickGuard(ToolCardClickAction);
+    impl ToolCardClickGuard {
+        fn set(value: ToolCardClickAction) -> Self {
+            let previous = crate::appearance::cache::load_tool_card_click_action();
+            crate::appearance::cache::set_tool_card_click_action(value);
+            Self(previous)
+        }
+    }
+    impl Drop for ToolCardClickGuard {
+        fn drop(&mut self) {
+            crate::appearance::cache::set_tool_card_click_action(self.0);
+        }
+    }
     use crate::scrollback::table_geometry::CellRef;
     use crate::scrollback::text_selection::{ResolvedSelectableLine, VisibleBlockGeometry};
     use crossterm::event::{Event, MouseButton, MouseEventKind};
@@ -2094,6 +2136,231 @@ mod tests {
     }
 
     #[test]
+    fn single_click_toggles_foldable_tool_card_once() {
+        let _restore = ToolCardClickGuard::set(ToolCardClickAction::Toggle);
+        use crate::scrollback::block::RenderBlock;
+
+        let mut agent = make_agent();
+        agent
+            .scrollback
+            .push_block(RenderBlock::execute_with_output(
+                "echo hello",
+                "hello",
+                None::<String>,
+            ));
+        assert!(
+            agent
+                .scrollback
+                .get(0)
+                .is_some_and(|entry| entry.is_foldable())
+        );
+        let before = agent.scrollback.get(0).unwrap().display_mode;
+        let now = Instant::now();
+
+        let (last_click, show_tip) = agent.handle_scrollback_click(now, 0, false);
+        assert!(!show_tip);
+        agent.last_click = last_click;
+        let after_first_click = agent.scrollback.get(0).unwrap().display_mode;
+        assert_ne!(after_first_click, before, "one click must toggle the card");
+
+        let (last_click, _) =
+            agent.handle_scrollback_click(now + Duration::from_millis(100), 0, false);
+        agent.last_click = last_click;
+        assert_eq!(
+            agent.scrollback.get(0).unwrap().display_mode,
+            after_first_click,
+            "the second click in a double-click sequence must not toggle the card back"
+        );
+    }
+
+    /// Regression: a single click on a folded card's count row must expand the WHOLE card (the group).
+    /// It must never unfold the first tool call hidden behind the "N more" header.
+    #[test]
+    fn single_click_on_folded_count_header_expands_whole_card_not_first_tool_call() {
+        let _restore = ToolCardClickGuard::set(ToolCardClickAction::Toggle);
+        use crate::scrollback::block::RenderBlock;
+        use crate::scrollback::types::DisplayMode;
+
+        let mut agent = make_agent();
+        let mut appearance = crate::appearance::AppearanceConfig::default();
+        appearance.scrollback.display.group_max_visible = 3;
+        agent.scrollback.set_appearance(appearance);
+        for i in 0..6 {
+            agent
+                .scrollback
+                .push_block(RenderBlock::tool_call_with_details(
+                    format!("Tool{i}"),
+                    "info",
+                    true,
+                    "output",
+                ));
+        }
+        for i in 0..6 {
+            if let Some(e) = agent.scrollback.entry_mut(i) {
+                e.display_mode = DisplayMode::Collapsed;
+            }
+        }
+        agent.scrollback.prepare_layout(80, 40);
+        assert!(
+            agent
+                .scrollback
+                .get_cached_entry_layouts()
+                .is_some_and(|l| l[0].is_group_header()),
+            "fixture must fold into a count header at entry 0"
+        );
+        let before = agent.scrollback.get(0).unwrap().display_mode;
+
+        let (last_click, show_tip) = agent.handle_scrollback_click(Instant::now(), 0, false);
+        assert!(!show_tip);
+        agent.last_click = last_click;
+
+        assert_eq!(
+            agent.scrollback.get(0).unwrap().display_mode,
+            before,
+            "the count-row click must not unfold the card's first tool call"
+        );
+        let layouts = agent.scrollback.get_cached_entry_layouts().unwrap();
+        assert!(
+            layouts[0].group_collapse_header,
+            "the click must expand the card into its collapse header"
+        );
+        assert!(
+            layouts[1..].iter().all(|l| l.height > 0),
+            "every hidden tool call must show once the card expands"
+        );
+    }
+
+    /// Regression: same contract for a folded verb-run card ("Read N files"): the count-row click expands
+    /// the whole run, never member 0's own fold.
+    #[test]
+    fn single_click_on_folded_verb_run_header_expands_whole_run_not_first_tool_call() {
+        let _restore = ToolCardClickGuard::set(ToolCardClickAction::Toggle);
+        use crate::scrollback::block::RenderBlock;
+        use crate::scrollback::blocks::tool::{ReadToolCallBlock, ToolCallBlock};
+        use crate::scrollback::types::DisplayMode;
+
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+        );
+        crate::appearance::cache::set_show_thinking_blocks(false);
+        let mut agent = make_agent();
+        for i in 0..3 {
+            agent
+                .scrollback
+                .push_block(RenderBlock::ToolCall(ToolCallBlock::Read(
+                    ReadToolCallBlock::new(format!("f{i}.rs"))
+                        .with_content("fn main() {}".to_string(), 1),
+                )));
+        }
+        for i in 0..3 {
+            if let Some(e) = agent.scrollback.entry_mut(i) {
+                e.display_mode = DisplayMode::Collapsed;
+            }
+        }
+        agent.scrollback.prepare_layout(80, 40);
+        assert!(
+            agent
+                .scrollback
+                .get_cached_entry_layouts()
+                .is_some_and(|l| l[0].verb_group_header),
+            "fixture must fold into a verb-run card"
+        );
+        let before = agent.scrollback.get(0).unwrap().display_mode;
+
+        let (last_click, show_tip) = agent.handle_scrollback_click(Instant::now(), 0, false);
+        assert!(!show_tip);
+        agent.last_click = last_click;
+
+        assert_eq!(
+            agent.scrollback.get(0).unwrap().display_mode,
+            before,
+            "the count-row click must not unfold the run's first tool call"
+        );
+        let layouts = agent.scrollback.get_cached_entry_layouts().unwrap();
+        assert!(
+            layouts[0].is_expanded_verb_header(),
+            "the click must expand the whole verb-run card"
+        );
+        assert!(
+            layouts[1..].iter().all(|l| l.height > 0),
+            "all members must show once the card expands"
+        );
+    }
+
+    #[test]
+    fn select_and_viewer_modes_do_not_fold_tool_group_headers() {
+        use crate::scrollback::block::RenderBlock;
+        use crate::scrollback::types::DisplayMode;
+        for mode in [ToolCardClickAction::Select, ToolCardClickAction::OpenViewer] {
+            let _restore = ToolCardClickGuard::set(mode);
+            let mut agent = make_agent();
+            let mut appearance = crate::appearance::AppearanceConfig::default();
+            appearance.scrollback.display.group_max_visible = 3;
+            agent.scrollback.set_appearance(appearance);
+            for i in 0..6 {
+                agent
+                    .scrollback
+                    .push_block(RenderBlock::tool_call_with_details(
+                        format!("Tool{i}"),
+                        "info",
+                        true,
+                        "output",
+                    ));
+                agent.scrollback.entry_mut(i).unwrap().display_mode = DisplayMode::Collapsed;
+            }
+            agent.scrollback.prepare_layout(80, 40);
+            assert!(agent.scrollback.get_cached_entry_layouts().unwrap()[0].is_group_header());
+            let now = Instant::now();
+            for n in 0..2 {
+                let (last_click, _) =
+                    agent.handle_scrollback_click(now + Duration::from_millis(100 * n), 0, false);
+                agent.last_click = last_click;
+                assert_eq!(agent.scrollback.selected(), Some(0));
+                assert_eq!(
+                    agent.scrollback.get(0).unwrap().display_mode,
+                    DisplayMode::Collapsed
+                );
+                assert!(agent.scrollback.get_cached_entry_layouts().unwrap()[0].is_group_header());
+            }
+        }
+    }
+
+    #[test]
+    fn conversation_message_keeps_double_click_fold_behavior() {
+        use crate::scrollback::block::RenderBlock;
+
+        let mut agent = make_agent();
+        agent
+            .scrollback
+            .push_block(RenderBlock::agent_message("assistant text"));
+        assert!(
+            agent
+                .scrollback
+                .get(0)
+                .is_some_and(|entry| entry.is_foldable())
+        );
+        let before = agent.scrollback.get(0).unwrap().display_mode;
+        let now = Instant::now();
+
+        let (last_click, _) = agent.handle_scrollback_click(now, 0, false);
+        agent.last_click = last_click;
+        assert_eq!(
+            agent.scrollback.get(0).unwrap().display_mode,
+            before,
+            "a plain click on conversation text must not act like a card fold"
+        );
+
+        let (last_click, _) =
+            agent.handle_scrollback_click(now + Duration::from_millis(100), 0, false);
+        agent.last_click = last_click;
+        assert_ne!(
+            agent.scrollback.get(0).unwrap().display_mode,
+            before,
+            "conversation messages retain their existing double-click fold behavior"
+        );
+    }
+
+    #[test]
     fn workflow_double_click_opens_matching_run_id_and_closes_goal_detail() {
         use crate::scrollback::blocks::WorkflowBlock;
         use crate::views::workflows::WorkflowRunSnapshot;
@@ -2142,8 +2409,8 @@ mod tests {
         );
     }
 
-    /// The word-select tip needs a REPEATED double-click on assistant text.
-    /// The first gesture is treated as intentional folding; only a second gesture inside the repeat window tips.
+    /// The word-select tip needs a REPEATED double-click attempt on assistant text.
+    /// A single click on foldable cards is handled as folding; only repeated text attempts inside the repeat window tip.
     /// Fold-affordance rows (tool rows etc.) never tip and never arm the probe.
     #[test]
     fn word_select_tip_requires_repeated_double_click_on_assistant_text() {
@@ -2166,7 +2433,7 @@ mod tests {
         let t0 = Instant::now();
         assert!(
             !double_click_gesture(&mut agent, t0, 0),
-            "first double-click gesture is intentional folding — no tip"
+            "one double-click attempt is not enough to show the tip"
         );
         // A second, separate gesture (past the 300ms multi-click timeout, inside the 10s repeat window) is the repeated-attempt signal
         let t1 = t0 + Duration::from_secs(1);
@@ -2250,6 +2517,45 @@ mod tests {
         assert_eq!(drag.anchor.block_line_idx, 0, "setup: anchor on line 0");
         assert_eq!(drag.head.block_line_idx, 2, "setup: head on line 2");
         assert_eq!(agent.last_drag_mouse, Some((10, 7)), "setup: pointer held");
+    }
+
+    #[test]
+    fn dragging_across_foldable_tool_card_does_not_toggle_it() {
+        use crate::scrollback::block::RenderBlock;
+
+        for mode in [
+            ToolCardClickAction::Select,
+            ToolCardClickAction::Toggle,
+            ToolCardClickAction::OpenViewer,
+        ] {
+            let _restore = ToolCardClickGuard::set(mode);
+            let mut agent = make_agent();
+            agent
+                .scrollback
+                .push_block(RenderBlock::execute_with_output(
+                    "echo hello",
+                    "stacked line 0\nstacked line 1\nstacked line 2",
+                    None::<String>,
+                ));
+            let before = agent.scrollback.get(0).unwrap().display_mode;
+            let reg = ActionRegistry::defaults();
+            latch_drag_with_mouse_held(&mut agent, &reg);
+
+            let outcome = agent.handle_input(&Event::Mouse(mouse_up(10, 7)), &reg);
+            assert!(!matches!(
+                outcome,
+                InputOutcome::Action(crate::app::actions::Action::OpenBlockViewer)
+            ));
+            assert_eq!(
+                agent.scrollback.get(0).unwrap().display_mode,
+                before,
+                "a promoted text drag must finish as selection/copy, never as a fold click"
+            );
+            assert!(
+                agent.pending_scrollback_click.is_none(),
+                "finishing a drag must discard the pending click latch"
+            );
+        }
     }
 
     /// After a scroll the rebuilt model puts different lines under the held pointer; the post-render reclamp must move the head there.

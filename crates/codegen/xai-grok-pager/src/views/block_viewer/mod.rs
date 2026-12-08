@@ -232,6 +232,8 @@ pub struct BlockViewerPane {
     edit_review: bool,
     /// F2 side-by-side state used for the last edit-item build.
     last_edit_side_by_side: bool,
+    /// F2 word/line granularity, tracked separately to rebuild open viewers.
+    last_edit_word_highlight: bool,
 
     /// Set by handle_key when 'r' is pressed. Caller should toggle raw mode on the entry and call rebuild_items().
     pub raw_toggle_pending: bool,
@@ -311,6 +313,7 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review: false,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
@@ -354,8 +357,8 @@ impl BlockViewerPane {
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
 
         let theme = Theme::current();
-        let items = Self::build_execute_items(exec.output.as_deref(), &theme);
-        let last_output_len = exec.output.as_ref().map_or(0, |o| o.len());
+        let items = Self::build_execute_items_with_trace(exec, &theme);
+        let last_generation = Self::execute_generation(exec);
 
         // Dark background style for terminal output
         let list_style = ListPaneStyle {
@@ -372,12 +375,13 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review: false,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
             copy_content_pending: false,
             diff_meta: Vec::new(),
-            last_generation: last_output_len as u64, // reuse generation field for output length
+            last_generation,
             was_running: entry.is_running,
             bg_task_id: None,
             last_theme: Theme::current_kind(),
@@ -439,6 +443,7 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review: false,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
@@ -570,11 +575,19 @@ impl BlockViewerPane {
     /// Returns `None` — leaving the text lines as the content — when the
     /// terminal has no graphics protocol or the file can't be read/decoded.
     fn load_read_image(path: &std::path::Path) -> Option<BlockViewerImage> {
-        if !crate::terminal::image::detect_graphics_protocol().supports_images() {
+        use crate::terminal::image::{GraphicsProtocol, prompt_preview_graphics_protocol};
+        let protocol = prompt_preview_graphics_protocol();
+        if !protocol.supports_images() {
             return None;
         }
         let raw = std::fs::read(path).ok()?;
-        let bytes = crate::terminal::image::prepare_overlay_image_bytes(&raw)?;
+        let bytes = match protocol {
+            GraphicsProtocol::Kitty => {
+                crate::terminal::image::prepare_kitty_overlay_image_bytes(&raw)?
+            }
+            GraphicsProtocol::ITerm2 => raw,
+            GraphicsProtocol::None => return None,
+        };
         let (width, height) = crate::prompt_images::decode_image_dimensions(&bytes)?;
         Some(BlockViewerImage {
             bytes,
@@ -851,6 +864,60 @@ impl BlockViewerPane {
         ))
     }
 
+    /// Create a viewer for a generic/unknown tool block.
+    pub fn for_other_tool(entry_id: EntryId, entry: &ScrollbackEntry) -> Option<Self> {
+        let block = match &entry.block {
+            RenderBlock::ToolCall(ToolCallBlock::Other(block))
+            | RenderBlock::ToolCall(ToolCallBlock::Skill(block)) => block,
+            _ => return None,
+        };
+        // Image-producing tool cards (e.g. generate_image / MCP image tools):
+        // render the image directly in the TUI popup modal just like Read.
+        if let Some(first_ref) = block.image_references().first()
+            && let Some(image) = Self::load_read_image(&first_ref.path)
+        {
+            let mut viewer = Self::for_static_content(entry_id, ViewerKind::OtherTool, Vec::new());
+            viewer.image = Some(image);
+            return Some(viewer);
+        }
+        let theme = Theme::current();
+        let label = Style::default().fg(theme.text_secondary);
+        let value = Style::default().fg(theme.text_primary);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        if let Some(input) = block.input_json.as_deref() {
+            lines.push(Line::from(Span::styled("Input", label)));
+            for line in input.lines() {
+                lines.push(Line::from(Span::styled(line.to_string(), value)));
+            }
+        }
+        if let Some(text) = block.output.as_deref().or(block.error.as_deref()) {
+            if !lines.is_empty() {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(
+                if block.error.is_some() {
+                    "Error"
+                } else {
+                    "Output"
+                },
+                label,
+            )));
+            let style = if block.error.is_some() {
+                Style::default().fg(theme.accent_error)
+            } else {
+                value
+            };
+            for line in text.lines() {
+                lines.push(Line::from(Span::styled(line.to_string(), style)));
+            }
+        }
+        Some(Self::for_static_content(
+            entry_id,
+            ViewerKind::OtherTool,
+            lines,
+        ))
+    }
+
     /// Create a viewer for a background task (stdout from central store).
     ///
     /// Unlike other viewers that read from the scrollback entry, this one takes stdout directly and stores the `task_id` for streaming updates.
@@ -887,6 +954,7 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review: false,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
@@ -963,6 +1031,7 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review: false,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
@@ -983,6 +1052,18 @@ impl BlockViewerPane {
             last_click_ep: None,
             reveal_selection_once: false,
         }
+    }
+
+    /// Create a centered TUI image-preview modal for any local image path,
+    /// using the same Kitty/iTerm2 overlay pipeline as `BlockViewerPane::for_read`.
+    /// Returns `None` when the terminal has no graphics protocol or decoding fails.
+    pub fn for_image_path(path: &std::path::Path) -> Option<Self> {
+        let image = Self::load_read_image(path)?;
+        // Empty body (same as `for_read` on images) so no text cells overlap
+        // the centered iTerm2/Kitty image placement inside `content_area`.
+        let mut viewer = Self::for_static_content(EntryId::new(0), ViewerKind::PlainText, Vec::new());
+        viewer.image = Some(image);
+        Some(viewer)
     }
 
     /// Update a BgTask viewer with new stdout content. Called from the tick path when stdout in the
@@ -1032,6 +1113,76 @@ impl BlockViewerPane {
             .collect()
     }
 
+    /// Build content lines for an `Execute` block viewer, prepending the full
+    /// OMP execution trace (when present) above the terminal output — matching
+    /// `oh-my-pi`'s shell inspector layout.
+    fn build_execute_items_with_trace(
+        exec: &crate::scrollback::blocks::ExecuteToolCallBlock,
+        theme: &Theme,
+    ) -> Vec<ContentLine> {
+        let mut items: Vec<ContentLine> = Vec::new();
+        let mut next_id: u64 = 0;
+
+        let trace_lines = exec.render_trace_viewer_lines(theme);
+        let has_trace = !trace_lines.is_empty();
+        for (line, plain) in trace_lines {
+            items.push(ContentLine {
+                content: line,
+                plain_text: plain,
+                id: next_id,
+                bg: Some(theme.bg_dark),
+            });
+            next_id += 1;
+        }
+
+        if let Some(output) = exec.output.as_deref().filter(|o| !o.is_empty()) {
+            if has_trace {
+                items.push(ContentLine {
+                    content: Line::from(""),
+                    plain_text: String::new(),
+                    id: next_id,
+                    bg: Some(theme.bg_dark),
+                });
+                next_id += 1;
+                items.push(ContentLine {
+                    content: Line::from(Span::styled("Output", theme.muted())),
+                    plain_text: "Output".to_string(),
+                    id: next_id,
+                    bg: Some(theme.bg_dark),
+                });
+                next_id += 1;
+            }
+            let base = ratatui::style::Style::default().fg(theme.text_primary);
+            for rl in crate::render::terminal_output::render_terminal_lines(output, base) {
+                items.push(ContentLine {
+                    content: rl.line,
+                    plain_text: rl.plain,
+                    id: next_id,
+                    bg: Some(theme.bg_dark),
+                });
+                next_id += 1;
+            }
+        }
+
+        items
+    }
+
+    /// Change-detection fingerprint for `ExecuteToolCallBlock` covering both
+    /// streaming stdout length and late-arriving `shell_trace` snapshots.
+    fn execute_generation(exec: &crate::scrollback::blocks::ExecuteToolCallBlock) -> u64 {
+        let out_len = exec.output.as_ref().map_or(0, |o| o.len()) as u64;
+        let trace_sig = exec.shell_trace.as_ref().map_or(0u64, |t| {
+            let nodes = t.nodes.len() as u64;
+            let dur = t.total_duration_ms;
+            let trunc = u64::from(t.truncated);
+            (nodes.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                ^ dur.rotate_left(17)
+                ^ (trunc << 63)
+                ^ 1
+        });
+        out_len ^ trace_sig.rotate_left(7)
+    }
+
     /// Create a viewer for an edit block (diff content).
     ///
     /// Uses the same ListPane capabilities as other block viewers: scroll,
@@ -1063,7 +1214,7 @@ impl BlockViewerPane {
         }
 
         let config = ListPaneConfig {
-            follow_enabled: false,
+            follow_enabled: entry.is_running,
             wrap_toggle_enabled: true,
             search_enabled: true,
             copy_enabled: true,
@@ -1072,7 +1223,8 @@ impl BlockViewerPane {
             filter_enabled: true,
             goto_line_enabled: false,
         };
-        let mut list_state = ListPaneState::new_with_config(WrapMode::Wrap, false, config);
+        let mut list_state =
+            ListPaneState::new_with_config(WrapMode::Wrap, entry.is_running, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
 
         let theme = Theme::current();
@@ -1090,13 +1242,14 @@ impl BlockViewerPane {
             last_content_area: Rect::default(),
             edit_review,
             last_edit_side_by_side: false,
+            last_edit_word_highlight: false,
 
             raw_toggle_pending: false,
             copy_meta_pending: false,
             copy_content_pending: false,
             diff_meta,
-            last_generation: 0,
-            was_running: false,
+            last_generation: edit.content_generation(),
+            was_running: entry.is_running,
             bg_task_id: None,
             last_theme: Theme::current_kind(),
             modal: ModalWindowState::new(),
@@ -1167,9 +1320,8 @@ impl BlockViewerPane {
         match block {
             RenderBlock::Thinking(b) => Some(b.content().generation()),
             RenderBlock::AgentMessage(b) => Some(b.content().generation()),
-            RenderBlock::ToolCall(ToolCallBlock::Execute(b)) => {
-                Some(b.output.as_ref().map_or(0, |o| o.len()) as u64)
-            }
+            RenderBlock::ToolCall(ToolCallBlock::Execute(b)) => Some(Self::execute_generation(b)),
+            RenderBlock::ToolCall(ToolCallBlock::Edit(b)) => Some(b.content_generation()),
             _ => None,
         }
     }
@@ -1198,12 +1350,25 @@ impl BlockViewerPane {
             ViewerKind::Execute => {
                 if let RenderBlock::ToolCall(ToolCallBlock::Execute(exec)) = &entry.block {
                     let theme = Theme::current();
-                    self.items = Self::build_execute_items(exec.output.as_deref(), &theme);
+                    self.items = Self::build_execute_items_with_trace(exec, &theme);
                     self.list_state.invalidate_layout();
                     self.clear_stale_selection();
                 }
             }
-            ViewerKind::Edit => {}
+            ViewerKind::Edit => {
+                if let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block {
+                    let (items, diff_meta) = Self::build_edit_items(
+                        edit,
+                        &Theme::current(),
+                        self.last_content_area.width.max(1),
+                        self.edit_review,
+                    );
+                    self.items = items;
+                    self.diff_meta = diff_meta;
+                    self.list_state.invalidate_layout();
+                    self.clear_stale_selection();
+                }
+            }
             ViewerKind::BgTask => {}
             ViewerKind::Read
             | ViewerKind::Grep
@@ -1716,11 +1881,15 @@ impl BlockViewerPane {
             };
             match self.kind {
                 ViewerKind::Execute => {
-                    let output = entry.block.copy_text(entry.raw);
-                    self.items = Self::build_execute_items(
-                        output.as_deref().filter(|s| !s.is_empty()),
-                        &theme,
-                    );
+                    if let RenderBlock::ToolCall(ToolCallBlock::Execute(exec)) = &entry.block {
+                        self.items = Self::build_execute_items_with_trace(exec, &theme);
+                    } else {
+                        let output = entry.block.copy_text(entry.raw);
+                        self.items = Self::build_execute_items(
+                            output.as_deref().filter(|s| !s.is_empty()),
+                            &theme,
+                        );
+                    }
                     self.list_state.invalidate_layout();
                 }
                 ViewerKind::BgTask => {
@@ -1733,8 +1902,10 @@ impl BlockViewerPane {
         if self.kind == ViewerKind::Edit {
             let side_by_side =
                 !self.edit_review && crate::appearance::cache::load_side_by_side_edit();
+            let word_highlight = crate::appearance::cache::load_side_by_side_word_highlight();
             let layout_changed = self.last_content_area.width != content_area.width
-                || self.last_edit_side_by_side != side_by_side;
+                || self.last_edit_side_by_side != side_by_side
+                || self.last_edit_word_highlight != word_highlight;
             if theme_changed || layout_changed {
                 if let RenderBlock::ToolCall(ToolCallBlock::Edit(edit)) = &entry.block {
                     let (items, diff_meta) = Self::build_edit_items(
@@ -1748,6 +1919,7 @@ impl BlockViewerPane {
                     self.list_state.invalidate_layout();
                 }
                 self.last_edit_side_by_side = side_by_side;
+                self.last_edit_word_highlight = word_highlight;
             }
         }
 

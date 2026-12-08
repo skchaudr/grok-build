@@ -1,9 +1,11 @@
 use serde_json::Value;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// Local Pi session metadata derived from the JSONL format owned by Pi.
@@ -48,8 +50,8 @@ pub fn parse_session_switch(value: &Value) -> PiSessionSwitch {
 
 /// One flattened Pi session-tree row for Grok's native tree surface.
 ///
-/// Tree ownership stays in Pi (`get_tree` / `navigateTree`); this is only a
-/// display projection of `{entry, children, label?, labelTimestamp?}`.
+/// Tree ownership stays in Pi (append log + `navigateTree`); this is only a
+/// display projection of the flat `get_entries` append log.
 ///
 /// `depth` is the structural parent-chain length from the root (not the
 /// visual indent). Visual indent/connectors are recomputed in the Pager
@@ -76,98 +78,134 @@ pub struct PiTreeRow {
     pub has_text: bool,
 }
 
-/// Parsed Pi `get_tree` response.
+/// Parsed Pi session tree projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiSessionTree {
     pub leaf_id: Option<String>,
     pub rows: Vec<PiTreeRow>,
 }
 
-pub fn parse_session_tree(value: &Value) -> PiSessionTree {
-    let leaf_id = string(value, &["leafId", "leaf_id"]).map(str::to_owned);
-    let tree = value.get("tree").and_then(Value::as_array);
-    let mut rows = Vec::new();
-    if let Some(roots) = tree {
-        for root in roots {
-            flatten_tree_node(root, 0, None, leaf_id.as_deref(), &mut rows);
-        }
-    }
-    // Mark the path from leaf to roots (Pi highlights active branch).
-    // Guard against cycles so a corrupt parent chain cannot hang /tree forever.
-    if let Some(leaf) = leaf_id.as_deref() {
-        let parents: HashMap<String, Option<String>> = rows
-            .iter()
-            .map(|row| (row.id.clone(), row.parent_id.clone()))
-            .collect();
-        let mut cursor = Some(leaf.to_string());
-        let mut seen = HashSet::new();
-        while let Some(id) = cursor {
-            if !seen.insert(id.clone()) {
-                break;
-            }
-            if let Some(row) = rows.iter_mut().find(|row| row.id == id) {
-                row.on_active_path = true;
-            }
-            cursor = parents.get(&id).cloned().flatten();
-        }
-    }
-    PiSessionTree { leaf_id, rows }
+/// One cached append-log entry projected for the tree builder.
+struct FlatEntry<'a> {
+    entry: &'a Value,
+    id: &'a str,
+    parent: Option<&'a str>,
 }
 
-fn flatten_tree_node(
-    root: &Value,
-    depth: usize,
-    parent_id: Option<&str>,
+/// Rebuild Pi's tree display projection from the flat append log.
+///
+/// Pi's own `get_tree` RPC serializes a recursively nested `{entry, children}`
+/// graph. `JSON.stringify` walks that graph recursively, so a long linear
+/// session (one entry per turn — a few thousand is enough) dies with
+/// `RangeError: Maximum call stack size exceeded` inside Pi itself, before the
+/// adapter ever sees a payload. The append log carries the same `parentId`
+/// links and serializes as a flat array, so the tree is rebuilt here instead.
+///
+/// Ordering matches Pi's `getTree()`: roots and siblings in append order
+/// (monotonic timestamps, so this equals Pi's timestamp sort), orphans and
+/// self-parented entries treated as roots.
+pub fn build_session_tree(entries: &[Value], leaf_id: Option<&str>) -> PiSessionTree {
+    build_session_tree_from(entries.iter(), leaf_id)
+}
+
+fn build_session_tree_from<'a>(
+    entries: impl Iterator<Item = &'a Value>,
     leaf_id: Option<&str>,
-    out: &mut Vec<PiTreeRow>,
-) {
-    // Iterative DFS: deep sessions must not blow the stack or hang the adapter.
-    // toolCallMap is filled while walking assistant messages so toolResult
-    // rows can show `[bash: cmd]` like Pi TreeSelector, not bare `[bash]`.
-    let mut stack: Vec<(Value, usize, Option<String>)> =
-        vec![(root.clone(), depth, parent_id.map(str::to_owned))];
-    let mut visiting = HashSet::new();
-    let mut tool_calls: HashMap<String, (String, Value)> = HashMap::new();
-    while let Some((node, depth, parent_id)) = stack.pop() {
-        let entry = node.get("entry").cloned().unwrap_or_else(|| node.clone());
-        let Some(id) = string(&entry, &["id"]).map(str::to_owned) else {
+) -> PiSessionTree {
+    let nodes: Vec<FlatEntry<'_>> = entries
+        .filter_map(|entry| {
+            Some(FlatEntry {
+                entry,
+                id: string(entry, &["id"])?,
+                parent: entry
+                    .get("parentId")
+                    .or_else(|| entry.get("parent_id"))
+                    .and_then(Value::as_str),
+            })
+        })
+        .collect();
+    let index_by_id: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id, index))
+        .collect();
+    // Self-parented entries are roots in Pi's getTree(); unresolved parents are
+    // orphans and become roots too, so a corrupt chain cannot hide a subtree.
+    let parent_of: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| {
+            let parent = node.parent.filter(|parent| *parent != node.id)?;
+            index_by_id.get(parent).copied()
+        })
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut roots: Vec<usize> = Vec::new();
+    for (index, parent) in parent_of.iter().enumerate() {
+        match parent {
+            Some(parent) => children[*parent].push(index),
+            None => roots.push(index),
+        }
+    }
+
+    // Pi resolves labels through its own index: last label entry wins, an
+    // explicit `label: undefined` clears. Mirror that instead of reading a
+    // `label` field the append log never stores on the target entry.
+    let mut labels: HashMap<&str, (&str, Option<&str>)> = HashMap::new();
+    for node in &nodes {
+        if string(node.entry, &["type"]) != Some("label") {
+            continue;
+        }
+        let Some(target) = string(node.entry, &["targetId"]) else {
             continue;
         };
-        if !visiting.insert(id.clone()) {
-            // Cycle / duplicate id in tree payload.
-            continue;
+        match string(node.entry, &["label"]) {
+            Some(label) => {
+                labels.insert(target, (label, string(node.entry, &["timestamp"])));
+            }
+            None => {
+                labels.remove(target);
+            }
         }
-        let entry_type = string(&entry, &["type"]).unwrap_or("unknown").to_string();
-        if entry_type == "message" {
-            collect_tool_calls(entry.get("message").unwrap_or(&entry), &mut tool_calls);
+    }
+
+    // toolCallMap is filled in append order so toolResult rows can show
+    // `[bash: cmd]` like Pi TreeSelector, not bare `[bash]`.
+    let mut tool_calls: HashMap<String, (String, Value)> = HashMap::new();
+    for node in &nodes {
+        if string(node.entry, &["type"]) == Some("message") {
+            collect_tool_calls(
+                node.entry.get("message").unwrap_or(node.entry),
+                &mut tool_calls,
+            );
         }
-        let label = string(&node, &["label"])
-            .or_else(|| string(&entry, &["label"]))
-            .map(str::to_owned);
-        let label_timestamp =
-            string(&node, &["labelTimestamp", "label_timestamp"]).map(str::to_owned);
-        let timestamp = string(&entry, &["timestamp"]).map(str::to_owned);
+    }
+
+    // Iterative DFS: deep sessions must not blow the stack.
+    let mut rows: Vec<PiTreeRow> = Vec::with_capacity(nodes.len());
+    let mut row_index_by_node: Vec<Option<usize>> = vec![None; nodes.len()];
+    let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&index| (index, 0)).collect();
+    while let Some((index, depth)) = stack.pop() {
+        let node = &nodes[index];
+        let entry_type = string(node.entry, &["type"])
+            .unwrap_or("unknown")
+            .to_string();
         let (role, preview, detail, has_text) =
-            tree_entry_display(&entry, &entry_type, &tool_calls);
-        let children = node
-            .get("children")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let child_ids: Vec<String> = children
+            tree_entry_display(node.entry, &entry_type, &tool_calls);
+        let (label, label_timestamp) = labels
+            .get(node.id)
+            .map(|(label, timestamp)| (Some((*label).to_owned()), timestamp.map(str::to_owned)))
+            .unwrap_or((None, None));
+        let child_ids: Vec<String> = children[index]
             .iter()
-            .filter_map(|child| {
-                let entry = child.get("entry").unwrap_or(child);
-                string(entry, &["id"]).map(str::to_owned)
-            })
+            .map(|&child| nodes[child].id.to_owned())
             .collect();
-        let is_current = leaf_id == Some(id.as_str());
-        out.push(PiTreeRow {
-            id: id.clone(),
-            parent_id,
+        row_index_by_node[index] = Some(rows.len());
+        rows.push(PiTreeRow {
+            id: node.id.to_owned(),
+            parent_id: parent_of[index].map(|parent| nodes[parent].id.to_owned()),
             depth,
-            is_leaf: children.is_empty(),
-            is_current,
+            is_leaf: child_ids.is_empty(),
+            is_current: leaf_id == Some(node.id),
             on_active_path: false,
             role,
             preview,
@@ -175,14 +213,35 @@ fn flatten_tree_node(
             label,
             label_timestamp,
             entry_type,
-            timestamp,
+            timestamp: string(node.entry, &["timestamp"]).map(str::to_owned),
             child_ids,
             has_text,
         });
         // Push children in reverse so left-to-right order is preserved.
-        for child in children.into_iter().rev() {
-            stack.push((child, depth + 1, Some(id.clone())));
+        for &child in children[index].iter().rev() {
+            stack.push((child, depth + 1));
         }
+    }
+
+    // Mark the path from leaf to roots (Pi highlights the active branch).
+    // Guard against cycles so a corrupt parent chain cannot hang /tree forever.
+    if let Some(leaf) = leaf_id {
+        let mut cursor = index_by_id.get(leaf).copied();
+        let mut seen: HashSet<usize> = HashSet::new();
+        while let Some(index) = cursor {
+            if !seen.insert(index) {
+                break;
+            }
+            if let Some(row_index) = row_index_by_node[index] {
+                rows[row_index].on_active_path = true;
+            }
+            cursor = parent_of[index];
+        }
+    }
+
+    PiSessionTree {
+        leaf_id: leaf_id.map(str::to_owned),
+        rows,
     }
 }
 
@@ -208,7 +267,7 @@ fn collect_tool_calls(message: &Value, out: &mut HashMap<String, (String, Value)
 
 /// Returns `(role, one-line preview, short detail, has_text)`.
 ///
-/// Keep this deliberately small: Pi `get_tree` already returns full entries
+/// Keep this deliberately small: the append log carries full entries
 /// (often multi-MB). Shipping full message bodies over ACP freezes the
 /// SessionTree loading UI. List/detail use short projections; full text can
 /// be re-fetched later if needed.
@@ -418,23 +477,6 @@ fn format_tool_call(name: &str, args: &Value) -> String {
             }
         }
     }
-}
-
-/// Return the complete text Pi restores into its editor after tree navigation.
-/// Unlike the tree projection, this is called only for the selected entry.
-pub fn tree_entry_editor_text(value: &Value, entry_id: &str) -> Option<String> {
-    let roots = value.get("tree")?.as_array()?;
-    let mut stack: Vec<&Value> = roots.iter().rev().collect();
-    while let Some(node) = stack.pop() {
-        let entry = node.get("entry").unwrap_or(node);
-        if string(entry, &["id"]) == Some(entry_id) {
-            return session_entry_editor_text(entry);
-        }
-        if let Some(children) = node.get("children").and_then(Value::as_array) {
-            stack.extend(children.iter().rev());
-        }
-    }
-    None
 }
 
 fn session_entry_editor_text(entry: &Value) -> Option<String> {
@@ -843,6 +885,9 @@ pub struct PiCommand {
     pub name: String,
     pub description: String,
     pub source: String,
+    /// Resource identity from get_commands.sourceInfo (legacy: path/location).
+    pub path: Option<String>,
+    pub scope: Option<String>,
     /// Prompt-template / builtin argument hint (placeholder only).
     pub argument_hint: Option<String>,
     /// Snapshot of extension `getArgumentCompletions("")` when present.
@@ -895,6 +940,12 @@ pub enum PiToolContent {
     Image { data: String, mime_type: String },
 }
 
+#[derive(Debug, Clone, Default)]
+struct BranchPath {
+    indices: Vec<usize>,
+    position: HashMap<usize, usize>,
+}
+
 /// Incremental cache for Pi's append-only `get_entries` RPC.
 ///
 /// Pi returns all physical session entries plus the active `leafId`. Retaining
@@ -904,7 +955,8 @@ pub enum PiToolContent {
 #[derive(Debug, Clone, Default)]
 pub struct PiEntryReplayCache {
     session_id: String,
-    entries: Vec<Value>,
+    entries: Vec<Arc<Value>>,
+    branch_path: RefCell<BranchPath>,
     by_id: HashMap<String, usize>,
     last_entry_id: Option<String>,
     leaf_id: Option<String>,
@@ -924,6 +976,16 @@ impl PiEntryReplayCache {
         self.leaf_id.as_deref()
     }
 
+    /// Install an authoritative leaf from Pi without fetching an append-log
+    /// delta when the selected node is already present in this session cache.
+    pub fn select_cached_leaf(&mut self, leaf: Option<&str>) -> bool {
+        if !self.leaf_known || leaf.is_some_and(|id| !self.by_id.contains_key(id)) {
+            return false;
+        }
+        self.leaf_id = leaf.map(str::to_owned);
+        true
+    }
+
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
@@ -933,6 +995,7 @@ impl PiEntryReplayCache {
         self.session_id.push_str(session_id);
         self.entries.clear();
         self.by_id.clear();
+        *self.branch_path.get_mut() = BranchPath::default();
         self.last_entry_id = None;
         self.leaf_id = None;
         self.leaf_known = false;
@@ -941,6 +1004,74 @@ impl PiEntryReplayCache {
 
     pub fn append(&mut self, value: &Value) {
         self.apply_payload(value, true);
+    }
+
+    /// Conservative, self-contained projection for ordinary text conversations.
+    /// Any stateful/custom/tool entry requires the existing full replay.
+    pub fn text_tree_projection(&self) -> Option<Value> {
+        let branch = self.active_branch_entries();
+        if !self.leaf_known || (self.leaf_id.is_some() && branch.is_empty()) {
+            return None;
+        }
+        // Reject stateful histories before cloning/parsing any long text prefix.
+        for entry in &branch {
+            match string(entry, &["type"])? {
+                "model_change" | "thinking_level_change" => continue,
+                "message" => {}
+                _ => return None,
+            }
+            let message = entry.get("message")?;
+            if !matches!(string(message, &["role"])?, "user" | "assistant") {
+                return None;
+            }
+            match message.get("content")? {
+                Value::String(_) => {}
+                Value::Array(parts)
+                    if parts.iter().all(|part| {
+                        matches!(
+                            content_kind(part).as_str(),
+                            "text" | "thinking" | "reasoning"
+                        )
+                    }) => {}
+                _ => return None,
+            }
+        }
+        let mut messages = Vec::new();
+        for entry in branch {
+            match string(entry, &["type"])? {
+                "model_change" | "thinking_level_change" => continue,
+                "message" => {}
+                _ => return None,
+            }
+            let id = string(entry, &["id"])?;
+            let message = entry.get("message")?;
+            let role = string(message, &["role"])?;
+            if !matches!(role, "user" | "assistant") {
+                return None;
+            }
+            let mut parts = Vec::new();
+            for replay in parse_replay_values([entry]) {
+                let (kind, text) = match replay.item {
+                    PiHistoryItem::UserText(text) => ("user", text),
+                    PiHistoryItem::AgentText(text) => ("assistant", text),
+                    PiHistoryItem::AgentThought(text) => ("thinking", text),
+                    _ => return None,
+                };
+                // Skill-body suppression is stateful across messages.
+                if text.contains("<command-name>") || text.contains("<skill") {
+                    return None;
+                }
+                parts.push(serde_json::json!({"kind": kind, "text": text}));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            messages.push(serde_json::json!({
+                "id": id, "role": role,
+                "timestampMs": extract_message_timestamp(entry), "parts": parts
+            }));
+        }
+        Some(serde_json::json!({"version": 1, "messages": messages}))
     }
 
     pub fn replay_entries(&self) -> Vec<PiReplayEntry> {
@@ -959,7 +1090,12 @@ impl PiEntryReplayCache {
         self.by_id
             .get(entry_id)
             .and_then(|index| self.entries.get(*index))
-            .and_then(session_entry_editor_text)
+            .and_then(|entry| session_entry_editor_text(entry))
+    }
+
+    /// Tree projection of the retained append log (see [`build_session_tree`]).
+    pub fn session_tree(&self) -> PiSessionTree {
+        build_session_tree_from(self.entries.iter().map(Arc::as_ref), self.leaf_id.as_deref())
     }
 
     fn apply_payload(&mut self, value: &Value, incremental: bool) {
@@ -977,7 +1113,7 @@ impl PiEntryReplayCache {
                 continue;
             }
             let index = self.entries.len();
-            self.entries.push(entry.clone());
+            self.entries.push(Arc::new(entry.clone()));
             if let Some(id) = id {
                 self.last_entry_id = Some(id.clone());
                 self.by_id.insert(id, index);
@@ -987,30 +1123,44 @@ impl PiEntryReplayCache {
 
     fn active_branch_entries(&self) -> Vec<&Value> {
         if !self.leaf_known {
-            return self.entries.iter().collect();
+            return self.entries.iter().map(Arc::as_ref).collect();
         }
         let Some(leaf_id) = self.leaf_id.as_deref() else {
             return Vec::new();
         };
-        let mut path = Vec::new();
+        let mut path = self.branch_path.borrow_mut();
+        let mut suffix = Vec::new();
         let mut cursor = Some(leaf_id);
         let mut seen = HashSet::new();
+        let mut retained = 0;
+        // Recover only the path from the new leaf to the cached common
+        // ancestor. Known nodes are immutable for this append-log lifetime.
         while let Some(id) = cursor {
-            if !seen.insert(id) {
-                return Vec::new();
-            }
             let Some(index) = self.by_id.get(id).copied() else {
                 return Vec::new();
             };
-            let entry = &self.entries[index];
-            path.push(entry);
-            cursor = entry
+            if let Some(position) = path.position.get(&index) {
+                retained = position + 1;
+                break;
+            }
+            if !seen.insert(index) {
+                return Vec::new();
+            }
+            suffix.push(index);
+            cursor = self.entries[index]
                 .get("parentId")
-                .or_else(|| entry.get("parent_id"))
+                .or_else(|| self.entries[index].get("parent_id"))
                 .and_then(Value::as_str);
         }
-        path.reverse();
-        path
+        let BranchPath { indices, position } = &mut *path;
+        for index in indices.drain(retained..) {
+            position.remove(&index);
+        }
+        for index in suffix.into_iter().rev() {
+            position.insert(index, indices.len());
+            indices.push(index);
+        }
+        indices.iter().map(|&index| self.entries[index].as_ref()).collect()
     }
 }
 
@@ -1301,6 +1451,17 @@ pub fn parse_commands(value: &Value) -> Vec<PiCommand> {
                 source: string(item, &["source", "origin"])
                     .unwrap_or_default()
                     .to_string(),
+                path: item
+                    .get("sourceInfo")
+                    .and_then(|info| string(info, &["path"]))
+                    .or_else(|| string(item, &["path"]))
+                    .filter(|path| !path.trim().is_empty())
+                    .map(str::to_string),
+                scope: item
+                    .get("sourceInfo")
+                    .and_then(|info| string(info, &["scope"]))
+                    .or_else(|| string(item, &["scope", "location"]))
+                    .map(str::to_string),
                 argument_hint,
                 argument_completions,
             });
@@ -1317,15 +1478,6 @@ pub fn parse_messages(value: &Value) -> Vec<PiReplayEntry> {
         .or_else(|| value.get("history"))
         .unwrap_or(value);
     parse_replay_values(source.as_array().into_iter().flatten())
-}
-
-/// Parse Pi's persisted active branch rather than only the compacted runtime
-/// context. The RPC payload is an append log plus `leafId`; sibling branches are
-/// excluded while messages before compaction and visible summaries are kept.
-pub fn parse_entries(value: &Value) -> Vec<PiReplayEntry> {
-    let mut cache = PiEntryReplayCache::default();
-    cache.reset("", value);
-    cache.replay_entries()
 }
 
 /// Eval-v2-only nested host tool calls never enter Pi's model transcript; the
@@ -1721,6 +1873,151 @@ pub fn extract_delta(value: &Value) -> (String, String) {
     }
 }
 
+const TOOL_ARGUMENT_UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Rebuild a model-generated tool call from Pi RPC's delta-only JSON events.
+/// This state is presentation-only: Pi's final `toolCall.arguments` remains
+/// authoritative and is applied at `toolcall_end`.
+#[derive(Debug, Clone)]
+pub(crate) struct PiToolCallStream {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    raw_arguments: String,
+    last_emitted: Option<Value>,
+    last_parse_at: Option<std::time::Instant>,
+}
+
+impl PiToolCallStream {
+    pub(crate) fn new(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            raw_arguments: String::new(),
+            last_emitted: None,
+            last_parse_at: None,
+        }
+    }
+
+    pub(crate) fn push_delta(&mut self, delta: &str) -> Option<Value> {
+        self.push_delta_at(delta, std::time::Instant::now())
+    }
+
+    fn push_delta_at(&mut self, delta: &str, now: std::time::Instant) -> Option<Value> {
+        if delta.is_empty() {
+            return None;
+        }
+        self.raw_arguments.push_str(delta);
+        // Throttle parsing as well as ACP notifications. Otherwise each tiny
+        // token delta reparses the entire accumulated JSON and becomes
+        // quadratic for large write/edit arguments.
+        if self
+            .last_parse_at
+            .is_some_and(|last| now.saturating_duration_since(last) < TOOL_ARGUMENT_UPDATE_INTERVAL)
+        {
+            return None;
+        }
+        self.last_parse_at = Some(now);
+        let parsed = parse_partial_json_object(&self.raw_arguments)?;
+        if self.last_emitted.as_ref() == Some(&parsed) {
+            return None;
+        }
+        self.last_emitted = Some(parsed.clone());
+        Some(parsed)
+    }
+
+    /// Apply the final authoritative arguments, even when the stream was
+    /// throttled immediately before completion.
+    pub(crate) fn finish(&mut self, arguments: Value) -> Option<Value> {
+        if self.last_emitted.as_ref() == Some(&arguments) {
+            return None;
+        }
+        self.last_emitted = Some(arguments.clone());
+        Some(arguments)
+    }
+}
+
+/// Parse a complete object or repair a streamed JSON prefix for display.
+/// If the current field is still syntactically incomplete, fall back to the
+/// last complete top-level field boundary rather than hiding earlier values.
+fn parse_partial_json_object(raw: &str) -> Option<Value> {
+    if let Ok(value) = serde_json::from_str::<Value>(raw) {
+        return value.is_object().then_some(value);
+    }
+    if raw.trim().is_empty() {
+        return None;
+    }
+
+    let (candidate, commas) = close_partial_json(raw)?;
+    if let Some(value) = parse_json_object(&candidate) {
+        return Some(value);
+    }
+
+    for comma in commas.into_iter().rev() {
+        let prefix = raw.get(..comma)?.trim_end();
+        let (candidate, _) = close_partial_json(prefix)?;
+        if let Some(value) = parse_json_object(&candidate) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn parse_json_object(candidate: &str) -> Option<Value> {
+    let value = serde_json::from_str::<Value>(candidate).ok()?;
+    value.is_object().then_some(value)
+}
+
+/// Close open strings/containers in a JSON prefix and locate commas between
+/// top-level fields. Invalid container ordering is rejected, not guessed at.
+fn close_partial_json(raw: &str) -> Option<(String, Vec<usize>)> {
+    let mut closers = Vec::new();
+    let mut top_level_commas = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (byte_index, ch) in raw.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => in_string = true,
+            '{' => closers.push('}'),
+            '[' => closers.push(']'),
+            '}' | ']' => {
+                if closers.pop() != Some(ch) {
+                    return None;
+                }
+            }
+            ',' if closers.len() == 1 && closers.last() == Some(&'}') => {
+                top_level_commas.push(byte_index);
+            }
+            _ => {}
+        }
+    }
+
+    let mut candidate = raw.to_string();
+    if in_string {
+        // Preserve a trailing backslash as a literal instead of letting it
+        // escape the synthetic closing quote.
+        if escaped {
+            candidate.push('\\');
+        }
+        candidate.push('"');
+    }
+    for closer in closers.iter().rev() {
+        candidate.push(*closer);
+    }
+    Some((candidate, top_level_commas))
+}
+
 pub fn string<'a>(value: &'a Value, names: &[&str]) -> Option<&'a str> {
     names
         .iter()
@@ -1743,3 +2040,61 @@ pub fn json_text(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod text_tree_projection_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn known_tree_leaves_reuse_the_parent_path_and_reject_missing_nodes() {
+        let mut cache = PiEntryReplayCache::default();
+        cache.reset("s", &serde_json::json!({
+            "leafId":"left",
+            "entries":[
+                {"id":"root","parentId":null},
+                {"id":"left","parentId":"root"},
+                {"id":"right","parentId":"root"}
+            ]
+        }));
+        let ids = |cache: &PiEntryReplayCache| cache.active_branch_entries()
+            .into_iter().map(|entry| entry["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&cache), ["root", "left"]);
+        assert!(cache.select_cached_leaf(Some("right")));
+        assert_eq!(ids(&cache), ["root", "right"]);
+        assert!(!cache.select_cached_leaf(Some("missing")));
+        assert_eq!(ids(&cache), ["root", "right"]);
+        assert!(cache.select_cached_leaf(None));
+        assert!(ids(&cache).is_empty());
+        assert!(cache.select_cached_leaf(Some("root")));
+        assert_eq!(ids(&cache), ["root"]);
+    }
+
+    #[test]
+    fn stable_entry_identity_and_complex_history_fallback() {
+        let mut cache = PiEntryReplayCache::default();
+        cache.reset("s", &json!({"leafId":"a","entries":[
+            {"id":"u","parentId":null,"type":"message","message":{"role":"user","content":"hi"}},
+            {"id":"a","parentId":"u","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}
+        ]}));
+        let projection = cache.text_tree_projection().unwrap();
+        assert_eq!(projection["messages"][0]["id"], "u");
+        assert_eq!(projection["messages"][1]["parts"][0]["text"], "hello");
+        cache.append(&json!({"leafId":"t","entries":[
+            {"id":"t","parentId":"a","type":"message","message":{"role":"toolResult","content":"result"}}
+        ]}));
+        assert!(cache.text_tree_projection().is_none());
+        cache.append(&json!({"leafId":"missing","entries":[]}));
+        assert!(cache.text_tree_projection().is_none());
+    }
+    #[test]
+    fn custom_entries_and_images_do_not_silently_disappear() {
+        for entry in [
+            json!({"id":"c","type":"custom","customType":"workflow","data":{}}),
+            json!({"id":"c","type":"message","message":{"role":"user","content":[{"type":"image","data":"AA==","mimeType":"image/png"}]}}),
+        ] {
+            let mut cache = PiEntryReplayCache::default();
+            cache.reset("s", &json!({"leafId":"c","entries":[entry]}));
+            assert!(cache.text_tree_projection().is_none());
+        }
+    }
+}

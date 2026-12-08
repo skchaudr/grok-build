@@ -393,6 +393,9 @@ pub struct PagerLocalSnapshot {
     /// `[toolset.ask_user_question].timeout_enabled` mirror (effective TOML merge, like `show_tips`).
     /// `None` means unset in TOML, so the default `true` applies.
     pub ask_user_question_timeout_enabled: Option<bool>,
+    /// `[toolset.ask_user_question].timeout_secs` mirror (effective TOML merge, like `ask_user_question_timeout_enabled`).
+    /// `None` means unset in TOML, so the default `RESPONSE_TIMEOUT` applies.
+    pub ask_user_question_timeout_secs: Option<u64>,
     /// Live `voice_config.language` at snapshot time.
     /// Lets the modal show the language actually in effect when `[ui].voice_stt_language` is unset but an explicit `[voice].language` applies.
     pub voice_stt_language: String,
@@ -421,6 +424,7 @@ impl Default for PagerLocalSnapshot {
             prompt_cursor: crate::appearance::PromptCursor::default().to_config_value(),
             auto_mode_gate: false,
             ask_user_question_timeout_enabled: None,
+            ask_user_question_timeout_secs: None,
             voice_stt_language: xai_grok_voice::STT_LANGUAGE_DEFAULT.to_string(),
             subagent_model_inheritance: FeatureOverrideState::new(
                 Feature::SubagentModelInheritance,
@@ -468,6 +472,15 @@ pub fn canonical_screen_mode(value: Option<&str>) -> &'static str {
     } else {
         "fullscreen"
     }
+}
+
+/// Canonical `[ui] tool_call_density`. Labels and legacy aliases (`verbose`,
+/// `minimal`) are accepted; anything unparseable falls back to the default.
+pub fn canonical_tool_call_density(value: Option<&str>) -> &'static str {
+    value
+        .and_then(crate::appearance::cache::ToolCallDensity::parse)
+        .unwrap_or_default()
+        .as_canonical()
 }
 
 impl PagerLocalSnapshot {
@@ -683,6 +696,7 @@ pub fn current_value_for(
         )),
         "pi_eval_v2_only" => Some(SettingValue::Bool(ui.pi_eval_v2_only)),
         "pi_eval_mcp" => Some(SettingValue::Bool(ui.pi_eval_mcp)),
+        "pi_omp_shell" => Some(SettingValue::Bool(ui.pi_omp_shell)),
         "psm_resume_index" => Some(SettingValue::Bool(ui.psm_resume_index)),
         "pi_tree_file_rollback" => Some(SettingValue::Bool(ui.pi_tree_file_rollback)),
         "pi_tree_skip_summary_prompt" => Some(SettingValue::Bool(ui.pi_tree_skip_summary_prompt)),
@@ -700,6 +714,7 @@ pub fn current_value_for(
         "review_file_tree" => Some(SettingValue::Bool(ui.review_file_tree)),
         "review_include_reads" => Some(SettingValue::Bool(ui.review_include_reads)),
         "dashboard_preview" => Some(SettingValue::Bool(ui.dashboard_preview_enabled())),
+        "pi_custom_tool_renderer" => Some(SettingValue::Bool(ui.pi_custom_tool_renderer)),
         // The cache is the send-path source of truth (same pattern as group_tool_verbs)
         "page_flip_on_send" => Some(SettingValue::Bool(
             crate::appearance::cache::load_page_flip_on_send(),
@@ -766,23 +781,40 @@ pub fn current_value_for(
                 .unwrap_or(3),
         )),
         // Live cache (like `render_mermaid`).
+        "show_status_tool_calls" => Some(SettingValue::Bool(
+            crate::appearance::cache::load_show_status_tool_calls(),
+        )),
         "show_thinking_blocks" => Some(SettingValue::Bool(
             crate::appearance::cache::load_show_thinking_blocks(),
+        )),
+        "collapse_thinking_blocks" => Some(SettingValue::Bool(
+            crate::appearance::cache::load_collapse_thinking_blocks(),
+        )),
+        "thinking_stream_mode" => Some(SettingValue::Enum(
+            crate::appearance::cache::load_thinking_stream_mode().as_canonical(),
         )),
         // Live cache; read by the prompt render path once per frame.
         "thinking_border_colors" => Some(SettingValue::Bool(
             crate::appearance::cache::load_thinking_border_colors(),
         )),
-        // Live cache (like `show_thinking_blocks`).
-        "group_tool_verbs" => Some(SettingValue::Bool(
-            crate::appearance::cache::load_group_tool_verbs(),
+        // Live cache: a `/density` change must show in an already-open modal.
+        "tool_call_density" => Some(SettingValue::Enum(
+            crate::appearance::cache::load_tool_call_density().as_canonical(),
         )),
-        // Live cache (like `group_tool_verbs`).
-        "collapsed_edit_blocks" => Some(SettingValue::Bool(
-            crate::appearance::cache::load_collapsed_edit_blocks(),
+        "codemode_expanded_by_default" => Some(SettingValue::Bool(
+            crate::appearance::cache::load_codemode_expanded_by_default(),
         )),
         "side_by_side_edit" => Some(SettingValue::Bool(
             crate::appearance::cache::load_side_by_side_edit(),
+        )),
+        "side_by_side_word_highlight" => Some(SettingValue::Bool(
+            crate::appearance::cache::load_side_by_side_word_highlight(),
+        )),
+        "tool_card_click_action" => Some(SettingValue::Enum(
+            crate::appearance::cache::load_tool_card_click_action().as_canonical(),
+        )),
+        "timeline_haptics" => Some(SettingValue::Enum(
+            crate::appearance::cache::load_timeline_haptics().as_canonical(),
         )),
         "ctrl_o_tool_expansion" => Some(SettingValue::Enum(
             match ui.ctrl_o_tool_expansion.as_deref() {
@@ -884,6 +916,14 @@ pub fn current_value_for(
         // The value the shell latches at the next start, every tier included; the detail text separates the saved key from it
         "subagent_model_inheritance" => Some(SettingValue::Bool(
             pager.subagent_model_inheritance.resolve().value,
+        )),
+        // ask_user_question timeout in seconds: reflects the effective TOML merge
+        // The toggle writes the user layer, and the env and remote settings tiers feed the final gate at agent build
+        // None falls back to the resolver-shared default (1800)
+        "toolset.ask_user_question.timeout_secs" => Some(SettingValue::Int(
+            pager
+                .ask_user_question_timeout_secs
+                .unwrap_or(ask_user_question::RESPONSE_TIMEOUT.as_secs()) as i64,
         )),
         // default_selected_permission: maps `[ui].default_selected_permission` onto one of the four registry canonicals
         // `None` or an unrecognised value on disk falls back to `always_allow_all_sessions`, the effective default
@@ -1060,6 +1100,13 @@ mod tests {
                         "show_timestamps default drifts from UiConfig::default()"
                     );
                 }
+                ("show_status_tool_calls", SettingKind::Bool { default }) => {
+                    assert_eq!(
+                        *default,
+                        ui.show_status_tool_calls.unwrap_or(true),
+                        "show_status_tool_calls default drifts from UiConfig::default()"
+                    );
+                }
                 ("show_timeline", SettingKind::Bool { default }) => {
                     // Single-sourced via UiConfig::show_timeline_enabled(); this guards that defs.rs wired the resolver, not a stray literal
                     assert_eq!(
@@ -1129,6 +1176,9 @@ mod tests {
                 }
                 ("dashboard_preview", SettingKind::Bool { default }) => {
                     assert_eq!(ui.dashboard_preview_enabled(), *default);
+                }
+                ("pi_omp_shell", SettingKind::Bool { default }) => {
+                    assert_eq!(*default, ui.pi_omp_shell);
                 }
                 ("page_flip_on_send", SettingKind::Bool { default }) => {
                     assert_eq!(
@@ -1219,11 +1269,38 @@ mod tests {
                         "auto_light_theme default drifts from UiConfig::default()",
                     );
                 }
+                ("tool_card_click_action", SettingKind::Enum { default, .. }) => {
+                    assert_eq!(
+                        *default,
+                        ui.tool_card_click_action.as_deref().unwrap_or("select")
+                    );
+                    assert_eq!(
+                        *default,
+                        crate::appearance::cache::ToolCardClickAction::default().as_canonical()
+                    );
+                }
+                ("thinking_stream_mode", SettingKind::Enum { default, .. }) => {
+                    assert_eq!(
+                        *default,
+                        ui.thinking_stream_mode.as_deref().unwrap_or("height_hold")
+                    );
+                    assert_eq!(
+                        *default,
+                        crate::appearance::cache::ThinkingStreamMode::default().as_canonical()
+                    );
+                }
                 ("ctrl_o_tool_expansion", SettingKind::Enum { default, .. }) => {
                     assert_eq!(
                         *default,
                         ui.ctrl_o_tool_expansion.as_deref().unwrap_or("write_edit"),
                         "ctrl_o_tool_expansion default drifts from UiConfig::default()",
+                    );
+                }
+                ("timeline_haptics", SettingKind::Enum { default, .. }) => {
+                    assert_eq!(
+                        *default,
+                        crate::appearance::cache::TimelineHapticStrength::default().as_canonical(),
+                        "timeline_haptics default drifts from TimelineHapticStrength",
                     );
                 }
                 // permission_mode: None on disk falls back to "ask"
@@ -1313,12 +1390,33 @@ mod tests {
                          shared resolver const in xai-grok-tools"
                     );
                 }
+                // ask_user_question timeout in seconds: anchored on the tool's `RESPONSE_TIMEOUT` const
+                ("toolset.ask_user_question.timeout_secs", SettingKind::Int { default, .. }) => {
+                    assert_eq!(
+                        *default,
+                        ask_user_question::RESPONSE_TIMEOUT.as_secs() as i64,
+                        "toolset.ask_user_question.timeout_secs default drifts from the \
+                         tool's RESPONSE_TIMEOUT const"
+                    );
+                }
                 // show_thinking_blocks: Option<bool>; None reads as true (client default)
                 ("show_thinking_blocks", SettingKind::Bool { default }) => {
                     assert_eq!(
                         *default,
                         ui.show_thinking_blocks.unwrap_or(true),
                         "show_thinking_blocks default drifts from UiConfig::default()"
+                    );
+                }
+                // collapse_thinking_blocks: Option<bool>; None reads as false (client default)
+                ("collapse_thinking_blocks", SettingKind::Bool { default }) => {
+                    assert_eq!(
+                        *default,
+                        ui.collapse_thinking_blocks.unwrap_or(false),
+                        "collapse_thinking_blocks default drifts from UiConfig::default()"
+                    );
+                    assert!(
+                        !*default,
+                        "collapse_thinking_blocks must default OFF"
                     );
                 }
                 // thinking_border_colors: Option<bool>; None reads as true (client default)
@@ -1346,6 +1444,14 @@ mod tests {
                         "collapsed_edit_blocks default drifts from UiConfig::default()"
                     );
                     assert!(!*default, "collapsed_edit_blocks must default OFF");
+                }
+                ("codemode_expanded_by_default", SettingKind::Bool { default }) => {
+                    assert_eq!(
+                        *default,
+                        ui.codemode_expanded_by_default.unwrap_or(false),
+                        "codemode_expanded_by_default default drifts from UiConfig::default()"
+                    );
+                    assert!(!*default, "codemode_expanded_by_default must default OFF");
                 }
                 // prompt_suggestions: Option<bool>; None reads as true (client default)
                 ("prompt_suggestions", SettingKind::Bool { default }) => {
@@ -1712,6 +1818,20 @@ mod tests {
                     );
                     assert!(!*default, "review_file_tree must default OFF");
                 }
+                ("tool_call_density", SettingKind::Enum { default, .. }) => {
+                    assert_eq!(
+                        ui.tool_call_density, None,
+                        "test assumes UiConfig::default().tool_call_density is None"
+                    );
+                    assert_eq!(
+                        *default,
+                        crate::settings::canonical_tool_call_density(
+                            ui.tool_call_density.as_deref()
+                        ),
+                        "tool_call_density default drifts from UiConfig::default()"
+                    );
+                    assert_eq!(*default, "compact-all-grouped");
+                }
                 ("review_include_reads", SettingKind::Bool { default }) => {
                     assert_eq!(
                         *default, ui.review_include_reads,
@@ -1858,6 +1978,13 @@ mod tests {
                         *default,
                         crate::appearance::cache::SIDE_BY_SIDE_EDIT_DEFAULT,
                         "side_by_side_edit default drifts from the process-local cache initializer"
+                    );
+                }
+                ("side_by_side_word_highlight", SettingKind::Bool { default }) => {
+                    assert_eq!(
+                        *default,
+                        crate::appearance::cache::SIDE_BY_SIDE_WORD_HIGHLIGHT_DEFAULT,
+                        "word highlight default drifts from the renderer cache"
                     );
                 }
                 // plan_mode: per-session, not persisted.
@@ -2267,8 +2394,14 @@ mod tests {
     fn search_multi_word_and() {
         let reg = SettingsRegistry::defaults();
         let hits = reg.search("compact density");
-        assert_eq!(hits.len(), 1, "expected 1 match for 'compact density'");
-        assert_eq!(hits.first().map(|h| h.key), Some("compact_mode"));
+        assert_eq!(
+            hits.len(),
+            2,
+            "compact_mode and tool_call_density both carry these keywords"
+        );
+        let keys: Vec<&str> = hits.iter().map(|h| h.key).collect();
+        assert!(keys.contains(&"compact_mode"));
+        assert!(keys.contains(&"tool_call_density"));
 
         let empty = reg.search("xyzzy-no-match");
         assert!(empty.is_empty(), "expected no match for 'xyzzy-no-match'");

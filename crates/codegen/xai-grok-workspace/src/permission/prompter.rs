@@ -9,9 +9,9 @@ use crate::permission::{
 };
 use agent_client_protocol::{self as acp, Client as _};
 use xai_acp_lib::AcpAgentGatewaySender as GatewaySender;
-use xai_grok_mcp::servers::parse_mcp_qualified_name;
 use xai_grok_session_events::{Event, EventWriter, PermissionDecision};
 use xai_grok_tools::implementations::grok_build::web_fetch::domain_from_url;
+use xai_grok_workspace_types::mcp_names::parse_mcp_qualified_name;
 
 const REJECT_ONCE_LABEL: &str = "No, and tell Grok what to do differently";
 
@@ -22,7 +22,9 @@ pub const ALLOW_EDITS_SESSION_OPTION_ID: &str = "allow-edits-session";
 /// Stable id for the "enable always-approve mode" option prepended for TUI / Pager / Desktop clients.
 /// Shell maps it to [`PromptOutcome::AllowOnce`] and persists nothing; the pager separately fires `set_yolo_mode(true)`.
 /// Keeps the wire plain ACP. An unrecognized client still gets `AllowOnce`; worst case the current call is granted but the toggle does not flip.
-pub const ENABLE_ALWAYS_APPROVE_OPTION_ID: &str = "enable-always-approve";
+/// Canonical definition lives in `xai_grok_workspace_types::types::permission` so the Pager renderer can read the id
+/// without depending on the workspace runtime crate; re-exported here for every shell-side caller.
+pub use xai_grok_workspace_types::types::permission::ENABLE_ALWAYS_APPROVE_OPTION_ID;
 
 /// Defined once so the label is identical across every permission prompt (edit, bash, MCP, web_fetch, fallback).
 const ENABLE_ALWAYS_APPROVE_LABEL: &str =

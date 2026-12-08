@@ -8,6 +8,26 @@ use std::path::PathBuf;
 use crate::session::persistence::Summary;
 use crate::util::config::DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT;
 
+/// `_meta` key carrying the persistent-memory implementation pinned at session spawn.
+/// Lives here (wire constant) because the Pager reads it in both profiles;
+/// `session::handle` previously exported it.
+pub const MEMORY_MODE_META_KEY: &str = "x.ai/memoryMode";
+
+pub(crate) fn new_submission(
+    session_id: String,
+    client_type: prod_mc_cli_chat_proxy_types::feedback_types::ClientType,
+    content: prod_mc_cli_chat_proxy_types::feedback_types::FeedbackContent,
+) -> prod_mc_cli_chat_proxy_types::feedback_types::FeedbackSubmission {
+    let mut submission =
+        prod_mc_cli_chat_proxy_types::feedback_types::FeedbackSubmission::with_content(
+            session_id,
+            client_type,
+            content,
+        );
+    submission.shell_version = Some(xai_grok_version::VERSION.to_string());
+    submission
+}
+
 // ── Session list ───────────────────────────────────────────────────────
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -185,11 +205,7 @@ impl ClientFeedbackInput {
             (_, _, text) => FeedbackContent::Text(text.unwrap_or_default()),
         };
 
-        let mut s = crate::session::feedback_manager::new_submission(
-            self.session_id.clone(),
-            self.client_type,
-            content,
-        );
+        let mut s = new_submission(self.session_id.clone(), self.client_type, content);
         s.turn_number = turn_number;
         s.images = std::mem::take(&mut self.images);
         s.feedback_categories = self.feedback_categories.clone();
@@ -579,6 +595,15 @@ pub struct AssistantUsageMetric {
     /// True when input/output were estimated from content (provider usage was 0).
     #[serde(default)]
     pub usage_estimated: bool,
+    /// Thinking/reasoning tokens (a subset of `output` per Pi's usage contract).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<u64>,
+    /// Pi-measured milliseconds from request start to response end (monotonic clock).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// `output` (reasoning included) tokens per second over `duration_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f64>,
 }
 
 /// Aggregate token totals for cache stats.

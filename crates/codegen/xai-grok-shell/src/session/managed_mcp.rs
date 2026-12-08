@@ -10,7 +10,53 @@ use xai_grok_workspace::permission::resolution::{
     McpBlockReason, McpSubject, McpVerdict, PolicySubjectOrigin,
 };
 
-pub(crate) use xai_grok_config::mcp_servers::{admit_client_mcp_servers, mcp_server_name};
+pub(crate) use xai_grok_config::mcp_servers::admit_client_mcp_servers;
+/// Vendor kill-switch attribution key: normalized URL for Http/Sse (a client re-forwards the same endpoint under any display name), name for Stdio.
+/// Only for [`admit_client_mcp_servers`]; merge/discovery maps key by name.
+fn mcp_vendor_block_key(s: &acp::McpServer) -> String {
+    match s {
+        acp::McpServer::Http(acp::McpServerHttp { url, .. })
+        | acp::McpServer::Sse(acp::McpServerSse { url, .. }) => normalize_url(url),
+        acp::McpServer::Stdio(acp::McpServerStdio { name, .. }) => name.clone(),
+        // TODO(acp-0.10): `McpServer` is #[non_exhaustive].
+        _ => String::new(),
+    }
+}
+
+// Moved to `crate::util::config` so ungated consumers (folder trust, CLI name
+// listings) do not depend on the stock MCP runtime; re-exported here to keep
+// `managed_mcp::mcp_server_name` paths working.
+pub(crate) use crate::util::config::mcp_server_name;
+
+/// Merge/discovery map key: server NAME is the sole merge identity (two names sharing one URL are distinct servers).
+/// Every name-keyed map in this module must derive its key through this helper so merge and discovery keying cannot desynchronize.
+fn mcp_merge_key(s: &acp::McpServer) -> String {
+    mcp_server_name(s).to_string()
+}
+
+/// Whole-definition equality. Not the derived `==` directly: `env`/`headers` come from HashMap
+/// iteration, so two loads of one TOML differ in order; `args` order stays significant.
+fn mcp_server_definitions_equal(a: &acp::McpServer, b: &acp::McpServer) -> bool {
+    canonical_definition(a) == canonical_definition(b)
+}
+
+fn canonical_definition(server: &acp::McpServer) -> acp::McpServer {
+    let mut server = server.clone();
+    match &mut server {
+        acp::McpServer::Stdio(s) => s
+            .env
+            .sort_by(|a, b| (&a.name, &a.value).cmp(&(&b.name, &b.value))),
+        acp::McpServer::Http(s) => s
+            .headers
+            .sort_by(|a, b| (&a.name, &a.value).cmp(&(&b.name, &b.value))),
+        acp::McpServer::Sse(s) => s
+            .headers
+            .sort_by(|a, b| (&a.name, &a.value).cmp(&(&b.name, &b.value))),
+        // `McpServer` is #[non_exhaustive]; unknown transports have nothing to canonicalize.
+        _ => {}
+    }
+    server
+}
 
 pub(crate) fn merge_managed_mcp_servers(
     client_mcp_servers: Vec<acp::McpServer>,
@@ -26,6 +72,8 @@ pub(crate) fn merge_managed_mcp_servers(
 }
 
 /// Returns `true` if the command was enqueued (session still alive).
+/// Shared core for every "re-merge MCP sources into a live session" path (config hot-reload, post-grant reload, plugin reload).
+#[cfg(feature = "stock-mcp")]
 pub(crate) fn merge_and_send_managed_mcp_update(
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::session::SessionCommand>,
     cwd: &std::path::Path,

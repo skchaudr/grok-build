@@ -18,8 +18,13 @@
 //! The user always submits with Enter; nothing is auto-sent.
 //! Submit promotes any remaining interim text into the bound prompt, then resets capture; a clip that has shown no
 //! partial yet keeps its target so its one final lands as the next draft.
+
+#[cfg(feature = "stock-agent")]
 mod auth;
 mod handle;
+
+// Voice STT/TTS billing rides the grok.com bearer; Pi closures have no voice auth.
+#[cfg(feature = "stock-agent")]
 pub use auth::build_stt_routes;
 pub use handle::handle_tagged_voice_event;
 #[cfg(test)]

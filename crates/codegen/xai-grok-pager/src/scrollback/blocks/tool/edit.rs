@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -183,6 +184,8 @@ fn render_diff_hunks_core(
 ) -> Vec<DiffLineOutput> {
     let syntect = get_syntect();
     let mut lines = Vec::new();
+    let layout = gutter_layout(gutter_line_number_max(hunks), config);
+    let indent_width = if config.indent { INDENT.len() } else { 0 };
 
     for (i, hunk) in hunks.iter().enumerate() {
         if i > 0 && !lines.is_empty() && !config.hunk_separator.is_empty() {
@@ -215,8 +218,6 @@ fn render_diff_hunks_core(
         if hunk.is_empty() {
             continue;
         }
-        let layout = gutter_layout(hunk, config);
-        let indent_width = if config.indent { INDENT.len() } else { 0 };
         let content_width = (width as usize).saturating_sub(layout.total);
         // A diff interleaves two file versions; give each side its own highlighter so a multi-line construct can't leak across sides
         // Equal lines render on the new side and advance both
@@ -586,7 +587,20 @@ fn project_styles_onto_wrap_segments(
     Some(rows)
 }
 
-/// Gutter layout computed from a hunk and config.
+/// Highest line number per side across all hunks of one block, as `(old, new)`.
+fn gutter_line_number_max(hunks: &[DiffHunk]) -> (usize, usize) {
+    let mut max_old = 1usize;
+    let mut max_new = 1usize;
+    for hunk in hunks {
+        for line in hunk {
+            max_old = max_old.max(line.lo.max(1));
+            max_new = max_new.max(line.ln.max(1));
+        }
+    }
+    (max_old, max_new)
+}
+
+/// Gutter layout computed from the block-wide line-number widths and config.
 struct GutterLayout {
     /// Width of old-file column (0 in single mode).
     width_old: usize,
@@ -598,15 +612,11 @@ struct GutterLayout {
     dual: bool,
 }
 
-/// Calculate gutter layout for a hunk.
-fn gutter_layout(hunk: &DiffHunk, config: &DiffRenderConfig) -> GutterLayout {
-    let mut max_old = 1usize;
-    let mut max_new = 1usize;
-
-    for line in hunk {
-        max_old = max_old.max(line.lo.max(1));
-        max_new = max_new.max(line.ln.max(1));
-    }
+/// Calculate gutter layout for the given line-number widths.
+/// `widths` spans every hunk of the block: a per-hunk width would shift the content column between hunks of
+/// one card (e.g. `Edit ×2` whose first region is at line 6 and its second at line 201).
+fn gutter_layout(widths: (usize, usize), config: &DiffRenderConfig) -> GutterLayout {
+    let (max_old, max_new) = widths;
 
     let indent_width = if config.indent { INDENT.len() } else { 0 };
 
@@ -795,6 +805,9 @@ pub struct EditToolCallBlock {
     pub summary_untrusted: bool,
     /// Cached `(insertions, deletions)` count, computed eagerly from hunks.
     change_counts: (usize, usize),
+    /// Changes even for same-length replacements and whole-block ACP swaps.
+    /// Clones retain the revision, making viewer tick detection constant-time.
+    content_generation: u64,
     /// Hunk-only first paint; may upgrade to FileScoped via the edit-HL worker.
     pub highlight: EditHighlightPhase,
     /// Whether this ordinary edit targets a memory v2 scope.
@@ -816,7 +829,16 @@ fn workflow_script_name(path: &str) -> Option<String> {
     Some(p.file_stem()?.to_string_lossy().into_owned())
 }
 
+fn next_edit_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl EditToolCallBlock {
+    pub(crate) fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
     /// Pre-completed blocks have no meaningful local timing, so `started_at` is `None`.
     /// Timing is only set for blocks that enter a running UI state (via `set_last_running(true)` in `ScrollbackState`).
     pub fn new(path: impl Into<String>, hunks: Vec<DiffHunk>) -> Self {
@@ -839,6 +861,7 @@ impl EditToolCallBlock {
             display_name,
             summary_untrusted: false,
             change_counts,
+            content_generation: next_edit_generation(),
             highlight: EditHighlightPhase::HunkOnly,
             is_memory_activity: false,
         }
@@ -919,6 +942,7 @@ impl EditToolCallBlock {
         self.edit_count = hunks.len().max(1);
         self.change_counts = Self::compute_changes(&hunks);
         self.hunks = hunks;
+        self.content_generation = next_edit_generation();
     }
 
     /// Count insertions and deletions across all hunks.
@@ -938,7 +962,7 @@ impl EditToolCallBlock {
     }
 
     /// Get pre-computed insertion/deletion counts.
-    fn count_changes(&self) -> (usize, usize) {
+    pub(crate) fn count_changes(&self) -> (usize, usize) {
         self.change_counts
     }
 
@@ -1270,9 +1294,11 @@ impl EditToolCallBlock {
         let tool_cfg = &ctx.appearance.scrollback.blocks.tool;
         let muted_collapsed = ctx.mute_when_collapsed(tool_cfg.muted_collapsed);
         let dim_details = tool_cfg.dim_details;
-        // Explicit pager.toml value wins; unset follows the shell-owned flag.
-        let show_summary =
-            edit_cfg.effective_line_summary(crate::appearance::cache::load_collapsed_edit_blocks());
+        // Live progress always shows counts; completed cards follow the configured summary policy.
+        let show_summary = ctx.is_running
+            || edit_cfg.effective_line_summary(
+                crate::appearance::cache::load_tool_call_density().edits_collapsed(),
+            );
 
         let cwd = ctx.cwd.as_deref();
         let link_target = self.path_link_target(cwd);
@@ -1517,7 +1543,9 @@ impl BlockContent for EditToolCallBlock {
             .scrollback
             .blocks
             .edit
-            .effective_line_summary(crate::appearance::cache::load_collapsed_edit_blocks());
+            .effective_line_summary(
+                crate::appearance::cache::load_tool_call_density().edits_collapsed(),
+            );
         Some(Text::from(self.header_line(
             &theme,
             false,
@@ -1588,6 +1616,13 @@ mod tests {
         ]
     }
 
+    fn dual_config() -> DiffRenderConfig {
+        DiffRenderConfig {
+            dual_line_numbers: true,
+            ..DiffRenderConfig::default()
+        }
+    }
+
     fn line_to_string(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
@@ -1604,7 +1639,7 @@ mod tests {
     fn test_gutter_layout_single() {
         let hunk = make_hunk();
         let config = DiffRenderConfig::default();
-        let layout = gutter_layout(&hunk, &config);
+        let layout = gutter_layout(gutter_line_number_max(&hunk), &config);
         assert!(!layout.dual);
         assert_eq!(layout.width_new, 2);
     }
@@ -1616,10 +1651,45 @@ mod tests {
             dual_line_numbers: true,
             ..Default::default()
         };
-        let layout = gutter_layout(&hunk, &config);
+        let layout = gutter_layout(gutter_line_number_max(&hunk), &config);
         assert!(layout.dual);
         assert_eq!(layout.width_old, 2);
         assert_eq!(layout.width_new, 2);
+    }
+
+    /// One card can hold several regions (`Edit ×2`); the gutter width must come from the whole block, or a
+    /// 3-digit second region shifts every following content column right of the first region.
+    #[test]
+    fn multi_hunk_gutter_width_is_block_wide() {
+        let mk = |ln: usize| {
+            vec![DiffLine {
+                text: format!("line{ln}\n"),
+                lo: ln,
+                ln,
+                tag: ChangeTag::Equal,
+            }]
+        };
+        let theme = Theme::current();
+        let config = DiffRenderConfig::default();
+        let path = Path::new("test.txt");
+        let outputs =
+            render_diff_hunks_highlighted(&[mk(6), mk(201)], path, &theme, 80, &config);
+
+        let gutters: Vec<String> = outputs
+            .iter()
+            .filter(|output| !output.is_separator)
+            .map(|output| {
+                output
+                    .line
+                    .spans
+                    .iter()
+                    .take(output.gutter_span_count)
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(gutters, vec!["    6  ".to_string(), "  201  ".to_string()]);
     }
 
     use crate::render::tool_paths::ToolPathSurface;
@@ -1866,6 +1936,32 @@ mod tests {
         assert_eq!(nth(&header.content.spans, 1).content.as_ref(), "foo.rs");
         assert_eq!(derive_selection_text(header), "foo.rs");
         assert!(header.selection_text.is_none());
+    }
+
+    #[test]
+    fn streaming_collapsed_edit_always_shows_current_change_counts() {
+        let mut ctx = test_ctx();
+        ctx.mode = DisplayMode::Collapsed;
+        ctx.is_running = true;
+        ctx.appearance.scrollback.blocks.edit.line_summary = Some(false);
+        let mut block = EditToolCallBlock::new(
+            "live.rs",
+            xai_grok_pager_diff::diff_hunks_from_strings("old\n", "one\n", 1),
+        );
+        let header =
+            |b: &EditToolCallBlock, c: &BlockContext| b.output(c).lines[0].content.to_string();
+        assert!(header(&block, &ctx).contains("+1/-1"));
+        block.set_hunks(xai_grok_pager_diff::diff_hunks_from_strings(
+            "old\n",
+            "one\ntwo\n",
+            1,
+        ));
+        assert!(header(&block, &ctx).contains("+2/-1"));
+        ctx.is_running = false;
+        assert!(
+            !header(&block, &ctx).contains("+2/-1"),
+            "completed cards retain their summary preference"
+        );
     }
 
     #[test]

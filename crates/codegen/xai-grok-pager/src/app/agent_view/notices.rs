@@ -228,18 +228,34 @@ impl AgentView {
         widgets_above_editor: &[String],
         widgets_below_editor: &[String],
         statuses: &[String],
+        remote_tui_inline_offset: Option<usize>,
+        working_message: Option<&str>,
     ) -> bool {
-        let changed = self.external_widgets_above_editor != widgets_above_editor
+        let geometry_changed = self.external_widgets_above_editor != widgets_above_editor
+            || self.remote_tui_inline_offset != remote_tui_inline_offset;
+        let next_working_message = working_message.map(str::to_owned);
+        let changed = geometry_changed
             || self.external_widgets_below_editor != widgets_below_editor
-            || self.external_statuses != statuses;
+            || self.external_statuses != statuses
+            || self.external_working_message != next_working_message;
         self.external_widgets_above_editor = widgets_above_editor.to_vec();
         self.external_widgets_below_editor = widgets_below_editor.to_vec();
         self.external_statuses = statuses.to_vec();
+        self.external_working_message = next_working_message;
+        self.remote_tui_inline_offset = remote_tui_inline_offset;
+        if geometry_changed {
+            self.remote_tui_rect = None;
+        }
         self.subagent_views
             .values_mut()
             .fold(changed, |changed, child| {
-                child.set_external_ui_surface(widgets_above_editor, widgets_below_editor, statuses)
-                    || changed
+                child.set_external_ui_surface(
+                    widgets_above_editor,
+                    widgets_below_editor,
+                    statuses,
+                    remote_tui_inline_offset,
+                    working_message,
+                ) || changed
             })
     }
 
@@ -250,13 +266,32 @@ impl AgentView {
         lines: &[String],
         layout: Option<crate::app::app_view::RemoteTuiLayout>,
     ) -> bool {
-        let changed = self.remote_tui_lines != lines || self.remote_tui_layout != layout;
+        let geometry_changed =
+            self.remote_tui_lines.len() != lines.len() || self.remote_tui_layout != layout;
+        let changed = geometry_changed || self.remote_tui_lines != lines;
         self.remote_tui_lines = lines.to_vec();
         self.remote_tui_layout = layout.clone();
+        if geometry_changed {
+            self.remote_tui_rect = None;
+        }
         self.subagent_views
             .values_mut()
             .fold(changed, |changed, child| {
                 child.set_remote_tui_surface(lines, layout.clone()) || changed
+            })
+    }
+
+    /// Update the active Remote TUI HD image overlay specification.
+    pub fn set_remote_tui_image(
+        &mut self,
+        image: Option<crate::app::app_view::RemoteTuiImageOverlay>,
+    ) -> bool {
+        let changed = self.remote_tui_image != image;
+        self.remote_tui_image = image.clone();
+        self.subagent_views
+            .values_mut()
+            .fold(changed, |changed, child| {
+                child.set_remote_tui_image(image.clone()) || changed
             })
     }
 

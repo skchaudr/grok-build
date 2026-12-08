@@ -3232,7 +3232,7 @@ fn dashboard_does_not_advertise_or_dispatch_doctor() {
 fn dashboard_slash_usage_hidden_for_external_auth() {
     let mut app = three_agent_app();
     app.has_external_auth_provider = true;
-    app.apply_auth_meta(&xai_grok_login::AuthMeta::default());
+    app.apply_auth_meta(&xai_grok_shared::auth_types::AuthMeta::default());
     open_dashboard(&mut app);
     let before = app.agents.len();
     let effects = dispatch_dashboard_dispatch_slash(&mut app, "/usage".into());
@@ -4190,7 +4190,13 @@ fn external_dashboard_dispatch_blocks_while_turn_is_running() {
     assert!(app.agents.contains_key(&AgentId(0)));
     assert_eq!(
         app.dashboard.as_ref().unwrap().error_toast.as_deref(),
-        Some("\u{2717} Finish the current Pi turn before dispatching a new session")
+        Some(
+            format!(
+                "{} Finish the current Pi turn before dispatching a new session",
+                crate::glyphs::ballot_x()
+            )
+            .as_str()
+        )
     );
 }
 
@@ -4394,6 +4400,179 @@ fn dashboard_attach_clears_selected_section() {
         d.selected_section.is_none(),
         "attach must clear the section cursor",
     );
+}
+/// Attaching a subagent row switches to the parent agent's view AND sets the parent's `active_subagent` so the subagent's takeover is rendered immediately.
+/// parent agent's view AND sets the parent's `active_subagent`
+/// so the subagent's takeover is rendered immediately.
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[test]
+fn dashboard_attach_subagent_switches_to_parent_with_subagent_focused() {
+    let mut app = test_app_with_agent();
+    open_dashboard(&mut app);
+    let parent = AgentId(0);
+    let child_sid = "child-1".to_string();
+    {
+        let agent = app.agents.get_mut(&parent).unwrap();
+        agent
+            .subagent_sessions
+            .insert(child_sid.clone(), make_test_subagent(&child_sid, "sa-1"));
+    }
+    let child_session = make_test_agent_session(&app, AgentId(1), "child-session");
+    let mut child_view = AgentView::new(child_session, ScrollbackState::new());
+    crate::app::agent_view::test_fixtures::add_running_execute(&mut child_view);
+    assert!(!child_view.is_subagent_view);
+    app.agents
+        .get_mut(&parent)
+        .unwrap()
+        .subagent_views
+        .insert(child_sid.clone(), Box::new(child_view));
+    crate::app::agent_view::test_fixtures::add_running_execute(
+        app.agents.get_mut(&parent).unwrap(),
+    );
+    let _ = dispatch_dashboard_attach(
+        &mut app,
+        crate::views::dashboard::DashboardRowId::Subagent {
+            parent,
+            child_session_id: child_sid.clone(),
+        },
+    );
+    assert!(
+        matches!(app.active_view, ActiveView::Agent(a) if a == parent),
+        "expected ActiveView::Agent({parent:?}), got: {:?}",
+        app.active_view,
+    );
+    let parent_view = app.agents.get_mut(&parent).unwrap();
+    assert_eq!(parent_view.active_subagent, Some(child_sid.clone()));
+    assert!(parent_view.subagent_views[&child_sid].is_subagent_view);
+    assert!(
+        parent_view.subagent_views[&child_sid]
+            .session
+            .tracker
+            .running_execute_tool_call_id()
+            .is_some()
+    );
+    assert!(
+        !parent_view.subagent_views[&child_sid]
+            .current_shortcut_hints(&app.registry, false)
+            .iter()
+            .any(|hint| hint.label == "send to bg")
+    );
+    let child = parent_view.subagent_views.get_mut(&child_sid).unwrap();
+    let area = ratatui::layout::Rect::new(0, 0, 80, 30);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    let mut scratch = crate::scrollback::render::ScratchBuffer::new();
+    let _ = child.draw(
+        area,
+        &mut buf,
+        &app.registry,
+        &mut scratch,
+        None,
+        false,
+        crate::app::agent_view::BannerSlotParams::none(),
+        &crate::app::bundle::BundleState::default(),
+        false,
+        &mut Vec::new(),
+        crate::app::agent_view::AppRenderParams::default(),
+    );
+    assert!(child.hit_bg_button.rect.is_none());
+    let parent_tool = parent_view
+        .session
+        .tracker
+        .running_execute_tool_call_id()
+        .map(str::to_owned);
+    let child_tool = parent_view.subagent_views[&child_sid]
+        .session
+        .tracker
+        .running_execute_tool_call_id()
+        .map(str::to_owned);
+    let outcome = app.handle_input(&crossterm::event::Event::Key(
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('b'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ),
+    ));
+    assert!(matches!(outcome, InputOutcome::Changed));
+    let parent_view = app.agents.get(&parent).unwrap();
+    assert_eq!(
+        parent_view
+            .session
+            .tracker
+            .running_execute_tool_call_id()
+            .map(str::to_owned),
+        parent_tool
+    );
+    assert_eq!(
+        parent_view.subagent_views[&child_sid]
+            .session
+            .tracker
+            .running_execute_tool_call_id()
+            .map(str::to_owned),
+        child_tool
+    );
+    assert_eq!(app.dashboard.as_ref().unwrap().attached_agent, Some(parent),);
+}
+/// Regression: attaching to a subagent from the dashboard must lazily load
+/// its (resume-deferred) transcript, just like `open_subagent_fullscreen`.
+#[serial_test::serial(GROK_AGENT_DASHBOARD)]
+#[test]
+fn dashboard_attach_subagent_lazily_replays_deferred_transcript() {
+    let child_sid = "child-dash-defer".to_string();
+    let home = tempfile::tempdir().unwrap();
+    let session_dir = home
+        .path()
+        .join("sessions")
+        .join(urlencoding::encode("/tmp").as_ref())
+        .join(&child_sid);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(session_dir.join("summary.json"), "{}").unwrap();
+    let tool_line = format!(
+        r#"{{"method":"session/update","params":{{"sessionId":"{child_sid}","update":{{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"Read foo","kind":"read","locations":[{{"path":"/tmp/foo"}}]}}}}}}"#
+    );
+    std::fs::write(session_dir.join("updates.jsonl"), tool_line + "\n").unwrap();
+    crate::app::subagent::set_replay_grok_home_for_tests(Some(home.path().to_path_buf()));
+    let mut app = test_app_with_agent();
+    open_dashboard(&mut app);
+    let parent = AgentId(0);
+    app.agents
+        .get_mut(&parent)
+        .unwrap()
+        .subagent_sessions
+        .insert(child_sid.clone(), make_test_subagent(&child_sid, "sa-1"));
+    let child_session = make_test_agent_session(&app, AgentId(1), &child_sid);
+    let child_view = AgentView::new(child_session, ScrollbackState::new());
+    app.agents
+        .get_mut(&parent)
+        .unwrap()
+        .insert_subagent_view(child_sid.clone(), Box::new(child_view));
+    let _ = dispatch_dashboard_attach(
+        &mut app,
+        crate::views::dashboard::DashboardRowId::Subagent {
+            parent,
+            child_session_id: child_sid.clone(),
+        },
+    );
+    let agent = app.agents.get(&parent).unwrap();
+    let child = agent.subagent_views.get(&child_sid).unwrap();
+    let tool_calls = (0..child.scrollback.len())
+        .filter(|i| {
+            child
+                .scrollback
+                .entry(*i)
+                .is_some_and(|e| matches!(e.block, RenderBlock::ToolCall(_)))
+        })
+        .count();
+    assert_eq!(
+        tool_calls, 1,
+        "dashboard attach must lazily replay the deferred subagent transcript"
+    );
+    assert!(
+        agent
+            .subagent_sessions
+            .get(&child_sid)
+            .is_some_and(|i| !i.transcript.needs_replay()),
+        "dashboard attach must record the child transcript state"
+    );
+    crate::app::subagent::set_replay_grok_home_for_tests(None);
 }
 /// `/dashboard` opens the dashboard only: no auto-attached popup.
 /// Enter on a row reaches an agent's view. Opening from an agent lands in

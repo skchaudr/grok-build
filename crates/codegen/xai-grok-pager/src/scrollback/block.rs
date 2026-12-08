@@ -157,11 +157,17 @@ pub trait BlockContent {
         None
     }
 
+    /// Mode-aware inline media metadata. Defaults to [`Self::inline_media`]; foldable blocks
+    /// (such as `ReadToolCallBlock`) override this to display inline media only when expanded.
+    fn inline_media_for_mode(&self, _mode: DisplayMode) -> Option<InlineMediaInfo> {
+        self.inline_media()
+    }
+
     /// Blocks without `inline_media()` return empty. Every non-media block (all agent messages, all non-media tool
     /// calls) returns here without building `output()`. The `output()` rebuild below runs only for a media block (today
     /// only `OtherToolCallBlock`), whose `output()` is a cheap 2 or 3 line build.
     fn inline_media_placements(&self, ctx: &BlockContext) -> Vec<AnchoredMedia> {
-        let Some(info) = self.inline_media() else {
+        let Some(info) = self.inline_media_for_mode(ctx.mode) else {
             return Vec::new();
         };
         // Trailing geometry: the image starts one row below the block's text (`content_lines + 1`)
@@ -498,6 +504,10 @@ impl BlockContent for RenderBlock {
 
     fn inline_media(&self) -> Option<InlineMediaInfo> {
         delegate_block!(self, inline_media())
+    }
+
+    fn inline_media_for_mode(&self, mode: DisplayMode) -> Option<InlineMediaInfo> {
+        delegate_block!(self, inline_media_for_mode(mode))
     }
 
     fn inline_media_placements(&self, ctx: &BlockContext) -> Vec<AnchoredMedia> {
@@ -988,7 +998,7 @@ impl RenderBlock {
             // one (clock going, no duration yet) waits for its content.
             RenderBlock::ToolCall(ToolCallBlock::Read(b)) => {
                 let running = b.started_at.is_some() && b.elapsed_ms.is_none();
-                b.has_content() || (b.image_ref.is_none() && !running)
+                b.has_content() || b.image_ref.is_some() || !running
             }
             // Media-bearing rows keep the image/video path; every other row opens its tool name, input and output.
             RenderBlock::ToolCall(ToolCallBlock::Other(b) | ToolCallBlock::Skill(b)) => {

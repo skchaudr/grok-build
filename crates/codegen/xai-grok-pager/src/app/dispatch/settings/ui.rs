@@ -3,23 +3,27 @@
 use super::setters::{
     pr13_effective_default, set_ask_user_question_timeout_enabled_inner, set_auto_dark_theme_inner,
     set_auto_light_theme_inner, set_auto_update_inner, set_cancel_turn_key_inner,
-    set_collapsed_edit_blocks_inner, set_combine_queued_prompts_inner, set_compact_mode,
-    set_compact_mode_inner, set_confirm_before_rewind_inner, set_contextual_hint_inner,
+    set_codemode_expanded_by_default_inner, set_collapse_thinking_blocks_inner,
+    set_combine_queued_prompts_inner, set_compact_mode, set_compact_mode_inner,
+    set_confirm_before_rewind_inner, set_contextual_hint_inner,
     set_default_model_inner, set_default_selected_permission_inner,
     set_display_refresh_auto_cadence_inner, set_follow_up_behavior_inner,
-    set_fork_secondary_model_inner, set_group_tool_verbs_inner, set_hunk_tracker_mode_inner,
-    set_invert_scroll_inner, set_keep_text_selection_inner, set_max_thoughts_width_inner,
-    set_multiline_mode, set_page_flip_on_send_inner, set_pi_at_search_hidden_inner,
-    set_pi_bash_command_format_inner, set_pi_bash_run_display_inner,
-    set_pi_eval_v2_display_mode_inner, set_progress_bar_inner, set_prompt_cursor_inner,
-    set_prompt_suggestions_inner, set_recap_mermaid_inner, set_recap_model_inner,
-    set_remember_tool_approvals_inner, set_render_mermaid_inner, set_respect_manual_folds_inner,
-    set_screen_mode_inner, set_scroll_lines_inner, set_scroll_mode_inner, set_scroll_speed_inner,
-    set_session_recap_inner, set_show_thinking_blocks_inner, set_show_tips_inner,
-    set_side_by_side_edit_inner, set_simple_mode_inner, set_theme_inner,
-    set_thinking_border_colors_inner, set_timeline_inner, set_timestamps, set_timestamps_inner,
-    set_vim_mode_inner, set_voice_capture_mode_inner, set_voice_keybind_enabled_inner,
-    set_voice_stt_language_inner, set_write_edit_hover_popups_inner,
+    set_fork_secondary_model_inner, set_hunk_tracker_mode_inner, set_invert_scroll_inner,
+    set_keep_text_selection_inner, set_max_thoughts_width_inner, set_multiline_mode,
+    set_page_flip_on_send_inner, set_pi_at_search_hidden_inner, set_pi_bash_command_format_inner,
+    set_pi_bash_run_display_inner, set_pi_eval_v2_display_mode_inner, set_progress_bar_inner,
+    set_prompt_cursor_inner, set_prompt_suggestions_inner, set_recap_mermaid_inner,
+    set_recap_model_inner, set_remember_tool_approvals_inner, set_render_mermaid_inner,
+    set_respect_manual_folds_inner, set_screen_mode_inner, set_scroll_lines_inner,
+    set_scroll_mode_inner, set_scroll_speed_inner, set_session_recap_inner,
+    set_show_thinking_blocks_inner, set_show_tips_inner, set_side_by_side_edit_inner,
+    set_side_by_side_word_highlight_inner, set_simple_mode_inner, set_theme_inner,
+    set_thinking_border_colors_inner, set_thinking_stream_mode_inner, set_timeline_haptics_inner,
+    set_timeline_inner,
+    set_timestamps, set_timestamps_inner, set_tool_call_density_inner,
+    set_tool_card_click_action_inner, set_vim_mode_inner, set_voice_capture_mode_inner,
+    set_voice_keybind_enabled_inner, set_voice_stt_language_inner,
+    set_write_edit_hover_popups_inner,
 };
 use crate::app::actions::{Action, Effect, ModelChoice};
 use crate::app::app_view::{ActiveView, AppView};
@@ -63,6 +67,7 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
     let prompt_cursor_from_app = app.appearance.prompt.cursor.to_config_value();
     let auto_mode_gate_from_app = app.auto_mode_gate;
     let ask_user_question_timeout_enabled_from_app = app.ask_user_question_timeout_enabled;
+    let ask_user_question_timeout_secs_from_app = app.ask_user_question_timeout_secs;
     let voice_stt_language_from_app = app.voice_config.language.clone();
     let subagent_model_inheritance_from_app = app.subagent_model_inheritance;
     for agent in app.agents.values_mut() {
@@ -102,6 +107,7 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
                 prompt_cursor: prompt_cursor_from_app.clone(),
                 auto_mode_gate: auto_mode_gate_from_app,
                 ask_user_question_timeout_enabled: ask_user_question_timeout_enabled_from_app,
+                ask_user_question_timeout_secs: ask_user_question_timeout_secs_from_app,
                 voice_stt_language: voice_stt_language_from_app.clone(),
                 subagent_model_inheritance: subagent_model_inheritance_from_app,
             };
@@ -166,13 +172,24 @@ fn open_command_arg_picker(
     let Some(agent) = app.agents.get_mut(&id) else {
         return vec![];
     };
-    let Some(cmd) = agent.prompt.slash_controller.registry().get(command) else {
+    if agent
+        .prompt
+        .slash_controller
+        .registry()
+        .get(command)
+        .is_none()
+    {
         return vec![];
-    };
-    let ctx = agent.prompt.slash_controller.app_ctx(&agent.session.models);
-    let Some(mut items) = cmd.suggest_args(&ctx, "").filter(|items| !items.is_empty()) else {
+    }
+    // Same usage-aware candidates as the inline completion, so both rank alike.
+    let mut items =
+        agent
+            .prompt
+            .slash_controller
+            .suggest_command_args(command, "", &agent.session.models);
+    if items.is_empty() {
         return vec![];
-    };
+    }
     if matches!(
         selection,
         crate::views::modal::ArgPickerSelection::SetModelSlot(_)
@@ -346,6 +363,9 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
                     existing,
                     crate::app::dispatch::ctx::SwitchCause::Picker,
                 );
+                effects.extend(crate::app::dispatch::ctx::rebind_pi_session_for(
+                    app, existing,
+                ));
                 existing
             } else {
                 let (new_id, create_effects) =
@@ -369,6 +389,7 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
     let prompt_cursor_from_app = app.appearance.prompt.cursor.to_config_value();
     let auto_mode_gate_from_app = app.auto_mode_gate;
     let ask_user_question_timeout_enabled_from_app = app.ask_user_question_timeout_enabled;
+    let ask_user_question_timeout_secs_from_app = app.ask_user_question_timeout_secs;
     let voice_stt_language_from_app = app.voice_config.language.clone();
     let subagent_model_inheritance_from_app = app.subagent_model_inheritance;
     // Theme rows are `hidden_in_minimal`. Snapshot this AppView's mode, not `MINIMAL_MODE_ACTIVE`
@@ -421,6 +442,7 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
         prompt_cursor: prompt_cursor_from_app.clone(),
         auto_mode_gate: auto_mode_gate_from_app,
         ask_user_question_timeout_enabled: ask_user_question_timeout_enabled_from_app,
+        ask_user_question_timeout_secs: ask_user_question_timeout_secs_from_app,
         voice_stt_language: voice_stt_language_from_app,
         subagent_model_inheritance: subagent_model_inheritance_from_app,
     };
@@ -465,6 +487,9 @@ pub(in crate::app::dispatch) fn dispatch_open_pi_settings(
                     existing,
                     crate::app::dispatch::ctx::SwitchCause::Picker,
                 );
+                effects.extend(crate::app::dispatch::ctx::rebind_pi_session_for(
+                    app, existing,
+                ));
                 existing
             } else {
                 let (new_id, create_effects) =
@@ -566,6 +591,22 @@ pub(in crate::app::dispatch) fn dispatch_open_pi_config(app: &mut AppView) -> Ve
     let Some(cwd) = app.agents.get(&id).map(|agent| agent.session.cwd.clone()) else {
         return vec![];
     };
+    if app.has_pi_screen("__pi_config_manager") {
+        return match crate::pi_resource_config::PiResourceCatalog::load(cwd)
+            .and_then(|catalog| catalog.write_ui_snapshot_file())
+        {
+            Ok(snapshot_path) => vec![Effect::MentionAction {
+                kind: "pi_config".to_owned(),
+                command: "__pi_config_manager".to_owned(),
+                query: snapshot_path.to_string_lossy().into_owned(),
+            }],
+            Err(error) => {
+                let message = format!("Pi config unavailable: {error:#}");
+                app.show_toast(&message);
+                vec![]
+            }
+        };
+    }
     match crate::views::pi_config::PiConfigModalState::open(cwd) {
         Ok(state) => {
             if let Some(agent) = app.agents.get_mut(&id) {
@@ -978,6 +1019,7 @@ pub(crate) fn build_pager_snapshot(app: &AppView) -> crate::settings::PagerLocal
         prompt_cursor: app.appearance.prompt.cursor.to_config_value(),
         auto_mode_gate: app.auto_mode_gate,
         ask_user_question_timeout_enabled: app.ask_user_question_timeout_enabled,
+        ask_user_question_timeout_secs: app.ask_user_question_timeout_secs,
         voice_stt_language: app.voice_config.language.clone(),
         subagent_model_inheritance: app.subagent_model_inheritance,
     }
@@ -1045,6 +1087,7 @@ pub(in crate::app::dispatch) fn action_for_reset(
             enabled: *b,
         }),
         ("pi_bash", SettingValue::Bool(b)) => Some(Action::SetPiBash(*b)),
+        ("pi_omp_shell", SettingValue::Bool(b)) => Some(Action::SetPiOmpShell(*b)),
         ("pi_eval", SettingValue::Enum(s)) => Some(Action::SetPiEval((*s).to_string())),
         ("pi_eval_v2_language", SettingValue::Enum(s)) => {
             Some(Action::SetPiEvalV2Language((*s).to_string()))
@@ -1070,6 +1113,9 @@ pub(in crate::app::dispatch) fn action_for_reset(
         ("show_other_tool_args", SettingValue::Bool(b)) => Some(Action::SetShowOtherToolArgs(*b)),
         ("review_file_tree", SettingValue::Bool(b)) => Some(Action::SetReviewFileTree(*b)),
         ("review_include_reads", SettingValue::Bool(b)) => Some(Action::SetReviewIncludeReads(*b)),
+        ("pi_custom_tool_renderer", SettingValue::Bool(b)) => {
+            Some(Action::SetPiCustomToolRenderer(*b))
+        }
         ("page_flip_on_send", SettingValue::Bool(b)) => Some(Action::SetPageFlipOnSend(*b)),
         ("dashboard_preview", SettingValue::Bool(enabled)) => {
             Some(Action::SetDashboardPreview(*enabled))
@@ -1136,15 +1182,35 @@ pub(in crate::app::dispatch) fn action_for_reset(
         }
         ("invert_scroll", SettingValue::Bool(b)) => Some(Action::SetInvertScroll(*b)),
         ("scroll_lines", SettingValue::Int(v)) => Some(Action::SetScrollLines(*v)),
+        ("show_status_tool_calls", SettingValue::Bool(b)) => {
+            Some(Action::SetShowStatusToolCalls(*b))
+        }
         ("show_thinking_blocks", SettingValue::Bool(b)) => Some(Action::SetShowThinkingBlocks(*b)),
+        ("collapse_thinking_blocks", SettingValue::Bool(b)) => {
+            Some(Action::SetCollapseThinkingBlocks(*b))
+        }
+        ("thinking_stream_mode", SettingValue::Enum(s)) => {
+            Some(Action::SetThinkingStreamMode((*s).to_string()))
+        }
         ("thinking_border_colors", SettingValue::Bool(b)) => {
             Some(Action::SetThinkingBorderColors(*b))
         }
-        ("group_tool_verbs", SettingValue::Bool(b)) => Some(Action::SetGroupToolVerbs(*b)),
-        ("collapsed_edit_blocks", SettingValue::Bool(b)) => {
-            Some(Action::SetCollapsedEditBlocks(*b))
+        ("tool_call_density", SettingValue::Enum(s)) => {
+            Some(Action::SetToolCallDensity((*s).to_string()))
+        }
+        ("codemode_expanded_by_default", SettingValue::Bool(b)) => {
+            Some(Action::SetCodemodeExpandedByDefault(*b))
         }
         ("side_by_side_edit", SettingValue::Bool(b)) => Some(Action::SetSideBySideEdit(*b)),
+        ("side_by_side_word_highlight", SettingValue::Bool(b)) => {
+            Some(Action::SetSideBySideWordHighlight(*b))
+        }
+        ("tool_card_click_action", SettingValue::Enum(s)) => {
+            Some(Action::SetToolCardClickAction((*s).to_string()))
+        }
+        ("timeline_haptics", SettingValue::Enum(s)) => {
+            Some(Action::SetTimelineHaptics((*s).to_string()))
+        }
         ("ctrl_o_tool_expansion", SettingValue::Enum(s)) => {
             Some(Action::SetCtrlOToolExpansion((*s).to_string()))
         }
@@ -1311,6 +1377,7 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
             app.current_ui.pi_builtin_tools = value.clone()
         }
         ("pi_bash", SettingValue::Bool(b)) => app.current_ui.pi_bash = *b,
+        ("pi_omp_shell", SettingValue::Bool(b)) => app.current_ui.pi_omp_shell = *b,
         ("pi_eval", SettingValue::Enum(s)) => app.current_ui.pi_eval = (*s).to_string(),
         ("pi_eval_v2_language", SettingValue::Enum(s)) => {
             app.current_ui.pi_eval_v2_language = (*s).to_string()
@@ -1348,6 +1415,9 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         }
         ("review_file_tree", SettingValue::Bool(b)) => app.current_ui.review_file_tree = *b,
         ("review_include_reads", SettingValue::Bool(b)) => app.current_ui.review_include_reads = *b,
+        ("pi_custom_tool_renderer", SettingValue::Bool(b)) => {
+            app.current_ui.pi_custom_tool_renderer = *b
+        }
         ("page_flip_on_send", SettingValue::Bool(b)) => set_page_flip_on_send_inner(app, *b),
         ("dashboard_preview", SettingValue::Bool(enabled)) => {
             app.current_ui.dashboard_preview = Some(*enabled);
@@ -1568,13 +1638,43 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
                 set_ask_user_question_timeout_enabled_inner(app, *b);
             }
         }
+        ("show_status_tool_calls", SettingValue::Bool(b)) => {
+            crate::appearance::cache::set_show_status_tool_calls(*b)
+        }
         ("show_thinking_blocks", SettingValue::Bool(b)) => set_show_thinking_blocks_inner(app, *b),
+        ("collapse_thinking_blocks", SettingValue::Bool(b)) => {
+            set_collapse_thinking_blocks_inner(app, *b)
+        }
+        ("thinking_stream_mode", SettingValue::Enum(s)) => {
+            if let Some(mode) = crate::appearance::cache::ThinkingStreamMode::from_canonical(s) {
+                set_thinking_stream_mode_inner(app, mode);
+            }
+        }
         ("thinking_border_colors", SettingValue::Bool(b)) => set_thinking_border_colors_inner(*b),
-        ("group_tool_verbs", SettingValue::Bool(b)) => set_group_tool_verbs_inner(app, *b),
-        ("collapsed_edit_blocks", SettingValue::Bool(b)) => {
-            set_collapsed_edit_blocks_inner(app, *b)
+        ("tool_call_density", SettingValue::Enum(s)) => {
+            let prev = crate::appearance::cache::load_tool_call_density();
+            if let Some(level) = crate::appearance::cache::ToolCallDensity::parse(s) {
+                set_tool_call_density_inner(app, prev, level);
+            }
+        }
+        ("codemode_expanded_by_default", SettingValue::Bool(b)) => {
+            set_codemode_expanded_by_default_inner(app, *b)
         }
         ("side_by_side_edit", SettingValue::Bool(b)) => set_side_by_side_edit_inner(*b),
+        ("side_by_side_word_highlight", SettingValue::Bool(b)) => {
+            set_side_by_side_word_highlight_inner(*b)
+        }
+        ("tool_card_click_action", SettingValue::Enum(s)) => {
+            if let Some(value) = crate::appearance::cache::ToolCardClickAction::from_canonical(s) {
+                set_tool_card_click_action_inner(app, value);
+            }
+        }
+        ("timeline_haptics", SettingValue::Enum(s)) => {
+            if let Some(value) = crate::appearance::cache::TimelineHapticStrength::from_canonical(s)
+            {
+                set_timeline_haptics_inner(app, value);
+            }
+        }
         ("ctrl_o_tool_expansion", SettingValue::Enum(s)) => {
             app.current_ui.ctrl_o_tool_expansion = Some((*s).to_string());
         }

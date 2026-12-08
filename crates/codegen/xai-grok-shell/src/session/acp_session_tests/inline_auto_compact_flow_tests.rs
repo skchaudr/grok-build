@@ -88,6 +88,7 @@ async fn create_test_actor(
         permissions: PermissionHandle::allow_all(),
         tool_context,
         deny_read_globs: Vec::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
@@ -222,16 +223,23 @@ async fn create_test_actor(
         managed_mcp_handle: Default::default(),
         initial_client_mcp_servers: Default::default(),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
+        #[cfg(feature = "stock-mcp")]
         mcp_announcements: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_mode: McpReminderMode::Delta,
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        #[cfg(feature = "stock-mcp")]
         mcp_connecting_reminder_injected: std::cell::Cell::new(false),
+        #[cfg(feature = "stock-mcp")]
         mcp_refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
         user_input_generation: std::sync::atomic::AtomicU64::new(0),
         laziness_debug_log: None,
         last_live_orphan_reconcile: std::cell::Cell::new(None),
         deferred_prefix: DeferredPrefix::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_startup_waits: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_init_tasks: Default::default(),
         weak_self: std::sync::Weak::new(),
         startup_tasks: Default::default(),
@@ -542,6 +550,7 @@ async fn create_test_actor_with_memory(
         permissions: PermissionHandle::allow_all(),
         tool_context,
         deny_read_globs: Vec::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
@@ -688,16 +697,23 @@ async fn create_test_actor_with_memory(
         managed_mcp_handle: Default::default(),
         initial_client_mcp_servers: Default::default(),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
+        #[cfg(feature = "stock-mcp")]
         mcp_announcements: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_mode: McpReminderMode::Delta,
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        #[cfg(feature = "stock-mcp")]
         mcp_connecting_reminder_injected: std::cell::Cell::new(false),
+        #[cfg(feature = "stock-mcp")]
         mcp_refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
         user_input_generation: std::sync::atomic::AtomicU64::new(0),
         laziness_debug_log: None,
         last_live_orphan_reconcile: std::cell::Cell::new(None),
         deferred_prefix: DeferredPrefix::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_startup_waits: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_init_tasks: Default::default(),
         weak_self: std::sync::Weak::new(),
         startup_tasks: Default::default(),
@@ -935,7 +951,7 @@ async fn test_idle_flush_conversation_len_reset_after_compaction() {
 }
 fn api_error_with_context_window(context_window: u64) -> xai_grok_sampler::SamplingErrorInfo {
     xai_grok_sampler::SamplingErrorInfo {
-        kind: xai_grok_sampler::SamplingErrorKind::Api,
+        kind: xai_grok_sampling_types::SamplingErrorKind::Api,
         status_code: Some(400),
         message: "prompt is too long".into(),
         is_retryable: false,
@@ -992,7 +1008,7 @@ async fn test_compact_on_error_noop_without_model_metadata() {
             let (persistence_tx, _) = mpsc::unbounded_channel::<PersistenceMsg>();
             let actor = create_test_actor(500_000, 200_000, 85, gateway_tx, persistence_tx).await;
             let err = xai_grok_sampler::SamplingErrorInfo {
-                kind: xai_grok_sampler::SamplingErrorKind::Api,
+                kind: xai_grok_sampling_types::SamplingErrorKind::Api,
                 status_code: Some(400),
                 message: "prompt is too long".into(),
                 is_retryable: false,

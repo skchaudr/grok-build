@@ -93,14 +93,23 @@ fn dispatch_interject_on_inner(
         agent.record_prompt_in_history(&text);
     }
 
-    // Push a standard user prompt block locally for instant feedback
-    // Record its id so the broadcast echo (`x.ai/session/interjection`) is deduped instead of rendering a second copy on this pane
+    // Push a standard user prompt block locally for instant feedback ONLY when
+    // no earlier steering row is already queued ahead of us in `shared_queue`.
+    // When an earlier steer is still pending delivery, painting optimistically
+    // here would place this newer steer ABOVE the earlier one in scrollback;
+    // instead let Pi's `x.ai/session/interjection` render both in delivery order.
     let interjection_id = uuid::Uuid::new_v4().to_string();
-    agent.self_interjection_ids.insert(interjection_id.clone());
-    let entry_id = agent.push_interjection_row(&text);
-    agent
-        .interjection_painted_blocks
-        .insert(interjection_id.clone(), entry_id);
+    let has_earlier_steer = agent
+        .shared_queue
+        .iter()
+        .any(|entry| entry.kind == "steer");
+    if !has_earlier_steer {
+        agent.self_interjection_ids.insert(interjection_id.clone());
+        let entry_id = agent.push_interjection_row(&text);
+        agent
+            .interjection_painted_blocks
+            .insert(interjection_id.clone(), entry_id);
+    }
     agent
         .interjection_retry_images
         .insert(interjection_id.clone(), images.clone());

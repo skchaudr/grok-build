@@ -14,9 +14,9 @@ use crate::{
     loop_host,
     model::{
         PiCommand, PiEntryReplayCache, PiHistoryItem, PiModel, PiReplayEntry, PiSessionSwitch,
-        PiSessionTree, PiState, PiToolContent, extract_delta, json_text, parse_commands,
-        parse_messages, parse_models, parse_session_switch, parse_session_tree, parse_state,
-        scan_local_sessions, scan_local_sessions_for_cwd, string, tree_entry_editor_text,
+        PiSessionTree, PiState, PiToolCallStream, PiToolContent, extract_delta, json_text, number,
+        parse_commands, parse_messages, parse_models, parse_session_switch, parse_state,
+        scan_local_sessions, scan_local_sessions_for_cwd, string,
     },
     pi_rpc::PiRpc,
     pi_workflow_backend::{
@@ -34,8 +34,10 @@ use crate::{
     subagent_transport::SubagentEventTransport,
     todo_bridge::plan_update_for_tool,
     tool_projection::{
-        bash_tool_output, edit_diff_content, history_tool_content, normalize_tool_raw_input,
-        normalize_tool_raw_output, pi_result_text, tool_content, tool_kind,
+        bash_tool_output, edit_diff_content, history_tool_content, is_goal_tool_name,
+        normalize_tool_raw_input, normalize_tool_raw_output, pi_result_text, pi_tool_metadata,
+        timeline_tool_result, tool_content,
+        tool_kind,
     },
     workflow_host::{
         WorkflowHost, WorkflowRequest, format_outcome_for_tool, outcome_to_json,
@@ -143,6 +145,19 @@ const EXTENSION_QUEUE_STATUS_KEY: &str = "__pi_grok_queue_enqueue__";
 /// Bash extension publishes here because `setStatus` is fire-and-forget in Pi's
 /// RPC mode, while its bridge message shares the agent's queue lifetime.
 const EXTENSION_BASH_TASK_STATUS_KEY: &str = "__pi_grok_bash_task__";
+/// Working-message mirror. Pi's RPC mode implements `ctx.ui.setWorkingMessage()`
+/// as a no-op, so the adapter injects a small extension that mirrors the text
+/// onto `setStatus` under this key. Translated to `pi/ui/working_message`, which
+/// the Pager may render in place of selected `TurnActivity` labels.
+const EXTENSION_WORKING_MESSAGE_STATUS_KEY: &str = "__pi_grok_working_message__";
+/// Extensible `@` mention catalog published by TS extensions (e.g.
+/// `pi-grok-mentions`). Translated to `pi/ui/mentions_catalog` for the Pager's
+/// `@` completion dropdown. If a `thread` provider arrives with empty items,
+/// the adapter hydrates it from the read-only PSM SQLite index with zero disk scan.
+const EXTENSION_MENTIONS_STATUS_KEY: &str = "__pi_grok_mentions__";
+/// Atomic `@` mention chip insertion request emitted by a TS picker overlay
+/// (e.g. `@session` TUI picker). Translated to `pi/ui/mention_insert`.
+const EXTENSION_MENTION_INSERT_STATUS_KEY: &str = "__pi_grok_mention_insert__";
 const SUBAGENT_REPLAY_COMMAND: &str = "__pi_grok_subagent_replay";
 const SUBAGENT_REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -170,6 +185,27 @@ fn subagent_cancel_target(
     routes.get(child_session_id).cloned()
 }
 
+/// Delete a Pi session JSONL file, mirroring Pi's own interactive
+/// session-selector behavior: try trash-cli first, then fall back to unlink.
+/// Returns the deletion method used ("trash" or "unlink").
+fn delete_pi_session_file(path: &std::path::Path) -> Result<&'static str> {
+    // trash-cli first (matches Pi's deleteSessionFile)
+    let status = std::process::Command::new("trash")
+        .arg(path)
+        .status();
+    if let Ok(exit) = status
+        && exit.success()
+    {
+        return Ok("trash");
+    }
+    // File may already be gone
+    if !path.exists() {
+        return Ok("trash");
+    }
+    std::fs::remove_file(path)?;
+    Ok("unlink")
+}
+
 fn stop_reason_wire(reason: &acp::StopReason) -> &'static str {
     match reason {
         acp::StopReason::Cancelled => "cancelled",
@@ -181,6 +217,16 @@ fn stop_reason_wire(reason: &acp::StopReason) -> &'static str {
 struct StreamSeen {
     text: bool,
     thought: bool,
+}
+
+/// Active direct `!bash` / `!!bash` execution tracked for real-time
+/// `bash_execution_update` streaming to the Execute card.
+struct ActiveDirectBash {
+    call_id: String,
+    command: String,
+    output: Vec<u8>,
+    total_bytes: usize,
+    truncated: bool,
 }
 
 struct AdapterState {
@@ -197,6 +243,9 @@ struct AdapterState {
     cancelling: bool,
     bash_running: bool,
     live_assistant: Option<StreamSeen>,
+    /// Model-generated tool arguments keyed by Pi's contentIndex until
+    /// toolcall_end provides the authoritative arguments object.
+    streaming_tool_calls: HashMap<usize, PiToolCallStream>,
     session_dir: PathBuf,
     session_paths: HashMap<String, PathBuf>,
     /// Pi tool args keyed by toolCallId. End events may omit args; the pager
@@ -221,10 +270,17 @@ struct AdapterState {
     /// on every live ACP `SessionNotification._meta.promptId` so the pager's
     /// prompt-id gate and turn chrome match stock Grok shell.
     live_prompt_id: Option<String>,
+    /// True while the current primary prompt's first `message_start(role="user")`
+    /// echo has not yet arrived from Pi. That first echo is already painted by
+    /// Pager; any subsequent `role="user"` message in the same run (mid-turn
+    /// steering or Pi-internal follow-up) is emitted as `x.ai/session/interjection`.
+    primary_user_echo_pending: bool,
     /// Last full bash stdout (bytes) per toolCallId — used to emit
     /// `BashOutput.output_delta` on `tool_execution_update` so Execute cards
     /// stream instead of only jumping at tool end.
     bash_stream_output: HashMap<String, Vec<u8>>,
+    /// Active direct `!bash` / `!!bash` command for `bash_execution_update` streaming.
+    active_direct_bash: Option<ActiveDirectBash>,
     /// Lifecycle mirror for Pi-owned background Bash tasks, keyed by task id.
     /// Terminal state arrives on two independent channels, and the shells die
     /// silently with the Pi child — this resolves both into one final state.
@@ -250,6 +306,7 @@ struct AdapterState {
     /// session/load/recovery waits until the ordered socket stream reaches its
     /// replay-complete marker, so replay events cannot escape the load barrier.
     pending_subagent_replays: HashMap<String, oneshot::Sender<()>>,
+    pending_tree_leaves: HashMap<String, oneshot::Sender<Value>>,
     /// In-flight `/btw` side questions keyed by requestId (extension custom message).
     pending_btw: HashMap<String, oneshot::Sender<Result<String, String>>>,
     /// A recap command must finish before another recap can be requested.
@@ -265,6 +322,9 @@ struct AdapterState {
     /// It is deliberately not session persistence; the adapter rewrites it
     /// from its authoritative tracker after every transition.
     plan_mode_control: Option<PathBuf>,
+    /// Tool call ID of the currently pending `x.ai/exit_plan_mode` request,
+    /// preventing stale cancellations from clearing a newer approval dialog.
+    active_plan_approval_id: Option<String>,
     /// Storm guard for automatic Pi RPC crash recovery.
     rpc_recovery: recovery::RpcRecoveryTracker,
 }
@@ -343,6 +403,7 @@ impl PiAgent {
                 cancelling: false,
                 bash_running: false,
                 live_assistant: None,
+                streaming_tool_calls: HashMap::new(),
                 session_dir: session_dir.clone(),
                 session_paths,
                 tool_args: HashMap::new(),
@@ -351,7 +412,9 @@ impl PiAgent {
                 turn_start_ms: None,
                 stream_start_ms: None,
                 live_prompt_id: None,
+                primary_user_echo_pending: false,
                 bash_stream_output: HashMap::new(),
+                active_direct_bash: None,
                 background_bash_tasks: HashMap::new(),
                 codemode_parent_ids: HashSet::new(),
                 compaction_started_at: None,
@@ -359,17 +422,22 @@ impl PiAgent {
                 subagent_bridge_sequences: HashMap::new(),
                 subagent_session_to_id: HashMap::new(),
                 pending_subagent_replays: HashMap::new(),
+                pending_tree_leaves: HashMap::new(),
                 pending_btw: HashMap::new(),
                 recap_in_flight: false,
                 reload_in_flight: false,
                 plan_mode,
                 plan_mode_control,
+                active_plan_approval_id: None,
                 rpc_recovery: recovery::RpcRecoveryTracker::default(),
             })),
         })
     }
 
     pub async fn run_events(self: Rc<Self>, mut events: mpsc::UnboundedReceiver<Value>) {
+        // Do not send GoalUpdated during pre-TUI attach: the client receiver
+        // may not exist yet. new_session/load_session reconcile the projection
+        // after the Pager event loop is ready.
         self.clone().spawn_rpc_watchdog();
         if let Some(mut bridge_rx) = self.workflow_bridge_rx.borrow_mut().take() {
             let agent = self.clone();
@@ -646,22 +714,27 @@ const NAVIGATE_TREE_COMMAND: &str = "__pi_navigate_tree";
 const LABEL_TREE_COMMAND: &str = "__pi_tree_label";
 const RELOAD_COMMAND: &str = "__pi_reload";
 const SUBAGENT_CANCEL_COMMAND: &str = "__pi_grok_subagent_cancel";
+const SUBAGENT_SEND_COMMAND: &str = "__pi_grok_subagent_send";
 const LOOP_DELETE_COMMAND: &str = "__pi_grok_loop_delete";
 const RECAP_COMMAND: &str = "__pi_grok_recap";
 const BTW_COMMAND: &str = "__pi_grok_btw";
 const CONTEXT_BREAKDOWN_COMMAND: &str = "__pi_context_breakdown";
 const SHORTCUT_DISPATCH_COMMAND: &str = "__pi_shortcut_dispatch";
+/// Goal extension hook that appends adapter-written control state to Pi's log.
+const GOAL_PERSIST_COMMAND: &str = "__pi_grok_goal_persist";
 
 fn is_bridge_command(name: &str) -> bool {
     name.eq_ignore_ascii_case(NAVIGATE_TREE_COMMAND)
         || name.eq_ignore_ascii_case(LABEL_TREE_COMMAND)
         || name.eq_ignore_ascii_case(RELOAD_COMMAND)
         || name.eq_ignore_ascii_case(SUBAGENT_CANCEL_COMMAND)
+        || name.eq_ignore_ascii_case(SUBAGENT_SEND_COMMAND)
         || name.eq_ignore_ascii_case(LOOP_DELETE_COMMAND)
         || name.eq_ignore_ascii_case(RECAP_COMMAND)
         || name.eq_ignore_ascii_case(BTW_COMMAND)
         || name.eq_ignore_ascii_case(CONTEXT_BREAKDOWN_COMMAND)
         || name.eq_ignore_ascii_case(SHORTCUT_DISPATCH_COMMAND)
+        || name.eq_ignore_ascii_case(GOAL_PERSIST_COMMAND)
         || name.eq_ignore_ascii_case(WORKFLOW_SPAWN_COMMAND)
         || name.eq_ignore_ascii_case(WORKFLOW_CANCEL_COMMAND)
 }
@@ -832,6 +905,20 @@ fn command_catalog(commands: &[PiCommand], workflows_enabled: bool) -> Vec<acp::
                     "piCommandSource".to_string(),
                     Value::String(command.source.clone()),
                 );
+            }
+            if command.source == "skill"
+                && let Some(path) = command.path.as_deref()
+            {
+                // Native Pager metadata powers skill rendering and preview;
+                // invocation still sends /skill:name to Pi for expansion.
+                meta.insert("path".to_string(), Value::String(path.to_string()));
+                let scope = if command.scope.as_deref() == Some("user") {
+                    "user"
+                } else {
+                    // Pi project/temporary resources are local to this host.
+                    "local"
+                };
+                meta.insert("scope".to_string(), Value::String(scope.to_string()));
             }
             if !command.argument_completions.is_empty() {
                 meta.insert(
@@ -1066,10 +1153,18 @@ fn yaml_string(value: &str) -> Result<String> {
 /// Normalize the completed plan into a Cursor-style Markdown document with
 /// deterministic YAML front matter. This runs immediately before approval so
 /// a model's whole-file write cannot accidentally discard adapter metadata.
+/// Missing or empty/frontmatter-only files are left untouched so empty-plan
+/// approval preserves `planContent: None`.
 fn normalize_plan_document(path: &Path, state: &PiState) -> Result<()> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|error| anyhow!("read plan file {}: {error}", path.display()))?;
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(anyhow!("read plan file {}: {error}", path.display())),
+    };
     let body = strip_plan_front_matter(&content);
+    if body.trim().is_empty() {
+        return Ok(());
+    }
     let name = plan_name(body, state);
     let overview = plan_overview(body);
     let (created_at, cwd) = plan_session_context(state);
@@ -1125,6 +1220,28 @@ fn ensure_plan_file(path: &Path) -> Result<()> {
     std::fs::File::create(path)
         .map_err(|error| anyhow!("create plan file {}: {error}", path.display()))?;
     Ok(())
+}
+
+/// Read the session plan file for `x.ai/exit_plan_mode`, treating missing,
+/// whitespace-only, or frontmatter-only files as `None`.
+fn plan_content_for_approval(path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let body = strip_plan_front_matter(&content);
+    (!body.trim().is_empty()).then_some(content)
+}
+
+/// Convert the opaque Pi tool call id to a bounded, portable filename inside the
+/// private `plan_mode_control` directory (mirrors `ask_user_response_file_name`).
+fn plan_response_file_name(tool_call_id: &str) -> String {
+    let digest = Sha256::digest(tool_call_id.as_bytes());
+    let mut name = String::with_capacity("plan-resp-".len() + digest.len() * 2 + ".json".len());
+    name.push_str("plan-resp-");
+    use std::fmt::Write as _;
+    for byte in digest {
+        write!(name, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    name.push_str(".json");
+    name
 }
 
 fn plan_state_path(plan_file: &Path) -> PathBuf {
@@ -1352,10 +1469,30 @@ fn append_bash_kill_control(meta_path: &Path, task_id: &str) -> Result<&'static 
 
 /// Experimental Remote TUI: extension host watches a keyfile under tmp.
 /// Meta written by the injected extension: `{id, keysPath}`.
-fn append_remote_tui_key_event(event: Value) -> Result<()> {
-    let meta_path = std::env::var_os("PI_GROK_REMOTE_TUI_META")
+fn remote_tui_meta_path() -> std::path::PathBuf {
+    std::env::var_os("PI_GROK_REMOTE_TUI_META")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("pi-grok-remote-tui-active.json"));
+        .unwrap_or_else(|| std::env::temp_dir().join("pi-grok-remote-tui-active.json"))
+}
+
+/// Replace the viewport as a single snapshot for both open and future overlays.
+fn write_remote_tui_viewport(cols: u64, rows: u64) -> Result<()> {
+    let Some(mut path) = std::env::var_os("PI_GROK_REMOTE_TUI_META") else {
+        return Ok(());
+    };
+    path.push(".viewport.json");
+    let viewport_path = PathBuf::from(path);
+    let dir = viewport_path
+        .parent()
+        .ok_or_else(|| anyhow!("Remote TUI viewport has no parent directory"))?;
+    let mut snapshot = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut snapshot, &json!({ "cols": cols, "rows": rows }))?;
+    snapshot.persist(viewport_path)?;
+    Ok(())
+}
+
+fn append_remote_tui_key_event(event: Value) -> Result<()> {
+    let meta_path = remote_tui_meta_path();
     append_remote_tui_key_event_at(&meta_path, event)
 }
 

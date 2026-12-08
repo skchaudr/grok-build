@@ -504,6 +504,24 @@ pub(in crate::app::dispatch) fn clear_subagent_model_inheritance(app: &mut AppVi
     effects
 }
 
+pub(in crate::app::dispatch) fn set_show_status_tool_calls(
+    app: &mut AppView,
+    new: bool,
+) -> Vec<Effect> {
+    let prev = crate::appearance::cache::load_show_status_tool_calls();
+    if prev == new {
+        return vec![];
+    }
+    crate::appearance::cache::set_show_status_tool_calls(new);
+    refresh_open_settings_modals(app);
+    app.show_toast(&save_success_toast("Status tool calls", new));
+    vec![Effect::PersistSetting {
+        key: "show_status_tool_calls",
+        value: crate::settings::SettingValue::Bool(new),
+        rollback_value: crate::settings::SettingValue::Bool(prev),
+    }]
+}
+
 pub(super) fn set_show_thinking_blocks_inner(app: &mut AppView, new: bool) {
     crate::appearance::cache::set_show_thinking_blocks(new);
     // Thinking visibility reshapes verb-group runs (shown thoughts claim into folds) AND dense N-more runs (hidden thoughts stop counting toward truncation)
@@ -549,6 +567,102 @@ pub(super) fn set_thinking_border_colors_inner(new: bool) {
     crate::appearance::cache::set_thinking_border_colors(new);
 }
 
+/// Set whether thinking blocks stay folded while the agent is working.
+/// SHELL-OWNED: cache mirror and `[ui].collapse_thinking_blocks` via `Effect::PersistSetting`.
+pub(super) fn set_collapse_thinking_blocks_inner(app: &mut AppView, new: bool) {
+    let prev = crate::appearance::cache::load_collapse_thinking_blocks();
+    crate::appearance::cache::set_collapse_thinking_blocks(new);
+    if prev == new {
+        return;
+    }
+    // The fold shape of every thinking block changed, so the transcript's heights and
+    // group expansion no longer describe the rendered rows.
+    for agent in app.agents.values_mut() {
+        agent
+            .scrollback
+            .apply_collapse_thinking_blocks_flip(new);
+        for child in agent.subagent_views.values_mut() {
+            child
+                .scrollback
+                .apply_collapse_thinking_blocks_flip(new);
+        }
+    }
+}
+
+/// Set whether thinking blocks stay folded while the agent is working.
+/// SHELL-OWNED: cache mirror and `[ui].collapse_thinking_blocks` via `Effect::PersistSetting`.
+pub(in crate::app::dispatch) fn set_collapse_thinking_blocks(
+    app: &mut AppView,
+    new: bool,
+) -> Vec<Effect> {
+    let prev = crate::appearance::cache::load_collapse_thinking_blocks();
+    if prev == new {
+        return vec![];
+    }
+    set_collapse_thinking_blocks_inner(app, new);
+    refresh_open_settings_modals(app);
+    tracing::info!(
+        target: "settings",
+        key = "collapse_thinking_blocks",
+        value = new,
+        "setting changed",
+    );
+    app.show_toast(&save_success_toast("Collapse thinking blocks", new));
+    vec![Effect::PersistSetting {
+        key: "collapse_thinking_blocks",
+        value: crate::settings::SettingValue::Bool(new),
+        rollback_value: crate::settings::SettingValue::Bool(prev),
+    }]
+}
+
+/// Apply a live thinking stream mode to the cache, UI snapshot, and every agent's scrollback.
+pub(super) fn set_thinking_stream_mode_inner(
+    app: &mut AppView,
+    new: crate::appearance::cache::ThinkingStreamMode,
+) {
+    let prev = crate::appearance::cache::load_thinking_stream_mode();
+    crate::appearance::cache::set_thinking_stream_mode(new);
+    app.current_ui.thinking_stream_mode = Some(new.as_canonical().to_string());
+    if prev == new {
+        return;
+    }
+    for agent in app.agents.values_mut() {
+        agent.scrollback.apply_thinking_stream_mode_flip(new);
+        for child in agent.subagent_views.values_mut() {
+            child.scrollback.apply_thinking_stream_mode_flip(new);
+        }
+    }
+}
+
+/// Set the live thinking stream mode (`inline` | `single_line` | `height_hold`).
+/// SHELL-OWNED: cache mirror and `[ui].thinking_stream_mode` via `Effect::PersistSetting`.
+pub(in crate::app::dispatch) fn set_thinking_stream_mode(
+    app: &mut AppView,
+    new: String,
+) -> Vec<Effect> {
+    let Some(new) = crate::appearance::cache::ThinkingStreamMode::from_canonical(&new) else {
+        return vec![];
+    };
+    let prev = crate::appearance::cache::load_thinking_stream_mode();
+    if prev == new {
+        return vec![];
+    }
+    set_thinking_stream_mode_inner(app, new);
+    refresh_open_settings_modals(app);
+    tracing::info!(
+        target: "settings",
+        key = "thinking_stream_mode",
+        value = new.as_canonical(),
+        "setting changed",
+    );
+    app.show_toast(&format!("\u{2713} Thinking stream mode: {}", new.label()));
+    vec![Effect::PersistSetting {
+        key: "thinking_stream_mode",
+        value: crate::settings::SettingValue::Enum(new.as_canonical()),
+        rollback_value: crate::settings::SettingValue::Enum(prev.as_canonical()),
+    }]
+}
+
 /// Set whether the normal prompt border follows the selected thinking level.
 ///
 /// SHELL-OWNED: cache mirror + `[ui].thinking_border_colors` via
@@ -577,82 +691,102 @@ pub(in crate::app::dispatch) fn set_thinking_border_colors(
     }]
 }
 
-pub(super) fn set_group_tool_verbs_inner(app: &mut AppView, new: bool) {
-    crate::appearance::cache::set_group_tool_verbs(new);
-    // Expansion ids describe the OLD grouping shape
-    // Drop them so stale ids can't reopen a verb slot expanded or mark a coincident dense group expanded after the re-fold (see `clear_group_expansion`)
+/// Apply a density level to the live UI: cache, snapshot, and every agent's transcript.
+///
+/// Expansion ids describe the OLD grouping shape, so they are dropped before the
+/// re-fold; stale ids would otherwise reopen a run that no longer exists.
+pub(in crate::app) fn set_tool_call_density_inner(
+    app: &mut AppView,
+    prev: crate::appearance::cache::ToolCallDensity,
+    level: crate::appearance::cache::ToolCallDensity,
+) {
+    crate::appearance::cache::set_tool_call_density(level);
+    app.current_ui.tool_call_density = Some(level.as_canonical().to_string());
     for agent in app.agents.values_mut() {
-        agent.scrollback.clear_group_expansion();
-        agent.scrollback.invalidate_heights();
+        agent.scrollback.apply_tool_call_density_flip(prev, level);
         for child in agent.subagent_views.values_mut() {
-            child.scrollback.clear_group_expansion();
-            child.scrollback.invalidate_heights();
+            child.scrollback.apply_tool_call_density_flip(prev, level);
         }
     }
 }
 
-/// Set whether runs of consecutive non-destructive tool calls and subagent rows are grouped into one transcript row.
+/// Set the tool-call density level from a label, canonical value, or legacy alias.
 ///
-/// SHELL-OWNED: cache mirror and `[ui].group_tool_verbs` via `Effect::PersistSetting`.
-pub(in crate::app::dispatch) fn set_group_tool_verbs(app: &mut AppView, new: bool) -> Vec<Effect> {
-    let prev = crate::appearance::cache::load_group_tool_verbs();
-    if prev == new {
+/// SHELL-OWNED: cache mirror, live transcript re-materialize, and
+/// `[ui] tool_call_density` via `Effect::PersistSetting`.
+pub(in crate::app::dispatch) fn set_tool_call_density(
+    app: &mut AppView,
+    value: String,
+) -> Vec<Effect> {
+    let Some(level) = crate::appearance::cache::ToolCallDensity::parse(&value) else {
+        app.show_toast(&format!(
+            "Unknown density '{value}'. Use detailed, compact-shells, compact-ungrouped, compact-grouped, or compact-all-grouped."
+        ));
+        return vec![];
+    };
+    let prev = crate::appearance::cache::load_tool_call_density();
+    if prev == level {
         return vec![];
     }
-    set_group_tool_verbs_inner(app, new);
+    set_tool_call_density_inner(app, prev, level);
     refresh_open_settings_modals(app);
     tracing::info!(
         target: "settings",
-        key = "group_tool_verbs",
-        value = new,
+        key = "tool_call_density",
+        value = level.as_canonical(),
         "setting changed",
     );
-    app.show_toast(&save_success_toast("Group tool calls", new));
+    app.show_toast(&format!("\u{2713} Tool call density: {}", level.label()));
     vec![Effect::PersistSetting {
-        key: "group_tool_verbs",
-        value: crate::settings::SettingValue::Bool(new),
-        rollback_value: crate::settings::SettingValue::Bool(prev),
+        key: "tool_call_density",
+        value: crate::settings::SettingValue::Enum(level.as_canonical()),
+        rollback_value: crate::settings::SettingValue::Enum(prev.as_canonical()),
     }]
 }
 
-pub(super) fn set_collapsed_edit_blocks_inner(app: &mut AppView, new: bool) {
-    // Read prev from the cache so a rollback restore walks the same flip.
-    let prev = crate::appearance::cache::load_collapsed_edit_blocks();
-    crate::appearance::cache::set_collapsed_edit_blocks(new);
+pub(super) fn set_codemode_expanded_by_default_inner(app: &mut AppView, new: bool) {
+    let prev = crate::appearance::cache::load_codemode_expanded_by_default();
+    crate::appearance::cache::set_codemode_expanded_by_default(new);
+    app.current_ui.codemode_expanded_by_default = Some(new);
     if prev == new {
         return;
     }
-    // Re-materialize on-default Edit rows and repaint the live +N/-M suffix (the flip policy lives on ScrollbackState)
     for agent in app.agents.values_mut() {
-        agent.scrollback.apply_collapsed_edit_blocks_flip(prev, new);
+        agent
+            .scrollback
+            .apply_codemode_expanded_by_default_flip(prev, new);
         for child in agent.subagent_views.values_mut() {
-            child.scrollback.apply_collapsed_edit_blocks_flip(prev, new);
+            child
+                .scrollback
+                .apply_codemode_expanded_by_default_flip(prev, new);
         }
     }
 }
 
-/// Set whether Edit blocks default to the collapsed one-line `+N/-M` diffstat summary (expand for the diff).
-/// SHELL-OWNED: cache mirror and `[ui].collapsed_edit_blocks` via `Effect::PersistSetting`.
-/// Fold shape is [`crate::appearance::EditBlockConfig::effective_expanded`].
-pub(in crate::app::dispatch) fn set_collapsed_edit_blocks(
+/// Set whether Code Mode cards show the full script, nested calls, and output by default.
+/// SHELL-OWNED: cache mirror and `[ui].codemode_expanded_by_default` via `Effect::PersistSetting`.
+pub(in crate::app::dispatch) fn set_codemode_expanded_by_default(
     app: &mut AppView,
     new: bool,
 ) -> Vec<Effect> {
-    let prev = crate::appearance::cache::load_collapsed_edit_blocks();
+    let prev = crate::appearance::cache::load_codemode_expanded_by_default();
     if prev == new {
         return vec![];
     }
-    set_collapsed_edit_blocks_inner(app, new);
+    set_codemode_expanded_by_default_inner(app, new);
     refresh_open_settings_modals(app);
     tracing::info!(
         target: "settings",
-        key = "collapsed_edit_blocks",
+        key = "codemode_expanded_by_default",
         value = new,
         "setting changed",
     );
-    app.show_toast(&save_success_toast("Collapsed edit blocks", new));
+    app.show_toast(&save_success_toast(
+        "Expand Code Mode cards by default",
+        new,
+    ));
     vec![Effect::PersistSetting {
-        key: "collapsed_edit_blocks",
+        key: "codemode_expanded_by_default",
         value: crate::settings::SettingValue::Bool(new),
         rollback_value: crate::settings::SettingValue::Bool(prev),
     }]
@@ -679,6 +813,34 @@ pub(in crate::app::dispatch) fn set_side_by_side_edit(app: &mut AppView, new: bo
     );
     app.show_toast(&save_success_toast("Side-by-side edit diffs", new));
     vec![]
+}
+
+/// Change side-by-side highlight granularity, without touching shell settings.
+/// PAGER-owned and process-local, like `side_by_side_edit`.
+pub(in crate::app::dispatch) fn set_side_by_side_word_highlight(
+    app: &mut AppView,
+    new: bool,
+) -> Vec<Effect> {
+    if crate::appearance::cache::load_side_by_side_word_highlight() == new {
+        return vec![];
+    }
+    set_side_by_side_word_highlight_inner(new);
+    refresh_open_settings_modals(app);
+    tracing::info!(
+        target: "settings",
+        key = "side_by_side_word_highlight",
+        value = new,
+        "setting changed",
+    );
+    app.show_toast(&save_success_toast(
+        "Word-level side-by-side highlight",
+        new,
+    ));
+    vec![]
+}
+
+pub(super) fn set_side_by_side_word_highlight_inner(new: bool) {
+    crate::appearance::cache::set_side_by_side_word_highlight(new);
 }
 
 /// Set grok-pi's Ctrl+O expansion scope. SHELL-owned: persists to
@@ -709,6 +871,67 @@ pub(in crate::app::dispatch) fn set_ctrl_o_tool_expansion(
         key: "ctrl_o_tool_expansion",
         value: crate::settings::SettingValue::Enum(canonical),
         rollback_value: crate::settings::SettingValue::Enum(prev),
+    }]
+}
+
+pub(super) fn set_tool_card_click_action_inner(
+    app: &mut AppView,
+    new: crate::appearance::cache::ToolCardClickAction,
+) {
+    crate::appearance::cache::set_tool_card_click_action(new);
+    app.current_ui.tool_card_click_action = Some(new.as_canonical().to_string());
+}
+
+pub(in crate::app::dispatch) fn set_tool_card_click_action(
+    app: &mut AppView,
+    new: String,
+) -> Vec<Effect> {
+    let Some(new) = crate::appearance::cache::ToolCardClickAction::from_canonical(&new) else {
+        return vec![];
+    };
+    let prev = crate::appearance::cache::load_tool_card_click_action();
+    if prev == new {
+        return vec![];
+    }
+    set_tool_card_click_action_inner(app, new);
+    refresh_open_settings_modals(app);
+    app.show_toast(&format!(
+        "Tool card click action: {}",
+        new.as_canonical().replace('_', " ")
+    ));
+    vec![Effect::PersistSetting {
+        key: "tool_card_click_action",
+        value: crate::settings::SettingValue::Enum(new.as_canonical()),
+        rollback_value: crate::settings::SettingValue::Enum(prev.as_canonical()),
+    }]
+}
+
+pub(super) fn set_timeline_haptics_inner(
+    app: &mut AppView,
+    new: crate::appearance::cache::TimelineHapticStrength,
+) {
+    crate::appearance::cache::set_timeline_haptics(new);
+    app.current_ui.timeline_haptics = Some(new.as_canonical().to_string());
+}
+
+pub(in crate::app::dispatch) fn set_timeline_haptics(
+    app: &mut AppView,
+    new: String,
+) -> Vec<Effect> {
+    let Some(new) = crate::appearance::cache::TimelineHapticStrength::from_canonical(&new) else {
+        return vec![];
+    };
+    let prev = crate::appearance::cache::load_timeline_haptics();
+    if prev == new {
+        return vec![];
+    }
+    set_timeline_haptics_inner(app, new);
+    refresh_open_settings_modals(app);
+    app.show_toast(&format!("Timeline haptics: {}", new.as_canonical()));
+    vec![Effect::PersistSetting {
+        key: "timeline_haptics",
+        value: crate::settings::SettingValue::Enum(new.as_canonical()),
+        rollback_value: crate::settings::SettingValue::Enum(prev.as_canonical()),
     }]
 }
 
@@ -846,7 +1069,7 @@ pub(super) fn set_keep_text_selection_inner(kind: crate::appearance::TextSelecti
     crate::appearance::cache::set_keep_text_selection(kind);
 }
 
-/// Set the unified scrollback text-selection mode (`flash` | `hold` | `word_select`): highlight lifetime and double-click action, kept in sync.
+/// Set the unified scrollback text-selection mode (`flash` | `hold` | `word_select`): highlight lifetime and text multi-click behavior, kept in sync.
 ///
 /// SHELL-OWNED: persisted to `[ui].keep_text_selection` via `Effect::PersistSetting`.
 pub(in crate::app::dispatch) fn set_keep_text_selection(
@@ -2063,6 +2286,8 @@ pub(in crate::app::dispatch) fn set_default_model(
         return vec![];
     }
 
+    // Usage is counted once the switch succeeds (see `handle_switch_model_complete`),
+    // so a rejected or rolled-back switch never counts as a choice.
     // Idempotent: the same model already active is a no-op
     if prev_id.as_ref() == Some(&new_id) {
         return vec![];
@@ -2561,6 +2786,100 @@ pub(in crate::app::dispatch) fn set_pi_eval_mcp(app: &mut AppView, enabled: bool
     }]
 }
 
+fn start_omp_shell_install(app: &mut AppView) -> Vec<Effect> {
+    if let Some(prev) = app.omp_shell_install_modal.take() {
+        prev.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    app.omp_shell_install_generation = app.omp_shell_install_generation.wrapping_add(1);
+    let generation = app.omp_shell_install_generation;
+    let modal = crate::views::omp_shell_install_modal::OmpShellInstallModalState::new(generation);
+    let cancel = std::sync::Arc::clone(&modal.cancel);
+    let progress = std::sync::Arc::clone(&modal.progress);
+    app.omp_shell_install_modal = Some(modal);
+    refresh_open_settings_modals(app);
+    vec![Effect::InstallOmpShellHost {
+        generation,
+        cancel,
+        progress,
+    }]
+}
+
+pub(in crate::app::dispatch) fn set_pi_omp_shell(app: &mut AppView, enabled: bool) -> Vec<Effect> {
+    let previous = app.current_ui.pi_omp_shell;
+    if previous == enabled {
+        return vec![];
+    }
+    if enabled
+        && xai_grok_shell::util::omp_shell_install::find_installed_omp_shell_host().is_none()
+    {
+        // Keep `pi_omp_shell` OFF until the standalone `grok-pi-shell-host`
+        // binary is downloaded, extracted, and passes `--handshake`.
+        return start_omp_shell_install(app);
+    }
+    app.current_ui.pi_omp_shell = enabled;
+    refresh_open_settings_modals(app);
+    let value = if enabled { "on" } else { "off" };
+    app.show_toast(&format!(
+        "\u{2713} OMP Shell backend: {value} \u{2014} restart grok-pi to apply"
+    ));
+    vec![Effect::PersistSetting {
+        key: "pi_omp_shell",
+        value: crate::settings::SettingValue::Bool(enabled),
+        rollback_value: crate::settings::SettingValue::Bool(previous),
+    }]
+}
+
+pub(in crate::app::dispatch) fn cancel_omp_shell_install(app: &mut AppView) -> Vec<Effect> {
+    if let Some(modal) = app.omp_shell_install_modal.take() {
+        modal
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    app.omp_shell_install_generation = app.omp_shell_install_generation.wrapping_add(1);
+    refresh_open_settings_modals(app);
+    vec![]
+}
+
+pub(in crate::app::dispatch) fn retry_omp_shell_install(app: &mut AppView) -> Vec<Effect> {
+    start_omp_shell_install(app)
+}
+
+pub(in crate::app::dispatch) fn finish_omp_shell_install(
+    app: &mut AppView,
+    generation: u64,
+    result: Result<std::path::PathBuf, String>,
+) -> Vec<Effect> {
+    if generation != app.omp_shell_install_generation {
+        return vec![];
+    }
+    match result {
+        Ok(path) => {
+            app.omp_shell_install_modal = None;
+            let previous = app.current_ui.pi_omp_shell;
+            app.current_ui.pi_omp_shell = true;
+            refresh_open_settings_modals(app);
+            app.show_toast(&format!(
+                "\u{2713} OMP Shell installed ({}) & enabled \u{2014} restart grok-pi to apply",
+                path.display()
+            ));
+            vec![Effect::PersistSetting {
+                key: "pi_omp_shell",
+                value: crate::settings::SettingValue::Bool(true),
+                rollback_value: crate::settings::SettingValue::Bool(previous),
+            }]
+        }
+        Err(err) => {
+            if let Some(modal) = app.omp_shell_install_modal.as_ref() {
+                modal.set_failed(err);
+            }
+            app.current_ui.pi_omp_shell = false;
+            refresh_open_settings_modals(app);
+            vec![]
+        }
+    }
+}
+
 pub(in crate::app::dispatch) fn set_psm_resume_index(
     app: &mut AppView,
     enabled: bool,
@@ -2705,6 +3024,11 @@ pub(in crate::app::dispatch) fn set_host_feature_bool(
         return vec![];
     }
     spec.set_bool(&mut app.current_ui, enabled);
+    // The turn status row reads this preference from the render-thread cache
+    // every frame. Keep it live so an F2 toggle applies without a restart.
+    if spec.key.as_str() == "pi_working_message" {
+        crate::appearance::cache::set_pi_working_message(enabled);
+    }
     refresh_open_settings_modals(app);
     let value = if enabled { "on" } else { "off" };
     if spec.restart_required {
@@ -2984,6 +3308,25 @@ pub(in crate::app::dispatch) fn set_review_include_reads(
     });
     vec![Effect::PersistSetting {
         key: "review_include_reads",
+        value: crate::settings::SettingValue::Bool(enabled),
+        rollback_value: crate::settings::SettingValue::Bool(previous),
+    }]
+}
+
+pub(in crate::app::dispatch) fn set_pi_custom_tool_renderer(
+    app: &mut AppView,
+    enabled: bool,
+) -> Vec<Effect> {
+    let previous = app.current_ui.pi_custom_tool_renderer;
+    if previous == enabled {
+        return vec![];
+    }
+    app.current_ui.pi_custom_tool_renderer = enabled;
+    refresh_open_settings_modals(app);
+    let value = if enabled { "Pi element" } else { "JSON" };
+    app.show_toast(&format!("\u{2713} Custom tool Enter popup: {value}"));
+    vec![Effect::PersistSetting {
+        key: "pi_custom_tool_renderer",
         value: crate::settings::SettingValue::Bool(enabled),
         rollback_value: crate::settings::SettingValue::Bool(previous),
     }]

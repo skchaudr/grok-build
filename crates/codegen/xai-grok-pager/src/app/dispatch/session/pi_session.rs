@@ -21,9 +21,17 @@ pub(in crate::app::dispatch) fn dispatch_pi_clone(app: &mut AppView) -> Vec<Effe
 
 /// `/fork <entry id>` branches there; bare `/fork` lists the session's user messages to pick from.
 pub(in crate::app::dispatch) fn dispatch_pi_fork(app: &mut AppView, entry_id: Option<String>) -> Vec<Effect> {
+    dispatch_pi_fork_to(app, entry_id, false)
+}
+
+pub(in crate::app::dispatch) fn dispatch_pi_fork_to(
+    app: &mut AppView,
+    entry_id: Option<String>,
+    to_dashboard: bool,
+) -> Vec<Effect> {
     match entry_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()) {
-        Some(entry_id) => request(app, "/fork", PiSessionOp::Fork { entry_id }, "Forking session…"),
-        None => request(app, "/fork", PiSessionOp::ForkMessages, "Loading fork messages…"),
+        Some(entry_id) => request(app, "/fork", PiSessionOp::Fork { entry_id, to_dashboard }, "Forking session…"),
+        None => request(app, "/fork", PiSessionOp::ForkMessages { to_dashboard }, "Loading fork messages…"),
     }
 }
 
@@ -57,7 +65,7 @@ pub(in crate::app::dispatch) fn handle_pi_session_reply(
     let label = match op {
         PiSessionOp::Reload => "Reload",
         PiSessionOp::Clone => "Clone",
-        PiSessionOp::ForkMessages => "Loading fork messages",
+        PiSessionOp::ForkMessages { .. } => "Loading fork messages",
         PiSessionOp::Fork { .. } => "Fork",
         PiSessionOp::Tree { .. } => "Loading the session tree",
         PiSessionOp::NavigateTree { .. } => "Tree navigation",
@@ -91,7 +99,7 @@ pub(in crate::app::dispatch) fn handle_pi_session_reply(
             }
             vec![]
         }
-        PiSessionOp::ForkMessages => {
+        PiSessionOp::ForkMessages { to_dashboard } => {
             let messages = fork_messages(&payload);
             let Some(agent) = app.agents.get_mut(&agent_id) else {
                 return vec![];
@@ -102,7 +110,7 @@ pub(in crate::app::dispatch) fn handle_pi_session_reply(
                 app.show_toast("Cannot open the fork picker right now");
             } else {
                 agent.dismiss_jump_picker();
-                agent.fork_state = Some(crate::views::fork_picker::ForkPickerState::new(messages));
+                agent.fork_state = Some(crate::views::fork_picker::ForkPickerState::with_dashboard_target(messages, to_dashboard));
             }
             vec![]
         }
@@ -141,6 +149,43 @@ pub(in crate::app::dispatch) fn handle_pi_session_reply(
                 .and_then(serde_json::Value::as_str)
                 .filter(|text| !text.is_empty() && agent.prompt.text().trim().is_empty())
                 .map(str::to_owned);
+            if payload.get("sessionId").and_then(serde_json::Value::as_str)
+                .is_some_and(|origin| origin != session_id)
+            {
+                return vec![];
+            }
+            if !app.screen_mode.is_minimal()
+                && let Some(agent) = app.agents.get_mut(&agent_id)
+                && agent.session.state.is_idle()
+                && !agent.session.loading_replay
+                && !agent.scrollback.in_batch()
+                && agent.loading_placeholder_id.is_none()
+                && agent.subagent_views.is_empty()
+                && agent.workflow_runs.is_empty()
+                && agent.workflow_blocks.is_empty()
+                && let Some(projection) = payload.get("textProjection")
+                && let Some(cache) = crate::app::tree_projection::apply(
+                    &mut agent.scrollback,
+                    agent.tree_projection.take(),
+                    &session_id,
+                    projection.clone(),
+                )
+            {
+                if let Some(text) = editor_text {
+                    agent.prompt.set_text(&text);
+                }
+                agent.begin_replay_window();
+                agent.session.loading_replay = false;
+                agent.tree_projection = Some(cache);
+                agent.session.tracker = AcpUpdateTracker::new();
+                agent.todo = crate::views::todo_pane::TodoPane::new();
+                agent.active_modal = None;
+                app.show_toast("Navigated to selected point");
+                return vec![];
+            }
+            if let Some(agent) = app.agents.get_mut(&agent_id) {
+                agent.tree_projection = None;
+            }
             replace_session(app, agent_id, session_id, editor_text, "Navigated to selected point")
         }
         PiSessionOp::TreeLabel { entry_id, label } => {
@@ -183,13 +228,36 @@ pub(in crate::app::dispatch) fn handle_pi_session_reply(
                 _ => payload.get("text").and_then(serde_json::Value::as_str).map(str::to_owned),
             };
             let done = if label == "Clone" { "Cloned to new session" } else { "Forked to new session" };
-            replace_session(app, agent_id, session_id.to_owned(), editor_text, done)
+            let mut effects = replace_session(app, agent_id, session_id.to_owned(), editor_text, done);
+            if matches!(op, PiSessionOp::Fork { to_dashboard: true, .. }) && !effects.is_empty() {
+                effects.extend(super::super::dashboard::dispatch_open_dashboard(app));
+                if matches!(app.active_view, crate::app::app_view::ActiveView::AgentDashboard)
+                    && let Some(dashboard) = app.dashboard.as_mut()
+                {
+                    dashboard.focus_row(crate::views::dashboard::DashboardRowId::TopLevel(agent_id));
+                }
+            }
+            effects
         }
     }
 }
 
 /// `/tree` (`map = false`) or `/tree-map`: open the modal loading, then ask Pi for the tree.
 pub(in crate::app::dispatch) fn dispatch_show_tree(app: &mut AppView, map: bool) -> Vec<Effect> {
+    if !map
+        && app.has_pi_screen("__pi_session_tree")
+        && let Some(session_id) = get_active_agent(app).and_then(|agent| agent.session.session_id.clone())
+    {
+        return vec![Effect::PiUiInput {
+            session_id,
+            method: "pi/ui/mention_action",
+            params: serde_json::json!({
+                "kind": "tree",
+                "command": "__pi_session_tree",
+                "query": "",
+            }),
+        }];
+    }
     let effects = request(app, if map { "/tree-map" } else { "/tree" }, PiSessionOp::Tree { map }, "Loading the session tree…");
     if let Some(Effect::PiSessionRequest { agent_id, .. }) = effects.first()
         && let Some(agent) = app.agents.get_mut(agent_id)
@@ -376,7 +444,7 @@ mod tests {
     #[test]
     fn pi_session_ops_carry_the_session_id_for_the_leader() {
         let sid = acp::SessionId::new("s1");
-        let fork = PiSessionOp::Fork { entry_id: "e1".into() };
+        let fork = PiSessionOp::Fork { entry_id: "e1".into(), to_dashboard: true };
         assert_eq!(fork.method(), "pi/session/fork");
         assert_eq!(fork.params(&sid), serde_json::json!({ "entryId": "e1", "sessionId": "s1" }));
         assert_eq!(PiSessionOp::Reload.params(&sid), serde_json::json!({ "sessionId": "s1" }));

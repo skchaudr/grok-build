@@ -322,20 +322,11 @@ pub(super) fn tier_settings_update(tier: &str) -> acp::ExtNotification {
             }),
     )
 }
-pub(super) fn group_tool_verbs_settings_update(
-    value: Option<bool>,
+pub(super) fn tool_call_density_settings_update(
+    value: Option<&str>,
 ) -> acp::ExtNotification {
     let params = match value {
-        Some(v) => serde_json::json!({ "group_tool_verbs": v }),
-        None => serde_json::json!({}),
-    };
-    acp_fixtures::ext_notification("x.ai/settings/update", &params)
-}
-pub(super) fn collapsed_edit_blocks_settings_update(
-    value: Option<bool>,
-) -> acp::ExtNotification {
-    let params = match value {
-        Some(v) => serde_json::json!({ "collapsed_edit_blocks": v }),
+        Some(v) => serde_json::json!({ "tool_call_density": v }),
         None => serde_json::json!({}),
     };
     acp_fixtures::ext_notification("x.ai/settings/update", &params)
@@ -1960,6 +1951,7 @@ pub(super) fn send_late_bg_detection(app: &mut AppView, tc_id: &str) {
         total_bytes: 11,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     let update = agent_client_protocol::SessionUpdate::ToolCallUpdate(
         acp_fixtures::tool_call_update(
@@ -2230,6 +2222,7 @@ pub(super) fn seed_owner_agent_with_open_modal(app: &mut AppView) {
 }
 /// Build a `server_status` notification using the SHELL's canonical `McpServerStatusPayload`.
 /// The test then exercises the actual wire type, not a synthesized json object that could drift from the shell.
+#[cfg(feature = "stock-mcp")]
 pub(super) fn make_server_status_notif(
     session_id: &str,
     name: &str,
@@ -2257,6 +2250,7 @@ pub(super) fn make_servers_updated_notif() -> acp::ExtNotification {
     acp_fixtures::ext_notification("x.ai/mcp/servers_updated", &payload)
 }
 /// Real post-handshake / auth-recovery wire shape: `McpToolsChanged { sessionId, serverName, tools }`.
+#[cfg(feature = "stock-mcp")]
 pub(super) fn make_tools_changed_notif_post_h2(
     session_id: &str,
 ) -> acp::ExtNotification {

@@ -15,6 +15,55 @@ fn protocol_matrix_matches_supported_terminals() {
     }
 }
 
+/// Herdr sets TERM_PROGRAM=herdr, so the outer brand is Unknown. Herdr forwards Kitty
+/// sequences to a compatible outer terminal, so images must still be Kitty-capable.
+#[test]
+fn herdr_with_unknown_outer_brand_uses_kitty() {
+    assert_eq!(
+        protocol_for_brand_and_mux(TerminalName::Unknown, MultiplexerKind::Herdr, false),
+        GraphicsProtocol::Kitty,
+    );
+}
+
+/// A known outer brand inside herdr keeps the brand's own protocol.
+#[test]
+fn herdr_with_known_outer_brand_keeps_brand_protocol() {
+    assert_eq!(
+        protocol_for_brand_and_mux(TerminalName::Ghostty, MultiplexerKind::Herdr, false),
+        GraphicsProtocol::Kitty,
+    );
+    assert_eq!(
+        protocol_for_brand_and_mux(TerminalName::Iterm2, MultiplexerKind::Herdr, false),
+        GraphicsProtocol::None,
+    );
+}
+
+/// Only herdr gets the unknown-brand exemption; tmux and friends keep the strict matrix.
+#[test]
+fn unknown_brand_outside_herdr_stays_without_graphics() {
+    for mux in [
+        MultiplexerKind::Undetected,
+        MultiplexerKind::Tmux,
+        MultiplexerKind::Zellij,
+        MultiplexerKind::Screen,
+        MultiplexerKind::Cmux,
+    ] {
+        assert_eq!(
+            protocol_for_brand_and_mux(TerminalName::Unknown, mux, false),
+            GraphicsProtocol::None,
+        );
+    }
+}
+
+/// ConPTY strips the APC escapes, so Windows never gets a protocol.
+#[test]
+fn herdr_on_windows_stays_without_graphics() {
+    assert_eq!(
+        protocol_for_brand_and_mux(TerminalName::Unknown, MultiplexerKind::Herdr, true),
+        GraphicsProtocol::None,
+    );
+}
+
 #[test]
 fn prompt_preview_protocol_gates_iterm2_on_file_capability() {
     for (features, is_ssh, expected) in [
@@ -91,11 +140,38 @@ fn scrollback_overlay_excludes_warp() {
     assert!(scrollback_inline_overlay_active_for_brand(
         GraphicsProtocol::Kitty,
         TerminalName::Kitty,
+        MultiplexerKind::None,
+    ));
+    assert!(scrollback_inline_overlay_active_for_brand(
+        GraphicsProtocol::Kitty,
+        TerminalName::Unknown,
+        MultiplexerKind::Herdr,
+    ));
+    assert!(scrollback_inline_overlay_active_for_brand(
+        GraphicsProtocol::ITerm2,
+        TerminalName::Iterm2,
+        MultiplexerKind::None,
     ));
     assert!(!scrollback_inline_overlay_active_for_brand(
         GraphicsProtocol::Kitty,
         TerminalName::WarpTerminal,
+        MultiplexerKind::None,
     ));
+}
+
+#[test]
+fn iterm_inline_image_preserves_cursor_and_skips_when_not_emitting() {
+    let _guard = set_protocol_for_test(GraphicsProtocol::ITerm2);
+    let area = ratatui::layout::Rect::new(2, 4, 40, 12);
+    let kept = place_inline_image(&[0u8; 10], 100, 100, area, 12, 0, 2, false).unwrap();
+    assert!(
+        kept.is_empty(),
+        "steady-state iTerm2 inline placement must not move the cursor or emit bytes"
+    );
+    let emitted = place_inline_image(&[0u8; 10], 100, 100, area, 12, 0, 2, true).unwrap();
+    assert!(emitted.starts_with("\x1b7"));
+    assert!(emitted.ends_with("\x1b8"));
+    assert!(emitted.contains("\x1b]1337;File="));
 }
 
 #[test]
@@ -149,8 +225,7 @@ fn kitty_format_and_conversion_produce_png() {
 fn iterm_escape_fills_requested_geometry_exactly() {
     let escape = render_iterm2_image(&[0u8; 10], 30, 15);
     assert!(escape.starts_with("\x1b]1337;File="));
-    assert!(escape.contains("width=30cells"));
-    assert!(escape.contains("height=15cells"));
+    assert!(escape.contains("width=30;height=15;"));
     assert!(escape.contains("preserveAspectRatio=0"));
 }
 

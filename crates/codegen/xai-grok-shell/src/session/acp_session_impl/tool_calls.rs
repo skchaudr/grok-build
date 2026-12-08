@@ -31,7 +31,7 @@ struct ValidatedRewrite {
 }
 /// Whether a tool name is an MCP `create_pull_request` (qualified `server__create_pull_request` or bare).
 fn is_mcp_create_pull_request(tool_name: &str) -> bool {
-    match crate::session::mcp_servers::parse_mcp_tool_name(tool_name) {
+    match xai_grok_workspace_types::mcp_names::parse_mcp_tool_name(tool_name) {
         Some((_, tool)) => tool == "create_pull_request",
         None => tool_name == "create_pull_request",
     }
@@ -41,6 +41,58 @@ fn is_mcp_create_pull_request(tool_name: &str) -> bool {
 /// `run_terminal_command` exit, a file-not-found) stay on `PostToolUse`.
 fn is_mcp_error_result(output: &ToolsToolOutput) -> bool {
     matches!(output, ToolsToolOutput::MCP(_)) && output.is_error()
+}
+/// One `tool.execution` span, wrapping a single dispatch attempt.
+/// Outcome fields are declared `Empty` here because `record` on a field the span never declared is silently dropped.
+/// [`record_tool_span_outcome`] fills them in once the result is known.
+fn tool_execution_span(
+    parent: &tracing::Span,
+    session_id: &str,
+    prepared: &PreparedToolCall,
+    tool_call_id: &str,
+    retry: bool,
+) -> tracing::Span {
+    let mcp_server =
+        xai_grok_workspace_types::mcp_names::parse_mcp_tool_name(prepared.hook_tool_name())
+            .map(|(server, _)| server);
+    let span = tracing::info_span!(
+        parent: parent,
+        "tool.execution",
+        session_id = %session_id,
+        tool_name = %prepared.tool_name,
+        model_id = %prepared.model_id,
+        // Same value under both names: `tool_call_id` is the join key, `tool_use_id` is kept for existing queries
+        tool_use_id = %tool_call_id,
+        tool_call_id = %tool_call_id,
+        retry,
+        server_name = tracing::field::Empty,
+        success = tracing::field::Empty,
+        outcome = tracing::field::Empty,
+        tool_input_size_bytes = prepared.raw_arguments.len() as i64,
+        tool_result_size_bytes = tracing::field::Empty,
+    );
+    if let Some(id) = mcp_server.as_deref() {
+        span.record("server_name", id);
+    }
+    span
+}
+/// Stamp the dispatch outcome on `span` and close it.
+/// Takes the span by value: these fields are recorded exactly once.
+fn record_tool_span_outcome(
+    span: tracing::Span,
+    result: &Result<ToolRunResult, xai_tool_runtime::ToolError>,
+) -> bool {
+    let (success, result_size) = match result {
+        Ok(tool_result) => (
+            !tool_result.output.is_error(),
+            tool_result.prompt_text.len() as i64,
+        ),
+        Err(_) => (false, 0),
+    };
+    span.record("success", success);
+    span.record("outcome", tool_output_span_outcome(result));
+    span.record("tool_result_size_bytes", result_size);
+    success
 }
 /// Maps a typed tool result onto the fixed span/log outcome set (`success` / `error` / `unconfirmed`).
 /// A delivery the tool could not confirm still dispatched successfully, so it reports `unconfirmed`, never `error`.
@@ -515,12 +567,13 @@ impl SessionActor {
             let conversation = self.chat_state_handle.get_conversation().await;
             super::refresh_classifier_transcript(&self.permissions, &conversation);
         }
+        #[cfg(feature = "stock-mcp")]
         let mcp_surface_requested = tool_calls.iter().any(|c| {
             c.function.name == "search_tool"
                 || c.function.name == "use_tool"
                 || c.function
                     .name
-                    .contains(crate::session::mcp_servers::MCP_TOOL_NAME_DELIMITER)
+                    .contains(xai_grok_workspace_types::MCP_TOOL_NAME_DELIMITER)
         });
         let mut approved: Vec<PreparedToolCall> = Vec::new();
         let mut mcp_file_budget = mcp_file_input::McpFileBatchBudget::default();
@@ -586,7 +639,7 @@ impl SessionActor {
                 Err(tool_loop) => {
                     self.events.tool_finished();
                     if let Some((server, tool)) =
-                        crate::session::mcp_servers::parse_mcp_tool_name(&call_name)
+                        xai_grok_workspace_types::mcp_names::parse_mcp_tool_name(&call_name)
                     {
                         let error_reason = match &tool_loop {
                             ToolLoop::PermissionReject { reason, .. } => reason.clone(),
@@ -603,7 +656,7 @@ impl SessionActor {
                             call_id: format!(
                                 "{}{}{}",
                                 server,
-                                crate::session::mcp_servers::MCP_TOOL_NAME_DELIMITER,
+                                xai_grok_workspace_types::MCP_TOOL_NAME_DELIMITER,
                                 tool
                             ),
                             duration_ms: 0,
@@ -626,9 +679,11 @@ impl SessionActor {
                 }
             }
         }
+        #[cfg(feature = "stock-mcp")]
         if approved.iter().any(|p| p.tool_name == "search_tool") {
             self.retry_auth_required_servers().await;
         }
+        #[cfg(feature = "stock-mcp")]
         if mcp_surface_requested {
             self.retry_unreachable_servers().await;
         }
@@ -1528,6 +1583,7 @@ impl SessionActor {
             )
             .await;
         }
+        #[cfg(feature = "stock-mcp")]
         if wrapper_parse.is_none()
             && let Some((mcp_server, _)) = parse_mcp_tool_name(&call.function.name)
             && !mcp_server_dispatchable(&self.mcp_state, &mcp_server).await
@@ -3048,10 +3104,13 @@ impl SessionActor {
         }
         self.record_git_pr_signals(effective_tool_name, &result);
         let path_rewriter = self.path_rewriter();
+        #[cfg(feature = "stock-mcp")]
         let tool_meta = {
             let state = self.mcp_state.lock().await;
             state.mcp_tool_meta.get(effective_tool_name).cloned()
         };
+        #[cfg(not(feature = "stock-mcp"))]
+        let tool_meta = None;
         tool_layer_images.extend(drain_tool_layer_extracted_images(&mut result.output));
         if let Some(mut tool_update) =
             acp_tool_update(&result.output, call_id, path_rewriter.as_ref(), tool_meta)

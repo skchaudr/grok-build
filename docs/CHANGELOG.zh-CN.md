@@ -9,23 +9,346 @@
 
 ## [Unreleased]
 
-## [0.1.11-beta.1] - 2026-10-13
+## [0.1.16] - 2026-12-03
+
+### 新增
+
+- **`/review` 的 diff 与文件预览支持语法高亮** — Pi 早已向自定义工具和扩展导出 `highlightCode` / `getLanguageFromPath`，但只有 `@file` 预览用到，review 浮层的代码块全是纯文本。`createPiCodeHighlighter` 收进 `pi-grok-tui-kit` 共用一份懒加载 loader（不影响 `jiti` 启动和独立 `bun test`）。文件预览高亮整个缓冲区；diff 先把带上下文的 hunk 拼成一段再高亮，多行字符串或块注释不会在 hunk 边界被切断错色。`+`/`-` 保留自己的颜色，代码使用语法色，结果按源码缓存，重复渲染不再重复计算。
+
+- **通过 OSC 7577 实现程序恢复** — 支持 Program Resume Protocol 的终端现在能从 Grok Pager 得知「重启后用哪条命令把会话接回来」。Pi 自带的 reporter 只运行在它的 interactive 模式里，而 RPC 驱动的 grok-pi 从不进入该模式，因此由 Pager 上报：`grok-pi [--session-dir <dir>] --session <id>`，在会话所在目录执行，用终端下发的 `OSC7577_TOKEN` 认证。该 token 会在任何子进程得以继承之前就从环境中取出，之后每进程只读一次；当前会话变化时替换命令，主动退出时清除，而被终端以 `SIGHUP`/`SIGTERM` 结束时保留 —— 那正是终端需要恢复的时刻。
+
+- **Remote TUI 跟随真实 PTY 尺寸，且每次启动独占传输目录** — Pager 在启动、resize/焦点事件以及弹窗打开期间的 100ms 探测中采样终端尺寸，只发一条带当前尺寸的 `pi/ui/remote_tui/resize`。适配器改为原子替换 `<meta>.viewport.json`，不再向 keyfile 追加 resize 记录，因此 resize 后新开的浮层和屏幕上的浮层拿到同一份快照。每次 grok-pi 启动把 meta、viewport 和 keyfile 放进退出即清理的私有临时目录，扩展源码仍留在共享内容寻址缓存；嵌套启动不再继承父进程的传输路径。TS host 监听目录变化，50ms 轮询作为兜底，无需按键事件即可重排布局。
+
+### 变更
+
+- **程序状态上报 `blocked:kind=question`，不再只有 `permission`** — `BlockedKind` 原本只有 `Permission` 一个变体，于是每一个“必须由用户回答”的对话框都被当作 `working` 播给终端。Pi 的 `question` 正好覆盖这一面，而 grok-pi 把每次 `ctx.ui.select/confirm/input`、`ask_user_question`、MCP elicitation 和 `exit_plan_mode` 复核全部路由到原生 QuestionView，权限队列始终为空，这个缺口遮蔽的恰好是最常见的阻塞形态。`TitleState::has_pending_permissions: bool` 改为 `blocked_kind: Option<BlockedKind>`，一个字段同时回答“是否阻塞”和“阻塞在什么上”；新增的 `AgentView::blocked_kind()` 由权限队列加三个问答态浮层推导得出。Pi 的 `auth` 变体有意不加：它只由 interactive mode 的 `/login` 阻塞态发出，RPC 驱动的 grok-pi 没有对应界面。
+
+- **大型 Remote TUI 弹窗按原生规则暗化背景** — 当弹窗宽高都超过可绘制区域一半时，`render_remote_tui_overlay_surface` 复用原生 picker 的 `dim_area(buf, area, theme.bg_base, 0.5)`。随后重置并重绘弹窗矩形，只有背景被压暗；小弹窗和 inline 帧不影响周围 scrollback。四个单测覆盖门槛与重绘顺序。
+
+- **Pi 扩展错误带上来源** — `extension_error` 通知会在消息前加上扩展目录/名称以及事件名（若有），不用翻日志就能看出是哪个内置浮层报错。
+
+### 修复
+
+- **Web 配置页还摆着一个 Pi 早已删除的安装遥测开关** — Pi 1.7.0 直接删掉了 `enableInstallTelemetry` 与 `PI_TELEMETRY`，而 `showCacheMissNotices` 早在 1.6.1 就拆成了 `notices.{cacheMisses,cacheWarming,compactionCosts,reasoningDrops}`。`ui-config.json` 仍在快捷开关里渲染 `enableInstallTelemetry`，写进去的键会被 Pi 默默丢弃。已移除该开关及 `i18n.json` 中对应的两条文案；剩余每个键在中英两种语言下均可解析。
+
+- **edit 卡片行号和栏宽不再错位** — `oldText` 超出 patch 的上下文窗口时，适配器找不到整段文本便回退到第 1 行，把实际从第 329 行开始的区域画成 `6..16`。现在按最长公共行段定位，并把跳过的行数计入 old→new 映射。Pager 的栏宽改为按整张卡片的所有 hunk 计算，第二个位于第 201 行的区域不会把第一个区域的内容列挤偏。
+
+- **会话路径查找不再无条件探测 PSM** — `resolve_session_path` 先确认数据库文件存在再查询；没有 PSM 的环境跳过端口探测，仍会回退到磁盘扫描。
+
+- **会话替换后陈旧 UI 上下文不再抛错** — mentions 与 tree 把 `ctx.ui` 的读取挪进 try 块，shortcut-manager 在 `session_shutdown` 时清空缓存的 ctx。
+
+### 验证
+
+- `bun test --timeout 15000 extensions/pi-grok-tui-kit/ extensions/pi-grok-mentions/ extensions/pi-grok-tree/ extensions/pi-grok-review/ extensions/pi-grok-remote-tui/ extensions/pi-grok-config/ extensions/pi-grok-goal/` → **128 通过、0 失败、1,271 个断言**，覆盖 16 个文件。
+- `git diff --check` 干净；changelog 自检（66 段）与 `0.1.16` 的 `--with-prereleases` 严格提取均通过。
+- 未本地运行任何 Cargo 命令 —— 按 `AGENTS.md`，Rust 验证交给 GitHub Actions Linux（`pi-slim-linux-checks.yml`，`scope=all`）与本 tag 的六平台 `release.yml` 构建。
+
+## [0.1.15-beta.5] - 2026-11-27
+
+### 修复
+
+- **`xai-grok-pager-render` 编译失败** — `queue_synchronized_clear` 里排的是 `crossterm::terminal::ClearType::AfterCursor`，但那个名字属于 `ratatui::backend::ClearType`；crossterm 里同一个 CSI 0J 叫 `FromCursorDown`（E0599）。`v0.1.15-beta.4` 因此未能发布：它的 `release.yml` macOS ARM64 构建与 Linux 源码检查都卡在这里，本 tag 带修复。
+
+### 验证
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21**（36 个断言）；`test-eval-pi-mcp.mjs`、`test-env-tool.mjs`、`test-shell-backend.mjs` 也全部通过。esbuild 可解析三个改动的扩展文件；`git diff --check` 干净；changelog 自检（66 段）与本 tag 的严格提取均通过。
+- 未本地执行任何 Cargo 命令 —— 按 `AGENTS.md`，Rust 验证交由 GitHub Actions Linux（`pi-slim-linux-checks.yml`）与 `v0.1.15-beta.5` 发布构建。
+
+## [0.1.15-beta.4] - 2026-11-27
+
+### 新增
+
+- **图片 `[Open]` 与回车改为 TUI 弹窗预览（不再弹系统查看器）** — 内联图片点击、图片型工具卡片的 `[Open]` 按钮以及图片块上的回车，统一走新增的 `AgentView::open_image_preview_modal` / `BlockViewerPane::for_image_path`，在 `read` 预览同款的居中 Kitty/iTerm2 浮层中渲染像素；无图形协定的终端自动回退到系统查看器。视频的 `[Open]` 与封面仍按原生打开/播放，`generate_image`、MCP 图片工具等通用工具卡片也获得同样的弹窗内容。
+- **`searchTools` / `tools.search` / `skills.search` 支持预编译模式** — Eval v2 的 JS worker 可直接传 `RegExp`（自动剔除 `g`/`y` 标志，避免有状态 `lastIndex` 跳过匹配），Python worker 可传 `re.Pattern`；原有字符串形式保持不变，仍按不区分大小写编译并拒绝非法正则。
+
+### 修复
+
+- **`xai-grok-pager` 编译失败** — `ScrollbackImageRef::from_path(&path.to_string_lossy())` 把 `&Cow<'_, str>` 传给了 `impl Into<PathBuf>` 参数，而 `Cow<'_, str>` 未实现 `AsRef<OsStr>`，报 E0277。现改为直接传 `&PathBuf`。
+- **iTerm2 每次全屏清屏都会黑屏一闪** — `terminal.clear()` 会把清屏转义单独写出并 flush，下一帧的 diff 尚未绘制，于是滚动、浮层开关、缩放下都会出现中间黑帧。新增的 `render::draw::queue_synchronized_clear()` 把清屏缓冲进 `BeginSynchronizedUpdate`、重置后备缓冲，由紧随的 `draw_frame()` 重绘全部单元格并发出 `EndSynchronizedUpdate`，整块原子写入 PTY。
+- **`mcp_servers` 提示词改写被 `builtin:mcp` 覆盖** — Pi 的 `DefaultResourceLoader` 总是把 `builtin:*` 追加在文件系统 `--extension` 路径之后，于是 `builtin:mcp` 的 `before_agent_start` 在我们之后运行，把 `sections.mcp_servers` 覆盖回未改写的 codemode 文案。该字段现改为可配置的 getter/setter 访问器，读写两侧都做改写，`builtin:mcp` 前后写入都能渲染 Eval v2 指令。
+- **`McpManagerView` 打开时没带上 Eval v2 notify 桥接** — `patchMcpEvalV2Notify` 原先在 `original.call(...)` 之后执行，但 `wrapUIPromptContext` 会浅拷贝 UI context，副本里抓到的仍是未打补丁的 `notify`。现在 facade 与 capture 两个 hook 都改为先打补丁再调用原方法。
+- **`--eval-v2-only` 下 `builtin:mcp` 误报工具不可达** — Eval v2 在不加载 Pi 内置 `codemode` 工具的情况下桥接 codemode MCP 工具时，`builtin:mcp` 会警告 "MCP tools are only reachable from the codemode or tool_search tool, but neither is active"。`pi-grok-adapter` 现于 `eval_v2_only` 下丢弃这条特定警告。
+
+### 验证
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21**（36 个断言）。`test-eval-pi-mcp.mjs`、`test-env-tool.mjs`（8 个断言）、`test-shell-backend.mjs` 也全部通过。
+- esbuild 可正常解析 `extensions/pi-grok-bash/{index,eval}.ts` 与 `extensions/pi-grok-rpc-compat/index.ts`；`git diff --check` 干净。
+- Rust 改动仅做静态核对：`viewport_area`/`reset_back_buffer` 存在于 `xai_ratatui_inline::Terminal`，`for_image_path`/`install_block_viewer`/`EntryId::new`/`ViewerKind::PlainText` 均可解析，`RenderBlock::image_references` 经 delegate 宏可到达 `OtherToolCallBlock`，`PiAgent::eval_v2_only` 字段存在。未本地执行任何 Cargo 命令 —— 按 `AGENTS.md`，Rust 验证交由 GitHub Actions Linux 与本 tag 的发布构建。
+
+## [0.1.15-beta.3] - 2026-11-26
+
+### 新增
+
+- **桥接 Pi 原版 MCP 管理与 OAuth（`builtin:mcp` + `grok-pi mcp`）** — `grok-pi` 默认加载 Pi 内置 `builtin:mcp`（可用 `--no-mcp` 关闭）且不启动 `builtin:codemode`，直接复用原版 `mcp.json`、`mcp-auth.json` OAuth 凭据存储与 `/mcp` 命令（`/mcp`、`/mcp login`、`/mcp logout`、`/mcp reconnect`）。新增 `grok-pi mcp <args...>` 子命令直通宿主 `pi mcp`（list/add/remove/login/logout）；`pi-grok-rpc-compat` 在每次 `setUIContext` 自动重绑 Remote TUI 以直接渲染原版 `McpManagerView`；Remote TUI 补齐 `app.message.copy`（`Ctrl+X`）支持一键复制 OAuth 授权链接。
+- **Pi 1.0–1.6 CLI、快捷键与工具耗时对齐** — 新增 `grok-pi auth <args...>` 直通 Pi 1.5.1 原版 `pi auth login`/`logout` CLI；`tools_extension` 支持 Pi 1.0.4/1.1.0 的 `--tools +name,-name` 增量语法与 `*` 通配符（修复 `-t +codemode` 误关增强 Bash 桥接）；Remote TUI 的 `app.message.copy` 默认键对齐 Pi 1.0.1 的 `Ctrl+X`；透传 Pi 1.1.0 的 `tool_execution_end.durationMs` 到 `xai-grok-pager` 工具卡片精确耗时。
+- **Eval v2 完整对齐 Pi Codemode MCP 能力（不启动 `builtin:codemode`）** — `EvalSessionToolBridge` 支持 Pi `exposure` 策略（允许在 Eval v2 内发现并调用 `codemode`/`deferred` 工具，严格拦截 `hidden`/`model-only`/`codemode`/`tool_search`），透传 `structuredContent`、`namespace`、`outputSchema` 与 `annotations`，并按对象引用增量同步 `runner.getAllRegisteredTools()`，确保 `/mcp login`、`/mcp reconnect` 及 `tools/list_changed` 后立刻切换到新连接。Eval v2 声明 `reachesTools` 自动等待目标 MCP 服务就绪，将 `sections.mcp_servers` 引导文案改写为 `eval` 脚本，并在 JS/Python worker 中对齐提供 `ALL_TOOLS`、`searchTools(query, { namespace, limit })`、`describeTool`、`describeNamespace`、`tools.namespaces()` 与 `tools.describeNamespace()`。
+
+### 变更
+
+- **转向（steering）、追问（follow-up）与 Pi 快捷键对齐** — 实时转向消息立即渲染到对话流，接入 `clear_queue` 支持转向撤销/回填编辑，对齐 `pi-main` 快捷键（`Alt+Enter`、`Alt+Up`），并增加连续回车防重保护。
+- **`!bash` / `!!bash` 直连即时执行且不排队** — `!bash`、`!!bash`、`!!!bash` 直接走 Pi `bash` RPC（`!!` 自动带 `excludeFromContext: true`），不再产生队列占位回显；实时流式推送 `bash_execution_update` 到执行卡片（预览缓冲按 UTF-8 边界上限 128 KB 截断），完成后自动派发后续排队消息。
+
+### 修复
+
+- **Eval v2 JavaScript 单元内的 `console.*` 输出全部丢失** — REPL 以 `output: replOutput`（`PassThrough`）启动后，只有 Node 26+（REPL domain 已移除）分支把这些字节转发到 `process.stdout`；Node ≤24 会创建 REPL domain，于是 `console.log` 输出根本到不了内核协议，仅打印不返回值的单元一律显示 `(no output)`。现在转发无条件生效，`Uncaught ...` 拯救逻辑只留在无 domain 分支。
+- **切换模型与元数据刷新误入“假思考态 (Thinking…)”** — `PiAgent::send_update` 仅对真实输出更新（排除 `AvailableCommandsUpdate`、`SessionInfoUpdate`、`ConfigOptionUpdate`、`CurrentModeUpdate`、`UserMessageChunk` 及空 `totalTokens` 占位块）打流式时间戳，`xai-grok-pager` 的 tracker 也将 `pre_create_thinking` 收敛到非空输出更新。
+- **并发 `!bash` 时按 `Esc` 导致后台 LLM 孤儿流** — `PiAgent::cancel` 在 `!bash` 与活跃对话并行时同时发送 `abort_bash` 与 `abort`，避免取消后 Pi 后台对话继续运行。
+- **Pi RPC 状态同步修复** — `replace_bootstrap()` 在同会话刷新时保留运行态与队列，补齐 `agent_settled.aborted`、`prompt` 返回 `data.disposition`（`handled`/`started`/`queued`）以及 `summarization_retry_*` 状态栏提示。
+- **Node 26 下 Eval v2 顶层 `await` 拒绝超时** — 在缺少 `server._domain` 的 Node 26+ 环境新增 `replOutput` 捕获路径，确保宿主调用抛错立即结算而非拖到超时。
+- **同步 `pi-main` 近期上游修复（MCP `isError`、`/login` 未解析 `!command`、`!bash` `fullOutputError`）** — Eval v2 遇到携带 `structuredContent` 的 MCP `isError: true` 结果时改为正常返回 `{ ...value, isError: true }` 而非抛错丢失结构化内容（对齐 `pi-main` `1acc72acd`）；`/login` 将 `{ configured: false, source: "stored" }` 映射为 `{ kind: "unresolved" }` 以显示红色 `stored key did not resolve`（对齐 `pi-main` `585648aaf`）；`format_bash_result()` 在截断输出无法写入临时文件时透出 `fullOutputError`（对齐 `pi-main` `943a99e3c` / `8209929fb`）。
+
+### 验证
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21** 全部通过（含 PASS 3 验证宿主工具返回包、PASS 20 验证 Eval v2 × Pi Codemode MCP 对齐、PASS 21 验证 MCP 重连/登录后工具句柄刷新）。上面的 `console.*` 丢输出就是 PASS 3 在 `v0.1.15` 上以 `(no output)` 报出来的，因此本 beta 带的是真实修复，不只是测试修补。
+- `git diff --check`、esbuild 语法检查与 Rust 括号平衡检查均通过；`pi-main` 未改动，未本地执行任何 Cargo 命令。
+
+## [0.1.15] - 2026-11-26
+
+### 新增
+
+- **`/trace` 与 Pi 自定义工具渲染器** — `/trace` 与左方向键触发的 `__pi_trace` 在带边框双栏浮层中查看完整 JSONL 条目，支持可点击的类型过滤胶囊、多词实时搜索与 `Pretty → Pi Element → Raw JSON` 三态切换。Pi 插件自定义工具可在新增的 F2 选项 `Pi custom tool renderer`（`pi_custom_tool_renderer`，默认**关闭**，关闭时仍用通用 JSON 查看器）开启后，以插件自己的 `renderCall`/`renderResult`（`__pi_tool_render`）弹窗呈现；内置适配工具（`read`、`edit`、`write`、`bash`）始终保留原生查看器，且每个会话各自记住工具视图模式。
+- **`/resume` 会话管理快捷键** — `Ctrl+S` 循环排序、`Ctrl+N` 只看已命名会话、`Ctrl+D` 确认后删除（当前会话受保护）、`Ctrl+P` 切换路径列、`Ctrl+R` 重命名。删除走 `trash` 并回退 `unlink`；重命名只在会话 JSONL 追加 `session_info`，不写 PSM 的 SQLite 索引。
+- **跨平台 `sessions-lite.db` 回退索引** — 未安装 PSM（无 `sessions.db`）时，用一张懒维护的 `sessions-lite.db`（WAL、按 `(path, mtimeMs, size)` 增量同步、首 16 KB + 尾 32 KB 有界探测、详情懒加载、损坏自愈、无 SQLite 绑定时内存回退）支撑 `/resume`、`@session`、搜索与 ID 解析。仅在 `sessions.db` 缺失时启用，且绝不写入 PSM 数据库。
+- **TS 化的 `extensions_modal` 与 `goal_detail`** — 重型 Rust 弹窗迁移为 `extensions/pi-grok-config/extensions-modal-tui.ts`（`__pi_extensions_modal`）与 `extensions/pi-grok-goal/goal-detail-tui.ts`（`__pi_goal_detail` / `/goal-detail`），接入统一分栏框架的 `DividerDragController`、`RenderCoalescer` 与有界预览缓存。
+
+### 变更
+
+- **`/resume` 对齐 Pi 原版并支撑万级会话** — 标题截断不再显示 `…`；本地过滤与 SQLite 全文共用一个防抖，带 `searching…` 提示、`Enter` 立即 flush、`Esc`/关闭取消；会话详情改用 Pi 的 `Markdown` 组件并按浮层主题映射。取消 300 条上限：列表不再预先 JOIN 详情、排序在 JS 内按 ISO 时间完成、用 DB/WAL `(ino, size, mtimeMs)` 指纹缓存目录、右栏详情按主键懒加载、O(1) 行映射保证全屏滚动稳定。`/resume` 默认进入 project 作用域，全屏分割线可拖动（比例仅存内存），`/review` 每 3 级路径合并为一个树节点。
+- **会话路径快速点查** — `PiAgent::resolve_session_path` 先做 O(1) 索引点查，再回退磁盘扫描，不再为单个 ID 载入并遍历整个目录。
+- **Pi RPC stdout 处理更省** — 子进程 stdout 读取改用 64 KB `BufReader`，响应路由直接匹配 `type`/`id`，不再为每个流式事件分配一份 owned ID。
+- **PSM 探测只读化** — `psm_session_catalog` 的端口探测结果缓存 3 秒并支持 `PI_CODING_AGENT_DIR`，重复读取目录不再反复探测 PSM 服务。
+
+### 修复
+
+- **无 PSM 时 `/resume` 与 `@session` 为空** — `openReadOnlySqlite` 以只读方式打开自建的 `sessions-lite.db`，而 WAL 数据库需要创建 `-shm`/`-wal` 边车文件，于连接虽成功、每次查询却报 `unable to open database file`，列表因此为空。现在 lite 索引改为可写打开（写入仍全部收敛在 `session-lite-db.ts`），PSM 的 `sessions.db` 保持严格只读。
+- **`xai-grok-pager` 无法编译** — `custom_tool_render_call_id` 调用了 `crate::app::dispatch::get_active_agent`，但 `dispatch` 只从 `ctx` 重导出 `SwitchCause` 与 `switch_to_agent`，符号始终无法解析（E0425）。现在改为从 `super::ctx` 导入 `get_active_agent`，与其他调用点一致。
+- **`xai-grok-pager-bin` 无法编译** — injector 重写后去掉了 `anyhow::Context` 导入，`write_rollback_extension` 仍保留 `.context("create rollback control dir")` 调用（E0599）。导入已恢复。
+
+### 验证
+
+- `bun test --timeout 15000 extensions/pi-grok-tui-kit/ extensions/pi-grok-mentions/ extensions/pi-grok-tree/ extensions/pi-grok-review/ extensions/pi-grok-config/ extensions/pi-grok-remote-tui/ extensions/pi-grok-goal/` → **122 pass / 0 fail / 1,254 expect()**，共 16 个文件。上文 WAL 只读缺陷正是这组测试发现并在本次发版前修掉的。
+- Changelog 自检（`python3 scripts/extract-changelog-section.py --self-test`）与带 `--with-prereleases` 的严格段落提取均通过；`git diff --check` 干净。
+- 未本地运行任何 Cargo build / `check` / test —— 按 `AGENTS.md`，Rust 验证交给 GitHub Actions Linux（`pi-slim-linux-checks.yml`）与本 tag 的六平台 `release.yml` 构建。
+
+## [0.1.14-beta.9] - 2026-11-23
+
+### 新增
+
+- **`@` 动态快捷键基座与 TS 插件化选择器（`@session`、`@skill`、`@file`、`@mcp`）** — Rust 提供通用 `MentionProviderAction` 协议、底部快捷键栏动态置顶、`pi/ui/mention_action` RPC 分发与 `pi/ui/mention_insert` 原子 chip 插入，交互式带边框左右分栏 TUI 全部由 TypeScript 扩展承接：
+  - **`@session`（`Ctrl+O`）**：基于 PSM SQLite 的完整左右分栏会话选择器，默认全局并支持一键切换项目作用域，展示起止时间、消息数、项目、ID、Token（`M` 单位）与模型，搜索与预览严格隐藏工具调用与思考块，支持完整鼠标操作。
+  - **`@skill`（`Ctrl+O`）**：基于 Pi 实时技能注册表的左右分栏技能选择器，支持全局/项目切换、多词排序、元数据卡片与 `SKILL.md` 懒加载预览。
+  - **`@file`（`Ctrl+O`）**：参考 NvChad（`nvim-tree` + `nvim-web-devicons` + `telescope`）的三模式文件浏览器（`Tree` 懒展开、`Files·fd` 智能搜索、`Grep·rg` 全文检索与 `@path:line` 插入），支持 Nerd Font 图标自动探测/降级与高清图片直接预览。
+  - **`@mcp`（`Ctrl+O`）**：基于 Pi 实时 MCP 服务与工具注册表的左右分栏选择器，支持 `All` / `With Tools` 过滤与工具描述高亮预览。
+- **共享 TS TUI 基础库（`extensions/pi-grok-tui-kit/`）与重型弹窗 TS 化（`/resume`、`/review-*`、`/tree`、`/pi-config`）**：
+  - 抽离圆角边框分栏框架、`ListController`、CJK 安全宽度截断与换行、Nerd/ASCII 图标库及 Rust 共享挂载 `grok_pi::tui_kit`。
+  - 活跃会话 `/resume` 复用 TS `SessionPickerTui`；`/review-session` 与 `/review-message` 迁移为独立精简 TS 插件 `pi-grok-review`（支持高清图片预览）；`/tree` 迁移为 `pi-grok-tree`（保留原版 5 种过滤模式与 `Ctrl+D/T/U/L/A`/`Ctrl+O` 快捷键）；`/pi-config` 迁移为 `pi-grok-config`（保持 Rust `PiResourceCatalog` 权威 API + TS 渲染边界，保留原版 `Tab`/`f`/`/`/`j`/`k` 交互）。
+- **高清图片直接预览（Herdr / Kitty / iTerm2 + Truecolor 半块降级）与 `read` 工具图片内联预览** — `pi-grok-adapter` 透传 `read` 图片内容，`xai-grok-pager` / `xai-grok-pager-render` 支持 Kitty、Herdr 与 iTerm2 滚动区及 Remote TUI 弹窗高清图片叠加（64 MB 有界缓存、稳态零重传、切图/关闭自动清理），无原生图形协议终端自动降级为 LRU 缓存的 Truecolor `▀` 半块渲染。
+- **`@` 下拉支持文件夹引用** — 目录行统一以 `/` 结尾，Tab/Enter 闭合 `@dir` chip，右方向键保留逐层下钻，提示词阶段自动展开目录单层大纲。
+
+## [0.1.14-beta.8] - 2026-11-21
+
+### 修复
+
+- **修复 `@` 引用 chip 无法编译** — `accept_mention_entry` 传给 `replace_range_with_element` 的是 `String`，而该参数要 `Option<Line<'static>>`，导致 `xai-grok-pager` 编译失败、`v0.1.14-beta.7` 没有产出资产。现在通过新增的 `mention_ref_display` 渲染带样式的 `Line`，与文件 chip 同一风格；提供方缺标题时回退到对象 id。
+
+## [0.1.14-beta.7] - 2026-11-21
+
+### 新增
+
+- **可扩展的 `@` 对象引用** — `@` 补全不再只有文件。Rust 提供通用能力（目录状态、前缀/别名匹配、下拉渲染、原子 chip 插入），具体对象类型由 TypeScript 扩展注册，新增一类对象无需改 Pager。内置 `@skill`、`@session`、`@mcp` 与原文件搜索，支持中文别名（`@技能:`、`@会话:`、`@工具服务:`、`@文件:`）。裸 `@` 会在文件结果上方列出匹配的分类行，回车分类行进入该提供方，回车条目插入一枚 `@kind:标题` chip（整次插入是一个撤销步）；`@<kind>:<query>` 把下拉收敛到该提供方。`@session` 只读 PSM 的 SQLite 索引，不扫 JSONL 原文；无内置 `node:sqlite` 时由 `pi-grok-adapter` 的 `rusqlite` 补全。
+
+### 修复
+
+- **正式版说明丢失 beta 段落** — 提取脚本原先在 `-` 处截断版本号，导致 `0.1.14-beta.N` 全部压成同一个键、彼此无法排序，正式版也就无法汇总此前的 beta。现在按完整 SemVer 排序，非 beta tag 通过 `--with-prereleases` 把同核心版本的 beta 段落并入 release notes；正式版自己的段落仍在最前，beta tag 仍只输出一段，正式版段落缺失时 `--strict` 依旧失败。
+
+### 变更
+
+- **发布手册** — 补充 `--with-prereleases`、SemVer 排序保证，以及「正式版必须有自身段落」的要求。
+
+## [0.1.14-beta.6] - 2026-11-21
+
+### 新增
+
+- **可配置的思考流展示模式** — F2 → Appearance → Thinking →「Thinking stream mode」（`[ui].thinking_stream_mode`）支持三种模式实时切换，解决多轮工具调用期间思考块反复展开/折叠导致的视口闪烁：`inline`（默认，多行截断预览）、`single_line`（单行固定高度 ticker，右锚定水平滚动，兼容中文双宽字符）、`height_hold`（把回缩高度保留为底部虚拟留白，保持滚动条与上方历史不动）。
+
+### 变更
+
+- **Pi-slim 特性拆分与 CI 精简** — 将 `sentry`、`mixpanel`、`bm25`、`moka`、`kanal` 收口到可选 stock 特性，移除冗余测试工作流并补充手动触发的 Linux 边界检查工作流。
+
+## [0.1.14-beta.5] - 2026-11-21
+
+### 新增
+
+- **回复强调标签** — F2 → Agent → Pi features →「Pi reply emphasis」（`[ui].pi_emphasis`，默认开启）：回复里的 `[[Done]]`、`[[Failed]]`、`[[Needs you]]` 渲染为带颜色与图标的胶囊标签，仅展示层，复制与导出保留原 Markdown。
+- **工具调用密度** — F2 → Appearance → Tool calls →「Tool call density」（`[ui].tool_call_density`）与 `/density` 对齐原生 Grok 的工具调用密度：五档（Detailed / Diff focus / Balanced / Grouped / Compact）决定编辑渲染 diff 还是一行 `+N/-M`、shell 命令是否保留输出预览、哪些工具调用连续行折叠成一行摘要。切换档位会重新 materialize 当前会话记录。已下线的 `collapsed_edit_blocks` / `group_tool_verbs` 在首次读取时迁移到最接近的档位。
+
+### 变更
+
+- 后续 beta 默认只发布 macOS ARM64（Apple Silicon）；独立缓存预热与编译实验也只保留 ARM64。正式版六平台发布与手动指定目标能力不变。
+
+## [0.1.14-beta.4] - 2026-11-15
+
+### 新增
+
+- 时间线触感强度支持 off / light / medium / strong 四档，仅 macOS 生效。
+
+### 变更
+
+- Herdr 生命周期桥接默认启用；只有在 Herdr 内才会发送状态，可在 F2 关闭。
+- beta tag 的 GitHub Actions 构建默认仅包含 macOS ARM64 和 Intel，正式版仍覆盖全部平台。
+
+### 修复
+
+- Herdr Session 与 State 报告改为有序发送，校验 Socket API 的 JSON 回复并记录错误；真实 Header 接管仍待新进程验收。
+
+## [0.1.14-beta.1] - 2026-11-12
+
+### 新增
+
+- **普通文本会话树跳转增量投影** — 非 minimal 模式下，纯文本 Pi 会话树跳转通过 `text_tree_projection` 复用未变化的对话前缀；含状态、custom 或工具条目的历史仍保留完整回放。树跳转增加进行中保护，投影回退路径有 dispatch 测试覆盖。
+- **`/fork-to-dashboard` 消息级 fork 命令** — 从选定消息 fork 并直达 Agent Dashboard。fork picker 携带 dashboard 目标，经新增的 `Action::ForkToDashboard` 路由；命令与 `/fork` 并列注册。
+- **原生 Goal 工作区** — Goal 详情升级为全屏工作区 overlay，含 概览/时间线/诊断 三个标签页（键盘 `1`/`2`/`3`、Tab/hjkl 导航与鼠标点击标签）。Goal 状态按会话打标：迟到的 clear 不会清掉更新的 goal，attach 前不发送 GoalUpdated，bootstrap 会话切换会重置过期的 host 状态。
+- **Ondine Mermaid 渲染与 Open SVG 动作** — 固定版本的 Ondine 配合内置 RobotoMono 将 Mermaid 编译为 PNG；Open Image 生成 PNG，Open SVG 通过同一隔离渲染 worker 打开单独缓存的矢量图。终端 ASCII 图保持独立。
+- **`bash_env_tool` 环境变量工具** — 以 set/delete/list 管理 project 与 session 两层环境变量；.env 条目保持只读（`$ENV_FOO`），工具设置的键按原样注入（`$FOO`）。
+- **扩展 dev 目录加载** — 内置 Pi 扩展可从 dev 目录加载，仅替换来源位置，不改变启用集合。
+
+### 变更
+
+- **Team V2 消息及时投递与模型错误终态** — team 消息按 25 ms 窗口合并、自动 flush 并去重；FINAL_ANSWER 对活跃 parent 进行 steer，不再等待其工具循环结束；单目标投递失败被隔离。能力模式收敛为 read-only 与 all 两档。对已安装 Pi 1.5.0 的 98/98 扩展测试全部通过。
+- **子代理配置 UI 重写为 pi-tui 全屏组件** — runtime 设置与 UI 原语拆分为独立模块，支持键盘与鼠标交互；内嵌的子代理扩展一并打包新文件。
+- **Rust 工具链升级到 1.97.0** — 为满足固定版本 Ondine 编译器的要求。
+
+### 修复
+
+- **iTerm2 Read 图片查看器** — OSC 1337 图片尺寸改用纯 cell 计数；Read 查看器在 resize 期间隐藏，overlay 所属 cell 在更新时重绘，block viewer 为 iTerm2 加载 Read 图片并在无图形协议时回退为文本。
+- **Goal 生命周期竞态** — 迟到的旧会话 bridge 通知不会进入新会话的 Pager 状态（含过期的 `goal_cleared` 墓碑）；旧执行代的 in-flight clear 不会删除以不同 ID 创建或恢复的更新 goal。
+
+### 依赖
+
+- **pi-main 子模块** 推进到上游 v1.5.2+100（`a40abecaa`），跨 v1.4.0-v1.5.2 共 834 个上游提交。
+
+
+## [0.1.13] - 2026-11-06
+
+### 新增
+
+- **Subagents V2 team surface 替代 V1 单代理工具** — team 模式下仅注册 team 工具：`spawn_team` 支持调用级 members/model/thinking_level/max_turns/capability_mode/instructions/timeout_ms 覆盖，`spawn_team_agent` 新增 description 与 capability_mode，五个 V1 单代理工具不再注册，V1 命令与 Rust bridge 命令保留。新增 `team_report` 路由 ready/blocked/failed/dropped 结果（blocked 映射为 `WAITING_DECISION`）；同一 sender/target 的连续 `team_send_message` 合并缓冲，在下一次 team action 或 turn 结束前 flush；`team_list` 展示 quiet gap 与待处理问题；`team_followup_task` 优先排队中的接收方。
+- **工具/汇总卡片单击折叠** — 可折叠的工具与汇总卡片在所有选择模式下单击即切换，不受 `keep_text_selection` 影响；会话消息保持双击折叠/选词行为，viewer、行内编辑、plan 预览等双击动作不受影响。拖拽结束后清除 pending click，避免过期点击误折叠。
+- **Code Mode 卡片默认展开配置** — F2 → Appearance → Tool output 新增「Expand Code Mode cards by default」，默认关闭并保留截断预览；开启后新卡片默认完整展开，切换时只更新仍处于旧默认模式的历史卡片；单张 Code Mode 卡片的手动折叠/展开会固定为用户选择。
+
+### 变更
+
+- **进程级 slash 目录预播种** — 延迟的新启动 attach 先发布 bootstrap 模型目录，再下发 host 级 `x.ai/commands/update`，最后才路由排队的 `session/new` 请求，Welcome 联想不再等待 session 级 `AvailableCommandsUpdate`。Welcome、dashboard 与活动 pre-session agent 被预播种，非活动 session 保留各自目录；序列化或确认失败会使本次 attach 直接失败。
+- **流式工具调用参数驱动的实时原生 diff** — `toolcall_start/delta/end` 独立于执行进行投影：Bash 参数在规范执行开始前保持隐藏，文件参数渲染临时原生 diff（oldText 在前、newText 在后），纯路径前缀不引起卡片重排；Edit 块携带 content generation，打开的 viewer 原位重建并实时更新 +/- 计数。折叠/回车状态在参数流式期间保持。
+
+## [0.1.12-beta.1] - 2026-10-30
+
+### Added
+
+- **Goal 模式：Agent 可自行设置目标** — 注入的 goal 扩展除 `update_goal` 外新增 `create_goal({ objective, token_budget? })`，对齐 codex 的 `create_goal`/`get_goal`/`update_goal` 工具族。仅响应用户显式要求；拒绝空目标、超 4000 字符目标与非正预算；已有 active goal 时拒绝，替换仍走 `/goal`。adapter 与 Pager 都把两个 goal 工具归入 goal 面，模型自建 goal 同样刷新原生 `GoalUpdated`，不新增第二套 UI。
+- **Remote TUI 鼠标输入** — inline 与 overlay 组件现可收到 Pi 归一化鼠标事件，支持指针捕获、拖动/释放、连续点击、修饰键和加速滚轮；组件区域外的事件仍交由 Pager 原有输入路径处理。
+- **后台 Bash 上下文注入** — 后台任务完成后，在 Pi turn boundary 追加原生 `custom_message`，下一次模型请求即可看到结果，不必等待 follow-up 队列；Pager 任务状态仍走即时带外通道。
+- **子代理独立模型设置** — 可分别配置 Pi subagent 的模型与 thinking level；explore profile 保留明确的 Bash 能力下限。
+
+### 变更
+
+- **Pi 工具参数实时显示** — 部分 JSON 参数流式更新现有工具卡，最终调用到达时原位更新。
+- **Pager 会话回放** — 从扁平 append log 重建 Pi session tree，保留活动父链与回放工具调用更新。
+- **退出 Plan mode** — 关闭 Plan mode 时向正在运行的 turn 明确发送状态提醒。
+- **更快首屏** — 先绘制原生 Pager，再连接 Pi RPC，减少启动黑屏。
+- **代码审查与设置** — 并排 Edit diff 支持词级高亮；F2 搜索框在输入查询前也始终可见。
+- **Codemode 卡片默认展开内容** — 新卡片默认展示脚本、嵌套调用和输出预览；左方向键仍可折叠回标题。
+
+### 修复
+
+- **Pi fake-cursor 渲染** — Remote TUI 帧投影将 fake-cursor APC 标记转换为 ANSI 反显，并在 Pager 渲染前清除硬件光标标记。
+
+### 验证
+
+- Remote TUI host、transport 与 Rust bridge：Bun 测试 **15 passed**。
+- 后台 Bash / Eval v2 生产回归：`node extensions/pi-grok-bash/test-v2.1.mjs` — PASS。
+- Pi adapter：`./scripts/cargo-shared.sh test -p pi-grok-adapter` — **198 passed**。
+- grok-pi 二进制：`./scripts/cargo-shared.sh test -p xai-grok-pager-bin --bin grok-pi` — **96 passed**。
+- Pager 定向测试：Remote TUI 23、Codemode 17、always-active search 4、反馈搜索栏 1、并排 diff 7 — **52 passed**。
+- 所有修改的 Rust 源文件格式检查及 `git diff --check` — PASS。
+
+## [0.1.11] - 2026-10-21
+
+### 变更
+
+- 将测试通过的 0.1.11 beta 系列提升为新的 **0.1.11 稳定版**，附带六个新构建的平台二进制与安装器。发版的 `grok-pi --version` 显示 `0.1.11`（不带 `-beta`）。
+- 沿用 beta.2 的主题与会话代码审查改进，包括当前 Pi 最大推理颜色与深浅色语言图标。
+- 保留 beta.3 的发版构建优化：更快的跨平台 Rust 代码生成、更小的 Linux strip 归档、不再上传浪费的 tag 目标缓存，以及独立的 CI 计时诊断。
+
+### 验证
+
+- 紧邻的 `v0.1.11-beta.3` 发版已通过全部六个 GitHub Actions 构建并完成发布；实测端到端发版时间从约 64 分钟降至 42 分钟，六个下载归档从约 337 MB 降至 155 MB。
+- 稳定版 `v0.1.11` 仅由 GitHub Actions 构建发布；本地不运行 Rust 构建；未提交的开发中功能一律排除在外。
+
+## [0.1.11-beta.3] - 2026-10-21
+
+### 变更
+
+- 加速六平台 GitHub 发版构建：使用 16 个 Rust codegen 单元、关闭 Thin LTO 与 DWARF 输出，CI 内保持 Cargo 增量编译关闭。保留既有的 panic、链接器加固、沙箱与产品特性。
+- 对 Linux 发行二进制做 strip 瘦身，解决 Linux 下载包过大的问题；macOS 与 Windows 保持原有符号处理行为。
+- 停止从 tag 发版上传多 GiB 的 Rust 构建缓存：新 tag 无法复用按 tag 隔离的缓存，旧上传只增加流量不带来复用。
+- 收集各平台 Cargo 计时报告、耗时与构建后磁盘占用；诊断产物与可下载发版二进制分离存放。
+
+### 验证
+
+- 仅在开发机做静态 GitHub Actions 配置与 changelog 检查；本地不运行 Rust 构建、check 或测试；六平台 beta 构建完全交由发版 CI。
+- 发版性能与产物瘦身效果待以 0.1.11-beta.2 为基线实测。
+
+## [0.1.11-beta.2] - 2026-10-20
+
+### 变更
+
+- max 推理强度的输入框边框色对齐 Pi 当前内置配色：深色 `#FE5462`，浅色 `#FE7479`。
+- 可选 `pi-main` 源码子模块更新至上游提交 `26293e74f`。
+- 包含会话代码审查的彩色语言图标及深浅主题支持。
+
+### 验证
+
+- 已用 Pi 自身颜色解析器核对 max 色值，并检查输入框映射、改动范围、Rust 格式与 diff 空白。本地未运行 Cargo 构建或 Rust 测试套件；各平台构建交由发布 CI 执行。
+
+## [0.1.11-beta.1] - 2026-10-14
+
+### 新增
+
+- **常驻 mcpeval daemon** — Eval MCP 桥接改为常驻 daemon（`mcpeval-mcp-facade`、OAuth、protocol、registry 与 web 模块），附带 daemon/OAuth 回归覆盖，不再按请求现起现灭。
+- **模型标签带 provider** — adapter 在 Pi 模型标签中包含 provider，同名不同源的模型在选择器中可区分。
+
+### 变更
+
+- 静态集成上游 Grok `2bdd1d6a`（七个 monorepo sync：daemon/Remote Control 运行时、结构化 MCP、permission-rule 抽取、memory/workflow API、plan/queue/subagent UX），在融合 Pager 层重放 fork 接缝与上游 API 迁移，并补回被上游合并丢掉的 `xai-grok-shell` workspace 依赖。
+- Windows 构建将 `find-msvc-tools` 升至 0.14，以支持 `FILE_ATTRIBUTE_TEMPORARY` 类型。
+
+### 修复
+
+- 恢复上游合并中丢失的子代理目录面板链路与 `ActivePane::Catalog` 分支。
+
+### 验证
+
+- 本次为测试构建，不做六平台正式发布；mcpeval daemon/OAuth 与 adapter 模型标签 suites 随提交加入。平台二进制交由后续 beta tag。
+
+### Grok Build 分支合入，2026-10-13
 
 上游静态合入的 Beta 测试构建（`37949780..2bdd1d6a`，7 个上游提交；见 [`docs/upstream/UPSTREAM_CHANGELOG.md`](../upstream/UPSTREAM_CHANGELOG.md)）。grok-pi/frok 缝合点全部保留：Pi 仍是唯一 Agent Core、`pi-grok-adapter` 保持 headless、Grok Pager 仍是唯一终端 UI、`~/.grok-pi` / `<repo>/.grok-pi` 产品状态隔离不变。
 
-### 新增
+#### 新增
 
 - **上游功能合入** — Claude 设置导入、类型化 `requirements.toml`、按模型 `max_request_bytes`、`/btw` 与插话带图、项目级 hook 发现、`read_file max_output_bytes` 续读标记（可选）、类型化 `PlanKept`/`PlanCleared` 计划通知与回合后计划复核、`auth.refresh` 协议方法/帧。
 - **上游 MCP 与权限** — `structuredContent` 投递与保留图片的内容块、多源服务器配置合并与按请求 bearer 文件重载、`rmcp` 3.4、独立 permission-rules crate、物理路径（而非仅词法）相对路径权限匹配。
 
-### 变更
+#### 变更
 
 - **远程、Daemon 与子代理行为** — 关闭标签页时取消挂起 prompt、更清晰的远程拒绝/隧道声明文案、持久化远程标题与检查点及远程 fork/resume 路由、子代理模型目录锁定与自动继承、后台任务行与停止控制。
 - **会话生命周期** — 持久化 agent profile、cwd 本地会话、记录未完成回合与崩溃证据、拒绝重复的跨机器所有权、默认关闭会话目录 TTL 清理。
 
-### 验证
+#### 验证
 
 - 静态合入树的首次完整构建：GitHub Actions `release.yml` 从 tag 提交编译全部六个平台目标（`--locked`、`release-dist` profile）。grok-pi 架构断言（唯一 Pager TUI、headless adapter、产品状态隔离、Pi 会话/树缝合点）在打 tag 前通过静态复核；本地未运行 Cargo。
+
 
 ## [0.1.10] - 2026-10-06
 
@@ -93,6 +416,34 @@
 ### 验证
 
 - 官方 SDK MCP 端到端、30 个并发及跨进程绑定 ID、实际 Eval v2 嵌套 `read` 图片、URL 鉴权与绑定轮换，以及既有 Eval v2.1 回归、Cargo check 均通过。首次使用需根据说明安装可选 npm 依赖和分词器文件。
+
+## [0.1.10-beta.7] - 2026-09-25
+
+### 修复
+
+- 在 beta.6 构建取消后加固发版 CI：平台构建限时 90 分钟，并禁止失败构建上传多 GiB Rust 缓存，避免陈旧的失败缓存残留与 runner 时间无上限消耗。
+
+## [0.1.10-beta.6] - 2026-09-25
+
+### 变更
+
+- 发版 CI 改为仅为较慢的 macOS 与 Windows 构建保留持久 Rust 缓存，避免六个约 2 GiB 的 target 缓存争抢 GitHub 按仓库配额的 Actions 缓存。
+
+### 修复
+
+- 修正 Pager 中普通工具调用参数渲染与子代理 stdout 处理，包括相关的 ACP session 路由行为与回归覆盖。
+
+## [0.1.10-beta.5] - 2026-09-23
+
+### 变更
+
+- 补完近期的 Pi session follow-up 工作：通知投递、任务面板状态渲染、ACP session 处理、设置及相关 Pager/Shell 集成路径。
+- 补记 follow-up 审计期间沉淀的 scheduler 命令用法与智能排序配置设计说明。
+
+### 修复
+
+- 加固后台任务完成通知的准入、排队、抑制、持久化与回放行为，扩展 deferred 与重复唤醒场景的回归覆盖。
+- 细化任务面板与 session 通知的渲染/状态处理，使后台完成更新在活动、deferred 与恢复会话间保持一致。
 
 ## [0.1.10-beta.4] - 2026-09-12
 
@@ -595,7 +946,7 @@
 #### Goal 模式（F2 默认关闭）
 
 - F2 **`[ui].pi_goal`** 默认**关闭**，开启后需重启。
-- 注入 extension：`/goal` + `update_goal` 工具 + control file。
+- 注入 extension：`/goal` + `create_goal` + `update_goal` 工具 + control file。
 - Adapter **`GoalHost`** 状态机投影为原生 `GoalUpdated`（`goal_detail` / status bar）。
 - Active goal 通过 `agent_settled` follow-up 继续执行，不等同于 shell 的完整 multi-agent classifier/planner/strategist 栈。
 

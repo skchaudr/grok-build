@@ -14,6 +14,12 @@ static NEXT_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     static OWNER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static PLACEMENT: std::cell::Cell<Option<LastPlacement>> = const { std::cell::Cell::new(None) };
+    // True while an iTerm2 Read viewer image is live on the terminal grid.
+    static ITERM_READ_VIEWER_COMMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // iTerm pixels are cells, not Kitty placements; repaint even if the viewer closed.
+    static ITERM_READ_VIEWER_NEEDS_REPAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Monotonically incremented whenever `reset_owner()` runs (after `terminal.clear()`).
+    static ITERM_CLEAR_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +42,7 @@ pub struct Escapes {
     bytes: String,
     ownership: Ownership,
     placement: Option<LastPlacement>,
+    iterm_read_viewer: bool,
 }
 
 impl Escapes {
@@ -44,6 +51,7 @@ impl Escapes {
             bytes,
             ownership: Ownership::Static(owner_id),
             placement: Some(placement),
+            iterm_read_viewer: false,
         }
     }
 
@@ -52,6 +60,7 @@ impl Escapes {
             bytes: String::new(),
             ownership: Ownership::Static(owner_id),
             placement: Some(placement),
+            iterm_read_viewer: false,
         }
     }
 
@@ -64,7 +73,7 @@ impl Escapes {
     }
 
     pub fn commit(self) -> String {
-        commit(self.ownership, self.placement);
+        commit(self.ownership, self.placement, self.iterm_read_viewer);
         self.bytes
     }
 }
@@ -74,6 +83,7 @@ pub struct PostFlush {
     bytes: String,
     ownership: Option<Ownership>,
     placement: Option<LastPlacement>,
+    iterm_read_viewer: bool,
 }
 
 impl PostFlush {
@@ -82,11 +92,13 @@ impl PostFlush {
             bytes,
             ownership: None,
             placement: None,
+            iterm_read_viewer: false,
         }
     }
 
     pub fn append(&mut self, other: Self) {
         self.bytes.push_str(&other.bytes);
+        self.iterm_read_viewer |= other.iterm_read_viewer;
         if let Some(ownership) = other.ownership {
             self.ownership = Some(ownership);
             self.placement = other.placement;
@@ -104,7 +116,7 @@ impl PostFlush {
     pub fn write_to(self, writer: &mut impl Write) -> io::Result<()> {
         writer.write_all(self.bytes.as_bytes())?;
         if let Some(ownership) = self.ownership {
-            commit(ownership, self.placement);
+            commit(ownership, self.placement, self.iterm_read_viewer);
         }
         Ok(())
     }
@@ -116,8 +128,29 @@ impl From<Escapes> for PostFlush {
             bytes: escapes.bytes,
             ownership: Some(escapes.ownership),
             placement: escapes.placement,
+            iterm_read_viewer: escapes.iterm_read_viewer,
         }
     }
+}
+
+fn arm_iterm_read_viewer_repaint() {
+    ITERM_READ_VIEWER_NEEDS_REPAINT.with(|flag| flag.set(true));
+}
+
+/// Request a one-shot full terminal clear/repaint to erase stale iTerm2 OSC 1337 grid pixels.
+pub fn arm_iterm_grid_repaint() {
+    arm_iterm_read_viewer_repaint();
+}
+
+/// Generation counter bumped whenever `reset_owner()` runs after a full terminal clear.
+pub fn iterm_clear_gen() -> u64 {
+    ITERM_CLEAR_GEN.with(|clear_gen| clear_gen.get())
+}
+
+/// Consume only once the presenter can draw. This survives owner clearing so
+/// closing or replacing the viewer still erases the committed pixels.
+pub fn take_iterm_read_viewer_repaint() -> bool {
+    ITERM_READ_VIEWER_NEEDS_REPAINT.with(|flag| flag.replace(false))
 }
 
 pub fn next_owner_id() -> u64 {
@@ -132,6 +165,8 @@ pub fn has_committed_owner() -> bool {
 pub fn reset_owner() {
     OWNER.with(|owner| owner.set(None));
     PLACEMENT.with(|placement| placement.set(None));
+    ITERM_READ_VIEWER_COMMITTED.with(|flag| flag.set(false));
+    ITERM_CLEAR_GEN.with(|clear_gen| clear_gen.set(clear_gen.get().wrapping_add(1)));
 }
 
 fn current_owner() -> Option<u64> {
@@ -142,7 +177,9 @@ fn current_placement() -> Option<LastPlacement> {
     PLACEMENT.with(|placement| placement.get())
 }
 
-fn commit(ownership: Ownership, placement: Option<LastPlacement>) {
+fn commit(ownership: Ownership, placement: Option<LastPlacement>, iterm_read_viewer: bool) {
+    let was_iterm_read_viewer = ITERM_READ_VIEWER_COMMITTED.with(|flag| flag.get());
+    let prev_placement = current_placement();
     OWNER.with(|owner| {
         owner.set(match ownership {
             Ownership::Static(id) => Some(id),
@@ -155,6 +192,11 @@ fn commit(ownership: Ownership, placement: Option<LastPlacement>) {
             Ownership::Clear => None,
         });
     });
+    let now_iterm_read_viewer = matches!(ownership, Ownership::Static(_)) && iterm_read_viewer;
+    ITERM_READ_VIEWER_COMMITTED.with(|flag| flag.set(now_iterm_read_viewer));
+    if was_iterm_read_viewer && (!now_iterm_read_viewer || placement != prev_placement) {
+        arm_iterm_read_viewer_repaint();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,6 +264,7 @@ pub fn volatile_image(
         bytes,
         ownership: Ownership::Clear,
         placement: None,
+        iterm_read_viewer: false,
     })
 }
 
@@ -234,6 +277,23 @@ pub fn static_centered(
 ) -> Option<Escapes> {
     let (cols, rows, x, y) = centered_placement(img_w, img_h, overlay_rect)?;
     static_image(image_data, cols, rows, x, y, owner_id)
+}
+
+/// Read viewer uses the separately gated iTerm protocol. Steady-state frames keep
+/// the committed pixels without repainting; closing, hiding, or moving the viewer
+/// requests a one-shot full repaint so the old grid cells are erased.
+pub fn static_centered_read_viewer(
+    image_data: &[u8],
+    img_w: u32,
+    img_h: u32,
+    overlay_rect: Rect,
+    owner_id: u64,
+) -> Option<Escapes> {
+    let protocol = prompt_preview_graphics_protocol();
+    let (cols, rows, x, y) = centered_placement(img_w, img_h, overlay_rect)?;
+    let mut escapes = static_image_for_protocol(protocol, image_data, cols, rows, x, y, owner_id)?;
+    escapes.iterm_read_viewer = protocol == GraphicsProtocol::ITerm2;
+    Some(escapes)
 }
 
 pub fn volatile_centered(
@@ -255,6 +315,7 @@ pub fn clear() -> Option<Escapes> {
             bytes: String::new(),
             ownership: Ownership::Clear,
             placement: None,
+            iterm_read_viewer: false,
         }),
         GraphicsProtocol::None => None,
     }
@@ -265,6 +326,7 @@ pub fn clear_kitty() -> Escapes {
         bytes: clear_kitty_image(KITTY_PLACEMENT_ID),
         ownership: Ownership::Clear,
         placement: None,
+        iterm_read_viewer: false,
     }
 }
 
@@ -296,6 +358,64 @@ mod tests {
     fn is_delete_then_transmit(esc: &Escapes) -> bool {
         let s = esc.as_str();
         s.contains("a=d,d=i") && s.contains("a=T") && !s.contains("a=p")
+    }
+
+    #[test]
+    fn iterm_read_viewer_requests_repaint_only_after_successful_write() {
+        let _guard = set_protocol_for_test(GraphicsProtocol::ITerm2);
+        reset_owner();
+        let _ = take_iterm_read_viewer_repaint();
+        let rect = Rect::new(0, 0, 40, 20);
+        let discarded = static_centered_read_viewer(&png(), 10, 10, rect, 50).unwrap();
+        assert!(discarded.as_str().contains("1337"));
+        drop(discarded);
+        assert!(!take_iterm_read_viewer_repaint());
+
+        let painted = static_centered_read_viewer(&png(), 10, 10, rect, 50).unwrap();
+        PostFlush::from(painted).write_to(&mut Vec::new()).unwrap();
+        // Initial paint and steady-state keep frames must NOT arm a full repaint (prevents flicker).
+        assert!(!take_iterm_read_viewer_repaint());
+        let kept = static_centered_read_viewer(&png(), 10, 10, rect, 50).unwrap();
+        assert!(kept.as_str().is_empty());
+        PostFlush::from(kept).write_to(&mut Vec::new()).unwrap();
+        assert!(!take_iterm_read_viewer_repaint());
+
+        // Moving/resizing arms a one-shot repaint to erase the old grid cells.
+        let moved = static_centered_read_viewer(&png(), 10, 10, Rect::new(2, 1, 36, 18), 50).unwrap();
+        assert!(moved.as_str().contains("1337"));
+        PostFlush::from(moved).write_to(&mut Vec::new()).unwrap();
+        assert!(take_iterm_read_viewer_repaint());
+        assert!(!take_iterm_read_viewer_repaint());
+
+        // Closing clears owner and arms a one-shot repaint so stale pixels are erased.
+        let _ = clear_kitty().commit();
+        assert!(take_iterm_read_viewer_repaint());
+        assert!(!take_iterm_read_viewer_repaint());
+        reset_owner();
+        assert!(
+            static_centered_read_viewer(&png(), 10, 10, rect, 50)
+                .unwrap()
+                .as_str()
+                .contains("1337")
+        );
+    }
+
+    #[test]
+    fn kitty_read_viewer_keeps_existing_placement_without_repaint() {
+        let _guard = set_protocol_for_test(GraphicsProtocol::Kitty);
+        reset_owner();
+        let _ = take_iterm_read_viewer_repaint();
+        let rect = Rect::new(0, 0, 40, 20);
+        let _ = static_centered_read_viewer(&png(), 10, 10, rect, 51)
+            .unwrap()
+            .commit();
+        assert!(!take_iterm_read_viewer_repaint());
+        assert!(
+            static_centered_read_viewer(&png(), 10, 10, rect, 51)
+                .unwrap()
+                .as_str()
+                .is_empty()
+        );
     }
 
     #[test]

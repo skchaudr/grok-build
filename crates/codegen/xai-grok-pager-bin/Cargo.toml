@@ -4,7 +4,7 @@ version = "1.0.45"
 edition.workspace = true
 license = "Apache-2.0"
 authors = ["xAI"]
-default-run = "xai-grok-pager"
+default-run = "grok-pi"
 
 # Composition-root binary for the Grok Build TUI. The artifact is still named
 # `xai-grok-pager`. This package exists so the binary can link both the pager
@@ -14,6 +14,7 @@ default-run = "xai-grok-pager"
 [[bin]]
 name = "xai-grok-pager"
 path = "src/main.rs"
+required-features = ["stock-agent"]
 
 # acpx mode: acpx flows as a stdio ACP agent (pick it like Grok or Pi).
 [[bin]]
@@ -40,8 +41,9 @@ xai-grok-pager = { path = "../xai-grok-pager", default-features = false }
 xai-grok-pager-minimal = { path = "../xai-grok-pager-minimal", default-features = false }
 
 # Agent runtime + leader/stdio/headless entry points.
+# Login is required by the stock composition root, which declares stock-agent.
 xai-grok-cloud-config = { workspace = true }
-xai-grok-login = { workspace = true }
+xai-grok-login = { workspace = true, optional = true }
 xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
 xai-grok-update = { path = "../xai-grok-update", default-features = false }
 xai-grok-version = { workspace = true }
@@ -83,7 +85,7 @@ xai-grok-extra-ca = { workspace = true }
 
 # Binary hardening: compile-time string + control-flow obfuscation.
 obfstr = { workspace = true }
-cryptify = { workspace = true }
+cryptify = { workspace = true, optional = true }
 
 # Single-binary builds: the embedded runtime, its unpacker, and the site setup command.
 clap = { workspace = true, features = ["derive"], optional = true }
@@ -125,18 +127,45 @@ serial_test = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 
 [features]
-default = [
-    "stock",
-    "pi-grok",
+default = ["stock", "pi-grok", "stock-full"]
+stock-full = [
+    "stock-mcp",
     "jemalloc",
     "sandbox-enforce",
+    "stock-obfuscation",
+    "stock-pdf",
+    "stock-lsp",
+    "stock-web-fetch",
+    "stock-pptx",
+    "stock-diag",
+    "stock-codebase-graph",
+    "stock-s3",
+    "stock-gcs",
+    "stock-tool-dialects",
+    "stock-agent",
+    "stock-sentry",
+    "stock-mixpanel",
     ]
 default-bazel = [
     "stock",
     "pi-grok",
+    "stock-mcp",
     "jemalloc",
     "sandbox-enforce",
     "local-workspace",
+    "stock-obfuscation",
+    "stock-pdf",
+    "stock-lsp",
+    "stock-web-fetch",
+    "stock-pptx",
+    "stock-diag",
+    "stock-codebase-graph",
+    "stock-s3",
+    "stock-gcs",
+    "stock-tool-dialects",
+    "stock-agent",
+    "stock-sentry",
+    "stock-mixpanel",
     ]
 # The defaults of the crates this binary builds on. `default` and `release-dist` turn them on; a
 # `--no-default-features` build that wants them names this feature.
@@ -148,6 +177,31 @@ stock = [
 ]
 # grok-pi, grok-pi-acp and the single-binary helpers they share.
 pi-grok = ["dep:pi-grok-adapter", "clap", "tempfile", "toml"]
+
+stock-mcp = [
+    "xai-grok-shell/stock-mcp",
+    "xai-grok-workspace/stock-mcp",
+    "xai-grok-pager/stock-mcp",
+    "xai-grok-pager-minimal/stock-mcp",
+    "xai-grok-update/stock-mcp",
+]
+stock-obfuscation = ["dep:cryptify"]
+stock-pdf = ["xai-grok-shell/stock-pdf"]
+stock-lsp = ["xai-grok-shell/stock-lsp"]
+stock-web-fetch = ["xai-grok-shell/stock-web-fetch"]
+stock-pptx = ["xai-grok-shell/stock-pptx"]
+stock-diag = ["xai-grok-shell/stock-diag"]
+stock-codebase-graph = ["xai-grok-shell/stock-codebase-graph"]
+stock-tool-dialects = ["xai-grok-shell/stock-tool-dialects"]
+stock-agent = [
+    "xai-grok-pager/stock-agent",
+    "xai-grok-shell/stock-agent",
+    "xai-grok-login",
+]
+stock-sentry = ["xai-grok-telemetry/stock-sentry"]
+stock-mixpanel = ["xai-grok-telemetry/stock-mixpanel"]
+stock-s3 = ["xai-grok-shell/stock-s3"]
+stock-gcs = ["xai-grok-shell/stock-gcs"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys", "dep:tikv-jemalloc-ctl"]
 # xai-grok-workspace no longer enables sandbox-enforce by default, so enable it here.
 sandbox-enforce = ["xai-grok-pager/sandbox-enforce", "xai-grok-workspace/sandbox-enforce"]

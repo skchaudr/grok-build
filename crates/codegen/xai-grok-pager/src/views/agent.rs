@@ -1276,8 +1276,47 @@ pub(crate) fn build_hints(
                     HintItem::paired(newline_key, crate::key!(Enter, ALT), "newline")
                 });
             }
-            if prompt.file_ref_near_cursor() {
-                hints.push(HintItem::new(crate::key!(':'), "lines"));
+            let file_preview = prompt.file_ref_near_cursor()
+                || (prompt.file_search_visible()
+                    && prompt
+                        .file_search
+                        .selected_result()
+                        .is_some_and(|r| !r.is_dir));
+            let skill_preview = prompt.selected_skill_path().is_some();
+            let mention_action_key = if prompt.file_search_visible() {
+                prompt
+                    .file_search
+                    .active_mention_action()
+                    .and_then(|(_kind, action, _subquery)| {
+                        let shortcut =
+                            crate::app::extension_shortcuts::parse_key_id_to_shortcut(&action.key)?;
+                        let label = if action.label.trim().is_empty() {
+                            "open".to_owned()
+                        } else {
+                            action.label.clone()
+                        };
+                        hints.push(HintItem::new(shortcut, std::borrow::Cow::Owned(label)).pinned());
+                        Some(shortcut)
+                    })
+            } else {
+                None
+            };
+            if file_preview {
+                hints.push(
+                    HintItem::paired(crate::key!(':'), crate::key!('l', CONTROL), "preview")
+                        .pinned(),
+                );
+            } else if skill_preview {
+                hints.push(HintItem::new(crate::key!('l', CONTROL), "skill preview").pinned());
+            }
+            if prompt.file_ref_near_cursor() || skill_preview {
+                hints.push(HintItem {
+                    keys: Vec::new(),
+                    label: "preview".into(),
+                    custom_display: Some("click"),
+                    description: Some("Click a file chip or skill row to preview it".into()),
+                    pinned: true,
+                });
             }
             if prompt.prompt_suggestion_visible() {
                 hints.push(
@@ -1289,7 +1328,15 @@ pub(crate) fn build_hints(
                 hints.push(HintItem::new(crate::key!(BackTab), "mode"));
             }
             for def in registry.hints(&[When::PromptFocused, When::AgentScreen, When::Always]) {
-                if def.id == ActionId::SendPrompt
+                if mention_action_key
+                    .is_some_and(|mk| registry.key_for(def.id) == Some(mk))
+                {
+                    continue;
+                }
+                if (def.id == ActionId::ModelPicker
+                    && (file_preview || skill_preview)
+                    && registry.key_for(ActionId::ModelPicker) == Some(crate::key!('l', CONTROL)))
+                    || def.id == ActionId::SendPrompt
                     || def.id == ActionId::CycleThinkingLevel
                     || def.id == ActionId::CommandPalette
                     || def.id == ActionId::Quit
@@ -1559,6 +1606,32 @@ mod tests {
     fn first_two_labels(hints: &[HintItem]) -> Vec<&str> {
         hints.iter().take(2).map(|h| h.label.as_ref()).collect()
     }
+    fn hooked_read_state(member_count: usize, viewport: Rect) -> ScrollbackState {
+        use crate::scrollback::RenderBlock;
+        use crate::scrollback::blocks::tool::{HookPhase, HookRunEntry, HookRunStatus};
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+        );
+        crate::appearance::cache::set_show_thinking_blocks(false);
+        let mut state = ScrollbackState::new();
+        let first = state.push_block(RenderBlock::read("first.rs", None));
+        for i in 1..member_count {
+            state.push_block(RenderBlock::read(format!("member-{i}.rs"), None));
+        }
+        state.attach_hooks(
+            first,
+            HookPhase::Post,
+            vec![HookRunEntry {
+                name: "hover-hook".to_owned(),
+                status: HookRunStatus::Success {
+                    elapsed: std::time::Duration::from_millis(1),
+                },
+                output: None,
+            }],
+        );
+        state.prepare_layout(viewport.width, viewport.height);
+        state
+    }
     fn render_hook_frame(state: &ScrollbackState, viewport: Rect) -> Buffer {
         let layouts = state.get_cached_entry_layouts().expect("layout cache");
         let entries = state.entries_in_range(0..state.len());
@@ -1586,7 +1659,7 @@ mod tests {
     }
     fn hover_hook_badge(buf: &mut Buffer, state: &ScrollbackState, viewport: Rect, row: u16) {
         let row_text: String = (viewport.left()..viewport.right())
-            .map(|x| buf[(x, row)].symbol())
+            .map(|x| buf.cell((x, row)).map_or("", |c| c.symbol()))
             .collect();
         let badge_col = viewport.x + row_text.find("[hooks:").expect("rendered hook badge") as u16;
         render_hook_hover_popup(
@@ -1600,12 +1673,17 @@ mod tests {
     }
     fn frame_text(buf: &Buffer) -> String {
         (buf.area.top()..buf.area.bottom())
-            .flat_map(|y| (buf.area.left()..buf.area.right()).map(move |x| buf[(x, y)].symbol()))
+            .flat_map(|y| {
+                (buf.area.left()..buf.area.right())
+                    .map(move |x| buf.cell((x, y)).map_or("", |c| c.symbol()))
+            })
             .collect()
     }
     #[test]
     fn grouped_tool_hover_popup_shows_expanded_member_details() {
-        crate::appearance::cache::set_group_tool_verbs(true);
+        crate::appearance::cache::set_tool_call_density(
+            crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+        );
         crate::appearance::cache::set_show_thinking_blocks(false);
         crate::appearance::cache::set_write_edit_hover_popups(true);
         let viewport = Rect::new(0, 0, 100, 16);
@@ -1613,7 +1691,11 @@ mod tests {
         state.push_block(crate::scrollback::RenderBlock::read("first.rs", None));
         state.push_block(crate::scrollback::RenderBlock::read("second.rs", None));
         state.prepare_layout(viewport.width, viewport.height);
-        let layout = state.get_cached_entry_layouts().expect("layout cache")[0];
+        let layout = *state
+            .get_cached_entry_layouts()
+            .expect("layout cache")
+            .first()
+            .expect("first layout");
         assert!(layout.verb_group_header);
         assert_eq!(layout.group_header_count, 2);
 
@@ -1643,6 +1725,59 @@ mod tests {
             text.contains("second.rs"),
             "second member missing: {text:?}"
         );
+    }
+    #[test]
+    fn hook_hover_popup_allows_unfolded_single_tool_row() {
+        let viewport = Rect::new(0, 0, 100, 12);
+        let state = hooked_read_state(1, viewport);
+        let layout = *state
+            .get_cached_entry_layouts()
+            .expect("layout cache")
+            .first()
+            .expect("first layout");
+        assert!(
+            !layout.verb_group_header,
+            "a single tool call never folds into a header"
+        );
+        let mut buf = render_hook_frame(&state, viewport);
+        hover_hook_badge(&mut buf, &state, viewport, 0);
+        assert!(frame_text(&buf).contains("hover-hook"));
+    }
+    #[test]
+    fn hook_hover_popup_allows_expanded_verb_member_zero() {
+        let viewport = Rect::new(0, 0, 100, 12);
+        let mut state = hooked_read_state(2, viewport);
+        state.set_selected(Some(0));
+        assert!(state.toggle_group_expansion());
+        state.set_selected(None);
+        state.prepare_layout(viewport.width, viewport.height);
+        assert!(
+            state
+                .get_cached_entry_layouts()
+                .expect("layout cache")
+                .first()
+                .expect("first layout")
+                .is_expanded_verb_header()
+        );
+        let mut buf = render_hook_frame(&state, viewport);
+        hover_hook_badge(&mut buf, &state, viewport, 1);
+        assert!(frame_text(&buf).contains("hover-hook"));
+    }
+    #[test]
+    fn hook_hover_popup_skips_collapsed_multi_member_verb_header() {
+        let viewport = Rect::new(0, 0, 100, 12);
+        let state = hooked_read_state(2, viewport);
+        let layout = *state
+            .get_cached_entry_layouts()
+            .expect("layout cache")
+            .first()
+            .expect("first layout");
+        assert!(layout.verb_group_header);
+        assert_eq!(layout.group_header_count, 2);
+        assert!(!layout.is_expanded_verb_header());
+        let mut buf = render_hook_frame(&state, viewport);
+        hover_hook_badge(&mut buf, &state, viewport, 0);
+        assert!(!frame_text(&buf).contains("hover-hook"));
     }
 
     #[test]
@@ -1864,9 +1999,7 @@ mod tests {
             .expect("vim mode should advertise the trace hint too");
         assert_eq!(hint.keys, vec![crate::key!('h')]);
         assert!(
-            args(false, false)
-                .iter()
-                .all(|hint| hint.label != "trace"),
+            args(false, false).iter().all(|hint| hint.label != "trace"),
             "entries without traces must not advertise the trace hint"
         );
     }

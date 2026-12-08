@@ -1246,6 +1246,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
             enabled: new,
         }),
         "pi_bash" => Some(Action::SetPiBash(new)),
+        "pi_omp_shell" => Some(Action::SetPiOmpShell(new)),
         "pi_eval_v2_only" => Some(Action::SetPiEvalV2Only(new)),
         "pi_eval_mcp" => Some(Action::SetPiEvalMcp(new)),
         "psm_resume_index" => Some(Action::SetPsmResumeIndex(new)),
@@ -1264,6 +1265,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
         "show_other_tool_args" => Some(Action::SetShowOtherToolArgs(new)),
         "review_file_tree" => Some(Action::SetReviewFileTree(new)),
         "review_include_reads" => Some(Action::SetReviewIncludeReads(new)),
+        "pi_custom_tool_renderer" => Some(Action::SetPiCustomToolRenderer(new)),
         "simple_mode" => Some(Action::SetSimpleMode(new)),
         "contextual_hints.undo" => Some(Action::SetContextualHintUndo(new)),
         "contextual_hints.plan_mode" => Some(Action::SetContextualHintPlanMode(new)),
@@ -1285,11 +1287,13 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
             Some(Action::SetAskUserQuestionTimeoutEnabled(new))
         }
         "subagent_model_inheritance" => Some(Action::SetSubagentModelInheritance(new)),
+        "show_status_tool_calls" => Some(Action::SetShowStatusToolCalls(new)),
         "show_thinking_blocks" => Some(Action::SetShowThinkingBlocks(new)),
+        "collapse_thinking_blocks" => Some(Action::SetCollapseThinkingBlocks(new)),
         "thinking_border_colors" => Some(Action::SetThinkingBorderColors(new)),
-        "group_tool_verbs" => Some(Action::SetGroupToolVerbs(new)),
-        "collapsed_edit_blocks" => Some(Action::SetCollapsedEditBlocks(new)),
+        "codemode_expanded_by_default" => Some(Action::SetCodemodeExpandedByDefault(new)),
         "side_by_side_edit" => Some(Action::SetSideBySideEdit(new)),
+        "side_by_side_word_highlight" => Some(Action::SetSideBySideWordHighlight(new)),
         "prompt_suggestions" => Some(Action::SetPromptSuggestions(new)),
         "respect_manual_folds" => Some(Action::SetRespectManualFolds(new)),
         "page_flip_on_send" => Some(Action::SetPageFlipOnSend(new)),
@@ -1358,6 +1362,8 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &'static str) -> O
             "off" => Some(Action::SetPlanMode(crate::app::actions::PlanModeKind::Off)),
             _ => None,
         },
+        "tool_card_click_action" => Some(Action::SetToolCardClickAction(choice.to_string())),
+        "timeline_haptics" => Some(Action::SetTimelineHaptics(choice.to_string())),
         "ctrl_o_tool_expansion" => Some(Action::SetCtrlOToolExpansion(choice.to_string())),
         "pi_eval" => match choice {
             "v1" | "v2" => Some(Action::SetPiEval(choice.to_string())),
@@ -1375,6 +1381,9 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &'static str) -> O
             .map(Action::SetPiBashRunDisplay),
         "hunk_tracker_mode" => Some(Action::SetHunkTrackerMode(choice.to_string())),
         "screen_mode" => Some(Action::SetScreenMode(choice.to_string())),
+        "tool_call_density" => crate::appearance::cache::ToolCallDensity::parse(choice)
+            .map(|level| Action::SetToolCallDensity(level.as_canonical().to_string())),
+        "thinking_stream_mode" => Some(Action::SetThinkingStreamMode(choice.to_string())),
         "voice_capture_mode" => Some(Action::SetVoiceCaptureMode(choice.to_string())),
         "voice_stt_language" => Some(Action::SetVoiceSttLanguage(choice.to_string())),
         "render_mermaid" => {

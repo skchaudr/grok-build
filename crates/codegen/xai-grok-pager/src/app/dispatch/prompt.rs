@@ -495,6 +495,80 @@ fn classify_prompt_send(
     PromptSendOutcome::None
 }
 
+/// Explicit mid-turn follow-up (`Alt+Enter` while streaming in steer mode).
+/// Routes through the server-authoritative queue (`Effect::SendFollowUpPrompt`,
+/// `_meta.followUp = true`) whenever eligible so `pending_prompts` stays empty
+/// and subsequent steering prompts are never downgraded or reordered behind it.
+pub(super) fn dispatch_queue_follow_up(app: &mut AppView, text: String) -> Vec<Effect> {
+    let ActiveView::Agent(id) = app.active_view else {
+        return vec![];
+    };
+    let leader_mode = app.leader_mode;
+    let reconnect_pending = app.reconnect_pending;
+    let Some(agent) = app.agents.get_mut(&id) else {
+        return vec![];
+    };
+    let active_child_sid = agent.active_subagent.clone();
+    let immediate_server_send = !reconnect_pending
+        && active_child_sid.is_none()
+        && immediate_server_send_eligible(agent, leader_mode)
+        && agent.prompt.images.is_empty();
+
+    if immediate_server_send {
+        let session_id = agent
+            .session
+            .session_id
+            .clone()
+            .expect("session_id is_some checked");
+        let agent_id = agent.session.id;
+        let prompt_id = uuid::Uuid::new_v4().to_string();
+        let skill_token_ranges = agent
+            .prompt
+            .slash_controller
+            .recognized_token_ranges(&text, &agent.session.models);
+        agent.note_self_originated_prompt(&prompt_id);
+        agent.prompt.set_text("");
+        agent.note_draft_consumed();
+        agent.record_prompt_in_history(&text);
+        agent.clear_follow_ups();
+        agent.credit_limit_stashed_prompt = None;
+        agent.release_hook_block_hold();
+        agent.show_toast("Queued follow-up");
+
+        let sid_str = session_id.0.to_string();
+        push_server_queue_echo(app, agent_id, &sid_str, &prompt_id, &text, "prompt");
+        return vec![Effect::SendFollowUpPrompt {
+            agent_id,
+            session_id,
+            text,
+            prompt_id,
+            skill_token_ranges,
+        }];
+    }
+
+    // Fallback (images attached, subagent pane, offline, or non-empty local queue):
+    // preserve exact local follow-up queue semantics.
+    let images = agent.prompt.drain_images();
+    let queue_id = agent.session.next_queue_id;
+    agent.session.next_queue_id += 1;
+    agent.session.pending_prompts.push_back(
+        crate::app::agent::QueuedPrompt {
+            images,
+            ..crate::app::agent::QueuedPrompt::plain(
+                queue_id,
+                &text,
+                crate::app::agent::QueueEntryKind::Prompt,
+            )
+        },
+    );
+    agent.prompt.set_text("");
+    agent.note_draft_consumed();
+    agent.record_prompt_in_history(&text);
+    agent.sync_queue_pane();
+    agent.show_toast("Queued follow-up");
+    vec![]
+}
+
 /// Clear the active prompt into the stash (Esc Esc).
 ///
 /// The draft goes to the stash, not the recall list. `Ctrl+S` is how it comes back.
@@ -623,8 +697,7 @@ pub(super) fn dispatch_show_plan_nudge(app: &mut AppView) -> Vec<Effect> {
     vec![]
 }
 
-/// After a fold/nav double-click on scrollback, tip that Word select lives in `/settings`. Gated by `contextual_hints.word_select` (default ON).
-/// `/settings`. Gated by `contextual_hints.word_select` (default ON).
+/// After repeated double-click attempts on scrollback text in fold/nav mode, tip that Word select lives in `/settings`. Gated by `contextual_hints.word_select` (default ON).
 pub(super) fn dispatch_show_word_select_tip(app: &mut AppView) -> Vec<Effect> {
     if !app.contextual_hints.word_select {
         return vec![];
@@ -846,6 +919,7 @@ pub(super) fn dispatch_send_prompt_submission(
     let prompt_cursor_from_app = app.appearance.prompt.cursor.to_config_value();
     let auto_mode_gate_from_app = app.auto_mode_gate;
     let ask_user_question_timeout_enabled_from_app = app.ask_user_question_timeout_enabled;
+    let ask_user_question_timeout_secs_from_app = app.ask_user_question_timeout_secs;
     let voice_stt_language_from_app = app.voice_config.language.clone();
     let subagent_model_inheritance_from_app = app.subagent_model_inheritance;
     let login_method_id_from_app = app.login_method_id.as_ref().map(|id| id.0.to_string());
@@ -1012,6 +1086,7 @@ pub(super) fn dispatch_send_prompt_submission(
                     prompt_cursor: prompt_cursor_from_app.clone(),
                     auto_mode_gate: auto_mode_gate_from_app,
                     ask_user_question_timeout_enabled: ask_user_question_timeout_enabled_from_app,
+                    ask_user_question_timeout_secs: ask_user_question_timeout_secs_from_app,
                     voice_stt_language: voice_stt_language_from_app,
                     subagent_model_inheritance: subagent_model_inheritance_from_app,
                 },

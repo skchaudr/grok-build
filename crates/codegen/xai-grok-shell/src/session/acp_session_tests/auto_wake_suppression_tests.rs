@@ -1223,6 +1223,7 @@ async fn unrelated_tool_output_does_not_consume() {
         total_bytes: 2,
         output_delta: None,
         was_bare_echo: false,
+        shell_trace: None,
     };
     let out = ToolOutput::Bash(bash);
     assert!(consumed_completion_ids(&out).is_empty());
@@ -2040,7 +2041,7 @@ async fn is_busy_reflects_active_work() {
                 !actor.is_busy().await,
                 "a fresh actor (no turn, no queue, no work) must not be busy"
             );
-            let guard = crate::session::handle::WorkGuard::new(actor.active_work.clone());
+            let guard = crate::session::work_guard::WorkGuard::new(actor.active_work.clone());
             assert!(
                 actor.is_busy().await,
                 "a work unit in flight must keep the session busy"

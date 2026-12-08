@@ -8,6 +8,7 @@ fn at<T>(xs: &[T], i: usize) -> &T {
 use super::super::*;
 use super::{AutoCompactTriggerInfo, SuppressReason};
 use crate::session::SwitchContextWindow;
+#[cfg(feature = "stock-mcp")]
 use crate::session::acp_session::McpReminderMode;
 use crate::terminal::AsyncTerminalRunner;
 use crate::terminal::runner::{TerminalError, TerminalRunRequest, TerminalRunResult};
@@ -98,6 +99,7 @@ async fn create_test_actor(
         permissions: PermissionHandle::allow_all(),
         tool_context,
         deny_read_globs: Vec::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
         mcp_strategy: std::cell::Cell::new(McpInitStrategy::Blocking),
         delivery_tools: std::cell::RefCell::new(Vec::new()),
@@ -229,16 +231,23 @@ async fn create_test_actor(
         managed_mcp_handle: Default::default(),
         initial_client_mcp_servers: Default::default(),
         tool_metadata_snapshot: Arc::new(std::sync::Mutex::new(Default::default())),
+        #[cfg(feature = "stock-mcp")]
         mcp_announcements: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_mode: McpReminderMode::Delta,
+        #[cfg(feature = "stock-mcp")]
         mcp_reminder_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        #[cfg(feature = "stock-mcp")]
         mcp_connecting_reminder_injected: std::cell::Cell::new(false),
+        #[cfg(feature = "stock-mcp")]
         mcp_refresh_gate: Arc::new(tokio::sync::Mutex::new(())),
         user_input_generation: std::sync::atomic::AtomicU64::new(0),
         laziness_debug_log: None,
         last_live_orphan_reconcile: std::cell::Cell::new(None),
         deferred_prefix: DeferredPrefix::new(),
+        #[cfg(feature = "stock-mcp")]
         mcp_startup_waits: Default::default(),
+        #[cfg(feature = "stock-mcp")]
         mcp_init_tasks: Default::default(),
         weak_self: std::sync::Weak::new(),
         startup_tasks: Default::default(),
@@ -861,8 +870,8 @@ async fn spawn_capturing_status_body_server(
     });
     (format!("http://{addr}"), captured)
 }
-fn switch_target_config(model: &str, base_url: String) -> xai_grok_sampler::SamplerConfig {
-    xai_grok_sampler::SamplerConfig {
+fn switch_target_config(model: &str, base_url: String) -> xai_grok_sampling_types::SamplerConfig {
+    xai_grok_sampling_types::SamplerConfig {
         api_key: Some("test-key".to_string()),
         base_url,
         model: model.to_string(),
@@ -1432,6 +1441,7 @@ async fn route_compaction_to_mock_server(
 /// The failure reminder was dropped with the compacted context (unlike connected servers, which the compaction context carries).
 /// So the announced episodes clear and the MCP reminder goes dirty for a re-announcement at the next injection.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(feature = "stock-mcp")]
 async fn compaction_rearms_failed_server_announcements() {
     let local = tokio::task::LocalSet::new();
     local
@@ -2024,7 +2034,7 @@ mod preserve_prefix {
 }
 fn api_error_with_context_window(context_window: u64) -> xai_grok_sampler::SamplingErrorInfo {
     xai_grok_sampler::SamplingErrorInfo {
-        kind: xai_grok_sampler::SamplingErrorKind::Api,
+        kind: xai_grok_sampling_types::SamplingErrorKind::Api,
         status_code: Some(400),
         message: "prompt is too long".to_string(),
         is_retryable: false,

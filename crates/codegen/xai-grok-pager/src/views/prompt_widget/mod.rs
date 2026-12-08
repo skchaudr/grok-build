@@ -1333,17 +1333,21 @@ impl PromptWidget {
 
     /// Absolute path to the selected slash row's `SKILL.md`, if it is a skill.
     ///
-    /// Resolves the current slash dropdown's command token (`snap.query`, valid
-    /// in both the command and args phase) back to its `SlashCommand` and
-    /// returns [`SlashCommand::skill_path`]. `None` for non-skill rows, unknown
+    /// Resolves the highlighted slash row, including partial command queries,
+    /// back to its `SlashCommand` and returns [`SlashCommand::skill_path`]. `None` for non-skill rows, unknown
     /// commands, or when the dropdown is closed. Used by the `Ctrl-L` preview
     /// affordance to open a read-only popup of the skill definition.
     pub fn selected_skill_path(&self) -> Option<String> {
         let snap = self.slash_state.snapshot();
-        if !snap.open || snap.query.is_empty() {
+        if !snap.open {
             return None;
         }
-        let command = self.slash_controller.registry().get(&snap.query)?;
+        let name = if snap.cursor_in_command {
+            snap.selection()?.command_name()
+        } else {
+            &snap.query
+        };
+        let command = self.slash_controller.registry().get(name)?;
         command.skill_path().map(str::to_string)
     }
 
@@ -1368,12 +1372,6 @@ impl PromptWidget {
         // Accepting rewrites the token; an unrelated highlight must not survive it
         self.textarea.clear_selection();
         let insert_text = row.insert_text.clone();
-        let record_mru = snap.cursor_in_command;
-        let mru_record = if record_mru {
-            Some((snap.query.clone(), row.command_name().to_string()))
-        } else {
-            None
-        };
         let text_len = self.textarea.text().len();
 
         let applied = if snap.cursor_in_command {
@@ -1425,10 +1423,6 @@ impl PromptWidget {
 
         if !applied {
             return false;
-        }
-
-        if let Some((prefix, name)) = mru_record {
-            self.slash_controller.record_command_use(&prefix, &name);
         }
 
         // Refresh snapshot after text mutation.
@@ -1536,13 +1530,14 @@ impl PromptWidget {
 
     /// Whether the cursor is at a file ref element boundary (for shortcuts bar hint).
     ///
-    /// Matches the same positions where `:` or Ctrl-L would trigger: at element start, at element end, but NOT after the trailing space.
+    /// Matches the same positions where `:` or Ctrl-L would trigger: at element start, at element end,
+    /// and right after the trailing space (cursor == end + 1, where Tab leaves it after accept).
     pub fn file_ref_near_cursor(&self) -> bool {
         let cursor = self.textarea.cursor();
-        self.textarea
-            .elements()
-            .iter()
-            .any(|e| e.kind == KIND_FILE_REF && (cursor == e.range.start || cursor == e.range.end))
+        self.textarea.elements().iter().any(|e| {
+            e.kind == KIND_FILE_REF
+                && (cursor == e.range.start || cursor == e.range.end || cursor == e.range.end + 1)
+        })
     }
 
     /// Parse a file ref element into (path, optional line range). Element text is `@path` or `@path:10`
@@ -1581,15 +1576,18 @@ impl PromptWidget {
     }
 
     /// Find a file ref element when cursor is at an element boundary. Used by the ':' trigger: fires
-    /// when the cursor is at element.range.start (on the `@` char) or element.range.end (right after
-    /// the element). Returns `(path, optional_line_range)`.
+    /// when the cursor is at element.range.start (on the `@` char), element.range.end (right after
+    /// the element), or one past it (after the trailing space Tab leaves behind). Returns `(path, optional_line_range)`.
     fn file_ref_at_element_boundary(&self) -> Option<(String, Option<std::ops::Range<usize>>)> {
         let cursor = self.textarea.cursor();
         for elem in self.textarea.elements() {
             if elem.kind != KIND_FILE_REF {
                 continue;
             }
-            if cursor == elem.range.end || cursor == elem.range.start {
+            if cursor == elem.range.end
+                || cursor == elem.range.start
+                || cursor == elem.range.end + 1
+            {
                 let text = self.textarea.get_range(elem.range.clone())?;
                 return Some(Self::parse_file_ref_element(text));
             }
@@ -1822,7 +1820,8 @@ impl PromptWidget {
             self.textarea.begin_undo_group();
             return PromptEvent::Edited;
         }
-        if key!(':').matches(key)
+        // Enhanced keyboard protocols preserve Shift on punctuation such as `:`.
+        if (key!(':').matches(key) || key!(':', SHIFT).matches(key))
             && let Some((path, initial_range)) = self.file_ref_at_element_boundary()
         {
             self.pending_viewer_request = Some(ViewerRequest {
@@ -2001,7 +2000,10 @@ impl PromptWidget {
             } else {
                 FileSearchKeyResult::PassThrough
             }
-        } else if key!(':').matches(key) || key!('l', CONTROL).matches(key) {
+        } else if key!(':').matches(key)
+            || key!(':', SHIFT).matches(key)
+            || key!('l', CONTROL).matches(key)
+        {
             // Accept and open the line viewer, only for files (not dirs)
             let is_file = self
                 .file_search
@@ -2030,9 +2032,14 @@ impl PromptWidget {
     pub(crate) fn accept_file_search_result_no_space(&mut self) {
         // Capture the context and result before any state mutation
         let ctx = self.file_search.context().cloned();
+        let mention = self.file_search.selected_mention().cloned();
         let result = self.file_search.selected_result().cloned();
 
         let Some(ctx) = ctx else { return };
+        if let Some(entry) = mention {
+            self.accept_mention_entry(ctx, entry);
+            return;
+        }
         let Some(res) = result else { return };
 
         // Accepting rewrites the token; an unrelated highlight must not survive it
@@ -2072,51 +2079,134 @@ impl PromptWidget {
     fn accept_file_search_result_inner(&mut self) {
         // Capture the context and result before any state mutation
         let ctx = self.file_search.context().cloned();
+        let mention = self.file_search.selected_mention().cloned();
         let result = self.file_search.selected_result().cloned();
 
         let Some(ctx) = ctx else { return };
+        if let Some(entry) = mention {
+            self.accept_mention_entry(ctx, entry);
+            return;
+        }
         let Some(res) = result else { return };
 
         // Accepting rewrites the token; an unrelated highlight must not survive it
         self.textarea.clear_selection();
 
-        if ctx.is_dir_mode() && res.is_dir {
-            // Descending into a selected directory while navigating (dir-mode): try_replace appends `/` and stays open
-            // A file selected in dir-mode falls through to the ref branch (see FileSearchState::try_replace)
-            if let Some(r) = self.file_search.try_replace(self.textarea.text()) {
-                self.textarea.replace_range(r.range, &r.text);
-                self.textarea.set_cursor(r.cursor);
-                if r.dismiss {
-                    self.file_search.clear_context();
-                } else {
-                    // Anchor the drilled child so a whitespace name stays open (reuse the buffer; only a `./` prefix re-allocs)
-                    let mut p = res.path.to_string();
-                    if let Some(stripped) = p.strip_prefix("./") {
-                        p = stripped.to_owned();
-                    }
-                    self.file_search.set_drill_prefix(Some(p));
-                }
+        // Accept as an atomic `KIND_FILE_REF` chip plus trailing space.
+        //
+        // Files and folders share this path: a folder selected in dir mode is a
+        // reference to the whole folder, not a request to descend into it.
+        // Drilling one level down is Right Arrow's job (see
+        // `accept_file_search_result_no_space`), which keeps Tab/Enter meaning
+        // "take this thing" for both files and directories.
+        let path_str = res.path.to_string();
+        let path = normalize_display_path(&path_str);
+        let element_text = format!("@{path}");
+        let display = file_ref_display(path);
+
+        self.textarea.begin_undo_group();
+        self.textarea.replace_range_with_element(
+            ctx.range.clone(),
+            &element_text,
+            KIND_FILE_REF,
+            Some(display),
+        );
+        self.textarea.insert_str(" ");
+        self.textarea.end_undo_group();
+
+        self.file_search.clear_context();
+        self.update_file_search_context();
+    }
+
+    /// Accept a selected extensible `@` mention entry (either drill into a provider
+    /// category header like `@skill:` or commit a concrete object chip like `@skill:grok-pi-rsi`).
+    fn accept_mention_entry(
+        &mut self,
+        ctx: crate::views::file_search::AtContext,
+        entry: crate::views::file_search::MentionEntry,
+    ) {
+        self.textarea.clear_selection();
+        match entry {
+            crate::views::file_search::MentionEntry::ProviderHeader { kind, .. } => {
+                let replacement = format!("@{kind}:");
+                let cursor = ctx.range.start + replacement.len();
+                self.textarea.begin_undo_group();
+                self.textarea.replace_range(ctx.range, &replacement);
+                self.textarea.set_cursor(cursor);
+                self.textarea.end_undo_group();
+                self.update_file_search_context();
             }
-        } else {
-            // File accepted: create an atomic `KIND_FILE_REF` element plus trailing space
-            // Both Tab and Right Arrow reach this branch for file selections because there is nothing nested under a file to drill into
-            let path_str = res.path.to_string();
-            let path = normalize_display_path(&path_str);
-            let element_text = format!("@{path}");
-            let display = file_ref_display(path);
+            crate::views::file_search::MentionEntry::Item {
+                kind,
+                id,
+                title,
+                insert_text,
+                ..
+            } => {
+                let element_text = if insert_text.is_empty() {
+                    format!("@{kind}:{id}")
+                } else {
+                    insert_text
+                };
+                // The chip shows the human title; fall back to the id so an
+                // unnamed object still renders something meaningful.
+                let display_title = if title.is_empty() { &id } else { &title };
+                let display = mention_ref_display(&kind, display_title);
 
-            self.textarea.begin_undo_group();
-            self.textarea.replace_range_with_element(
-                ctx.range.clone(),
-                &element_text,
-                KIND_FILE_REF,
-                Some(display),
-            );
-            self.textarea.insert_str(" ");
-            self.textarea.end_undo_group();
+                self.textarea.begin_undo_group();
+                self.textarea.replace_range_with_element(
+                    ctx.range,
+                    &element_text,
+                    KIND_FILE_REF,
+                    Some(display),
+                );
+                self.textarea.insert_str(" ");
+                self.textarea.end_undo_group();
 
-            self.file_search.clear_context();
+                self.file_search.clear_context();
+                self.update_file_search_context();
+            }
         }
+    }
+
+    /// Insert a structured `@` mention chip chosen from an external TS picker
+    /// (via `pi/ui/mention_insert`). Replaces the active `@...` token when present,
+    /// otherwise inserts at the current cursor position.
+    pub fn insert_mention_chip(
+        &mut self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        insert_text: &str,
+    ) {
+        let element_text = if insert_text.trim().is_empty() {
+            format!("@{kind}:{id}")
+        } else {
+            insert_text.to_owned()
+        };
+        let display_title = if title.trim().is_empty() { id } else { title };
+        let display = mention_ref_display(kind, display_title);
+        let range = self
+            .file_search
+            .context()
+            .map(|ctx| ctx.range.clone())
+            .unwrap_or_else(|| {
+                let cursor = self.textarea.cursor();
+                cursor..cursor
+            });
+
+        self.textarea.clear_selection();
+        self.textarea.begin_undo_group();
+        self.textarea.replace_range_with_element(
+            range,
+            &element_text,
+            KIND_FILE_REF,
+            Some(display),
+        );
+        self.textarea.insert_str(" ");
+        self.textarea.end_undo_group();
+
+        self.file_search.clear_context();
         self.update_file_search_context();
     }
 
@@ -2277,7 +2367,28 @@ impl PromptWidget {
                         self.hovered_image_element_id = None;
                     }
                 }
-                TextElementEventKind::Click => {}
+                TextElementEventKind::Click => {
+                    // Single-click on an @file chip opens the preview (same as Ctrl-L / `:`).
+                    // Guarded by `pending_viewer_request.is_none()` so the second Down of a
+                    // double-click does not nest another undo group before the viewer consumes it.
+                    if self.pending_viewer_request.is_none()
+                        && let Some(elem) = self
+                            .textarea
+                            .elements()
+                            .iter()
+                            .find(|e| e.id == event.id && e.kind == KIND_FILE_REF)
+                    {
+                        let range = elem.range.clone();
+                        if let Some(text) = self.textarea.get_range(range) {
+                            let (path, initial_range) = Self::parse_file_ref_element(text);
+                            self.textarea.begin_undo_group();
+                            self.pending_viewer_request = Some(ViewerRequest {
+                                path: std::path::PathBuf::from(path),
+                                initial_range,
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -3688,6 +3799,26 @@ pub fn file_ref_display(path: &str) -> Line<'static> {
         (path, None)
     };
     crate::views::file_search::styled_file_ref(file_part, line_part, &theme, true)
+}
+
+/// Build the styled display `Line` for an extensible `@` mention chip.
+///
+/// Renders as `@skill:grok-pi-rsi`: the `@` and the `kind:` separator use the
+/// dim accent, the kind itself uses the same path accent as file chips, and the
+/// title stays in primary text so a long object name remains readable. This
+/// mirrors [`file_ref_display`] so mention and file chips read as one family
+/// instead of mentions falling back to an unstyled `String`.
+pub fn mention_ref_display(kind: &str, title: &str) -> Line<'static> {
+    let theme = Theme::current();
+    let dim = theme.muted();
+    let kind_style = Style::default().fg(theme.path);
+    let title_style = Style::default().fg(theme.text_primary);
+    Line::from(vec![
+        Span::styled("@", dim),
+        Span::styled(kind.to_owned(), kind_style),
+        Span::styled(":", dim),
+        Span::styled(title.to_owned(), title_style),
+    ])
 }
 
 /// Extract the display number from an `[Image #N]` or `[Image #N: <path>]` chip placeholder.

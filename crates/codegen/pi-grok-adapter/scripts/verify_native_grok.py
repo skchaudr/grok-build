@@ -229,6 +229,19 @@ def main() -> int:
     # TUI, input, slash, scrollback, minimal and Markdown files.
     renderer_manifest = json.loads(read(docs / "native_renderer_sha256.json"))
     renderer_declared_modified = {
+        # Project frequency ordering and submission-only command counting reuse
+        # the existing selector and completion input; no rendering changes.
+        "crates/codegen/xai-grok-pager/src/slash/mru.rs",
+        "crates/codegen/xai-grok-pager/src/slash/commands/model.rs",
+        "crates/codegen/xai-grok-pager/src/views/prompt_widget/mod.rs",
+        "crates/codegen/xai-grok-pager/src/views/prompt_widget/tests.rs",
+        # Mermaid image actions: add SVG next to PNG using the native affordance.
+        "crates/codegen/xai-grok-pager/src/app/agent_view/media.rs",
+        "crates/codegen/xai-grok-pager/src/app/agent_view/paste.rs",
+        "crates/codegen/xai-grok-pager/src/scrollback/blocks/mermaid_content.rs",
+        # Tool-card click policy: reuse native selection/folding and Enter viewer;
+        # no new renderer or input loop.
+        "crates/codegen/xai-grok-pager/src/app/agent_view/selection.rs",
         # Remote TUI overlay visibility yields to native Pi dialogs; no renderer replacement.
         "crates/codegen/xai-grok-pager/src/app/agent_view/render.rs",
         # EditTool hook/viewer seam: delegates to the sibling layout renderer
@@ -244,6 +257,9 @@ def main() -> int:
         "crates/codegen/xai-grok-pager/src/views/tutorial.rs",
     }
     renderer_declared_added = {
+        # Modular native Edit viewer: content revision/follow updates during
+        # Pi file-argument generation; no replacement viewer or renderer.
+        "crates/codegen/xai-grok-pager/src/views/block_viewer/mod.rs",
         "crates/codegen/xai-grok-pager/src/scrollback/blocks/tool/side_by_side_edit.rs",
         # Pi codemode card: a Pi-owned tool presentation rendered with the
         # native tool-block machinery; lives in its own added source file.
@@ -283,6 +299,30 @@ def main() -> int:
     # Verify the files allowed to differ really are a narrow integration seam,
     # not a hidden second UI package.
     expected_modified = {
+        # Timeline rules persistence, frame anchors, and Pi call-trace metadata.
+        "crates/codegen/xai-grok-pager/src/app/agent_view/mod.rs",
+        "crates/codegen/xai-grok-pager/src/app/agent_view/session.rs",
+        "crates/codegen/xai-grok-pager/src/app/dispatch/tests/transcript.rs",
+        "crates/codegen/xai-grok-pager/src/scrollback/entry.rs",
+        "crates/codegen/xai-grok-pager/src/scrollback/blocks/markdown_content.rs",
+        "crates/codegen/xai-grok-shell/src/util/config/persist.rs",
+        # Ondine image compilation and the native Mermaid image/SVG actions.
+        "rust-toolchain.toml",
+        "THIRD-PARTY-NOTICES",
+        "crates/codegen/xai-grok-mermaid/Cargo.toml",
+        "crates/codegen/xai-grok-mermaid/src/lib.rs",
+        "crates/codegen/xai-grok-mermaid/src/raster.rs",
+        "crates/codegen/xai-grok-pager/src/app/agent_view/media.rs",
+        "crates/codegen/xai-grok-pager/src/app/agent_view/paste.rs",
+        "crates/codegen/xai-grok-pager/src/app/mermaid_worker.rs",
+        "crates/codegen/xai-grok-pager/src/scrollback/blocks/mermaid_content.rs",
+        "crates/codegen/xai-grok-pager/tests/mermaid_render_subprocess.rs",
+        # F2 tool-card click policy: native selection/folding/viewer plus settings persistence.
+        "crates/codegen/xai-grok-shared/src/ui_config.rs",
+        "crates/codegen/xai-grok-shell/src/util/config/settings_writes.rs",
+        "crates/codegen/xai-grok-pager/src/app/mouse.rs",
+        "crates/codegen/xai-grok-pager/src/app/agent_view/selection.rs",
+        "crates/codegen/xai-grok-pager/src/app/dispatch/tests/settings.rs",
         "crates/codegen/xai-grok-pager/src/app/agent_view/render.rs",
         "Cargo.lock",
         "Cargo.toml",
@@ -293,6 +333,12 @@ def main() -> int:
         "crates/codegen/xai-grok-pager/src/app/actions.rs",
         "crates/codegen/xai-grok-pager/src/app/acp_handler/interactions.rs",
         "crates/codegen/xai-grok-pager/src/app/acp_handler/mod.rs",
+        # Goal lifecycle: session-tagged clear/resume and regression tests.
+        "crates/codegen/xai-grok-pager/src/app/acp_handler/session_notification.rs",
+        "crates/codegen/xai-grok-pager/src/app/acp_handler/tests/goals.rs",
+        # Pi's deferred-start command seed and its Welcome timing regressions.
+        "crates/codegen/xai-grok-pager/src/app/acp_handler/settings.rs",
+        "crates/codegen/xai-grok-pager/src/app/acp_handler/tests/settings.rs",
         "crates/codegen/xai-grok-pager/src/app/app_view.rs",
         "crates/codegen/xai-grok-pager/src/app/agent_view/panes.rs",
         "crates/codegen/xai-grok-pager/src/app/dispatch/dashboard.rs",
@@ -321,6 +367,8 @@ def main() -> int:
         "crates/codegen/xai-grok-pager/src/app/dispatch/tests/prompt.rs",
         "crates/codegen/xai-grok-pager/src/app/dispatch/tests/router.rs",
         "crates/codegen/xai-grok-pager/src/app/dispatch/tests/mod.rs",
+        # Session-scoped command-list recovery regression tests.
+        "crates/codegen/xai-grok-pager/src/app/dispatch/tests/task_result.rs",
         "crates/codegen/xai-grok-pager/src/app/effects/helpers.rs",
         "crates/codegen/xai-grok-pager/src/app/effects/mod.rs",
         "crates/codegen/xai-grok-pager/src/app/effects/tests.rs",
@@ -332,6 +380,15 @@ def main() -> int:
         "crates/codegen/xai-grok-pager/src/slash/commands/mod.rs",
         "crates/codegen/xai-grok-pager/src/slash/commands/tutorial.rs",
         "crates/codegen/xai-grok-pager/src/slash/mod.rs",
+        # Project selector usage persistence, frequency ordering and completion
+        # acceptance accounting (plus its native PromptWidget regression test).
+        # The forked-worktree seam keeps the project identity in step with the
+        # session it belongs to; it does not change rendering.
+        "crates/codegen/xai-grok-pager/src/app/dispatch/session/fork.rs",
+        "crates/codegen/xai-grok-pager/src/slash/mru.rs",
+        "crates/codegen/xai-grok-pager/src/slash/commands/model.rs",
+        "crates/codegen/xai-grok-pager/src/views/prompt_widget/mod.rs",
+        "crates/codegen/xai-grok-pager/src/views/prompt_widget/tests.rs",
         # Tutorial product-copy seam: stock Grok retains the default profile;
         # grok-pi supplies only static title/description/topics while reusing UI.
         "crates/codegen/xai-grok-pager/src/tutorial_docs.rs",
@@ -348,6 +405,13 @@ def main() -> int:
         "crates/codegen/xai-grok-pager/src/views/block_viewer.rs",
         "crates/codegen/xai-grok-pager/src/settings/registry.rs",
         "crates/codegen/xai-grok-pager-render/src/appearance/cache.rs",
+        # Preserve original image paths in ACP metadata without changing native rendering.
+        "crates/codegen/xai-grok-pager-render/src/prompt_images.rs",
+        # iTerm2 OSC 1337 uses bare cell counts for image dimensions.
+        "crates/codegen/xai-grok-pager-render/src/render/image_overlay/tests.rs",
+        "crates/codegen/xai-grok-pager-render/src/terminal/image.rs",
+        "crates/codegen/xai-grok-pager-render/src/terminal/image/tests.rs",
+        "crates/codegen/xai-grok-pager-render/src/terminal/overlay.rs",
         # Narrow branding seam: process-wide logo override for external hosts
         # (e.g. grok-pi π art). Layout/shimmer still use the native renderer.
         "crates/codegen/xai-grok-pager/src/scrollback/blocks/context_info.rs",
