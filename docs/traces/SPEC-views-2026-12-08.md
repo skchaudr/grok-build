@@ -15,6 +15,10 @@ Planning record. Nothing in it is built. Every screen fact below was read off th
 - **The deck is the stats view.** It covers performance, system impact and project impact. It is a navigable
   popup: ←/→ moves through the traces one after another.
 - **Panels toggle.** Max, split and min should be expressible as on/off toggles.
+- **A views popup with themes** (Sab, 2026-12-08). One popup switches views on and off: compact or not, which home
+  panels show, the Also live strip. It also cycles the theme, previewed live as you cycle. The choices are saved to
+  `config.toml`. Today the only way to change theme inside traces is grok's Agent Dashboard box behind the
+  `[Dashboard]` button. Parts: the settings modal's registry and `preview_theme_inner` (section 8).
 - **Selected-session screens** (the abtop idea Sab liked): the selection decides whose data shows. One key
   per screen swaps what the lower area shows for that session: timeline, chat, and later hooks.
 - **Hooks per call** come by progressive disclosure, folded under the call and opened on demand. Make room
