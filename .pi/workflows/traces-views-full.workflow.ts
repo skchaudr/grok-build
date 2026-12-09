@@ -2,7 +2,7 @@ import { agent, compute, defineWorkflow, idempotentEffect, shell } from "@osolma
 
 const REPO_CWD = "/Users/sab-mini/repos/grok-build-traces-wf";
 const BASE_COMMIT = "69bfec7a";
-const WF_CARGO_TARGET = "/Volumes/Mini-SSD/offload/repos/grok-build-traces-wf-target";
+const WF_CARGO_TARGET = "/Volumes/Mini-SSD/offload/repos/grok-build/.git/pi-grok-cargo-target";
 const MAX_FIXES_PER_STAGE = 2;
 const MAX_REVIEW_ROUNDS = 1;
 const MAX_FINAL_FIXES = 1;
@@ -208,7 +208,7 @@ Known open flaws to fix:
 - Fix [Dashboard] header inside trace views, and give Also live a real bordered panel (max 3 rows, focusable/scrollable, no per-poll glyph churn).
 
 Hard operational rules:
-- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to the isolated Cargo target directory on Mini-SSD).
+- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to the shared Cargo cache on Mini-SSD).
 - Do NOT run git commit — the workflow's deterministic verify and commit shell nodes check your working-tree diff and commit each stage after tests pass.
 - Never run release builds, cargo install, git push, git reset --hard, or live commands against real user sessions.
 - Keep all edits strictly inside ${REPO_CWD}. Do not leave scratch files behind.
