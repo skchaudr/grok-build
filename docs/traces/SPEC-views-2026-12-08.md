@@ -139,8 +139,8 @@ Planning record. Nothing in it is built. Every screen fact below was read off th
     `stop`, …), `tool_name`, and each run's name, status (success/failed with its error) and `elapsed_ms`.
     These batches carry no call id (as far as one session showed), so a batch is matched to its call by
     position. `scrollback/blocks/tool/hook.rs` already renders them as "✓ hook-name (12ms)".
-  - **Pi:** no hook records in its latest session.
-  - **Codex:** no session files in the last 30 days, so not checked.
+  - **Pi:** its hook events reach traces as receipts with call ids and durations (section 9, fact 5).
+  - **Codex:** hooks on in its config, no receipts, no session since 2026-11-03.
 - **Each session's harness PID and terminal pane** are stored, so CPU and memory for live sessions can be
   sampled. Nothing samples them today.
 
@@ -168,16 +168,35 @@ Planning record. Nothing in it is built. Every screen fact below was read off th
 4. **Where the hook fold lives**: under each call in the deck, a popup sub-trace view, or both.
 5. **Failed**: rename it, split it into real failures and a last call that errored, or drop it.
 
-**Facts not yet checked:**
-1. **How "waiting at its prompt" can be detected per harness.** abtop does it from processes. Traces has the
-   harness PID and the Stop/Idle hook events.
-2. **Whether a helper exists to turn an Edit call's old/new strings into `DiffHunk`s** for
-   `render_diff_hunks_highlighted`.
-3. **Whether grok's `hook_execution` batches ever carry a call id.**
-4. **How the dashboard prompt box behind traces is wired.** It still takes slash commands (theme) and starts an
-   agent.
-5. **Whether Codex and Pi record hook runs at all.**
-6. **How the deck looks today on a running session.** It has not been seen since e1bd1a26.
+**Facts, checked 2026-12-08 (code and index):**
+1. **Waiting already works, in the wrong place.**
+   - `grok live` (`live_cmd.rs`, `live_list.rs`) uses `live::fold_all` (`xai-grok-traces/src/live.rs:1022`): harness PID
+     alive, then the last hook boundary (Claude Stop/StopFailure/idle_prompt, Pi agent_end, Codex/grok Stop, Cursor
+     stop) gives `LiveState::Prompt`, "your turn". abtop does the same thing from the PID plus the transcript (no
+     pending tool, no unanswered prompt → Wait).
+   - The home board does not use that fold. `board.rs:96` `running()` is `Status::Active`, which
+     `query.rs:217` sets from a receipt in the last 2 minutes whose event is not terminal, or a file written in the
+     last 5 minutes. `Stop` and `agent_end` are in `TERMINAL_EVENTS` (`query.rs:20`), so a session that finished
+     its turn and waits leaves Running within 5 minutes and shows ◇ under Today.
+   - So: Live = the fold's rows (running, tool, waiting, compacting) where PID and hooks exist; "recently active"
+     (today's rule) for the rest.
+2. **The Edit→diff helper exists:** `xai_grok_pager_diff::diff_hunks_from_strings(old, new, start_line)`
+   (`xai-grok-pager-diff/src/lib.rs:173`), feeding `render_diff_hunks_highlighted`.
+3. **Grok hook calls carry ids in the receipts, not in the batches.**
+   - `trace_receipts`: grok PreToolUse 291 and PostToolUse 237, all with `tool_use_id`; PostToolUse has `duration_ms`.
+   - `updates.jsonl` `hook_execution` (5,321 tool batches in 116 sessions): keys are only `event_name`, `tool_name`,
+     `runs`, `_meta.eventId`, `_meta.agentTimestampMs`. Per-hook timings pair to calls by order and tool name.
+4. **The text box is grok's Agent Dashboard.** The trace view is a normal agent view whose composer is hidden
+   (`role.rs:91`), but its header keeps grok's `[Dashboard]` button (`acp/mod.rs:130` lets a host rename it). That
+   opens the dashboard, whose input starts agents and runs slash commands. Which key or click Sab used is not
+   confirmed on screen.
+5. **Pi hooks reach traces.** `trace_receipts` has 17,524 Pi receipts: `tool_execution_start`/`_end` 4,444 each,
+   all with the call id, 4,427 with a duration, plus turn_end, agent_start/end, session_start/shutdown. dpi 2,958,
+   Claude 51,092 (21,091 with duration), Cursor 110. Codex has hooks on in `~/.codex/config.toml` but no receipts
+   and no session since 2026-11-03. (The earlier "Pi: none" looked in Pi's transcript only and was wrong.)
+6. **The deck is unchanged since e1bd1a26.** That commit only rerouted Enter and `f`; nothing later touched
+   `traces_follow.rs` or `follow.rs`. Seeing it needs `f` routed to it for a running session, a one-line change in
+   `follow_row` (`board.rs:473`).
 
 **Known open flaws from earlier passes:**
 1. **The permission card refusal.** Steer refuses while a permission card is up and drops the typed text. Sab:
