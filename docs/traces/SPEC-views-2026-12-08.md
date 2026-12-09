@@ -208,7 +208,17 @@ Planning record. Nothing in it is built. Every screen fact below was read off th
    - **Moving the selection pauses the tail:** "paused · N new · G live".
    - **Keys (`?`):** Esc, Tab, Shift+j, x, s, v (grok's view), f/p (subagent/parent), l/h, e, Shift+g, Enter, o,
      j/k, PgUp/PgDn, g/G.
-   - Not seen: the Also live strip and the subagent tree (no other session was running).
+   - **On a running Pi session** (second local build, `f` for any local row):
+     - Pi rows show the real command, because Pi calls carry no description: "◆ bash  git log --oneline -15 && echo
+       '--- p…", "◆ grep  <pattern>", "◆ find  <glob>", "◆ read  <path>". One line, cut at the width, all grey.
+     - Subagent calls interleave into the parent's stream, each prefixed "↳ 1 dccae078-a28f-4eb3…" (number in teal,
+       raw id in grey), which takes about 25 of 80 columns. A subagent's task shows as "› Task: … +41 lines".
+     - Also live shows here: a "▾ Also live 4 ──" rule, then the two subagents (raw ids), this Claude session with
+       its current call, and the other Pi session. The status glyphs animate every poll. Blank rows sit between the
+       stream and the strip.
+   - The home page's Running list missed this Pi session while it waited at its prompt (PID 22942 alive, last
+     event agent_end); `grok live` showed it as "your turn". dpi sessions listed as "your turn" for days are
+     persistent agents, not stale rows.
 
 **Known open flaws from earlier passes:**
 1. **The permission card refusal.** Steer refuses while a permission card is up and drops the typed text. Sab:
