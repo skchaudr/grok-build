@@ -195,8 +195,20 @@ Planning record. Nothing in it is built. Every screen fact below was read off th
    Claude 51,092 (21,091 with duration), Cursor 110. Codex has hooks on in `~/.codex/config.toml` but no receipts
    and no session since 2026-11-03. (The earlier "Pi: none" looked in Pi's transcript only and was wrong.)
 6. **The deck is unchanged since e1bd1a26.** That commit only rerouted Enter and `f`; nothing later touched
-   `traces_follow.rs` or `follow.rs`. Seeing it needs `f` routed to it for a running session, a one-line change in
-   `follow_row` (`board.rs:473`).
+   `traces_follow.rs` or `follow.rs`. Seen on 2026-12-08 in a local build with `f` routed to it (`follow_row`,
+   `board.rs:473`, uncommitted), on this Claude session, 80 columns:
+   - **Rows:** the assistant's text in full white with its time on the right; each call as "◆ Bash  <the call's
+     description>  <duration>". For Claude the deck shows Bash's `description` ("Check build progress"), not the
+     command. Tool name and description are grey (rgb 108); the selected row turns white.
+   - **Errors:** the row turns red and the error replaces the duration ("✗ Exit code 1"). `e` jumps to it.
+   - **Running call:** "… 2s", counting up.
+   - **`l` on Bash:** the command, a "── result ──" rule, then the output. Readable.
+   - **`l` on Edit (failed or not):** the raw transcript JSON line ("parentUuid", "isSidechain", "message" …,
+     "+95 rows"). No diff.
+   - **Moving the selection pauses the tail:** "paused · N new · G live".
+   - **Keys (`?`):** Esc, Tab, Shift+j, x, s, v (grok's view), f/p (subagent/parent), l/h, e, Shift+g, Enter, o,
+     j/k, PgUp/PgDn, g/G.
+   - Not seen: the Also live strip and the subagent tree (no other session was running).
 
 **Known open flaws from earlier passes:**
 1. **The permission card refusal.** Steer refuses while a permission card is up and drops the typed text. Sab:
