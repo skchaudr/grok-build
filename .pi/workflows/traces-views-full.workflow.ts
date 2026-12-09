@@ -1,16 +1,19 @@
 import { agent, compute, defineWorkflow, idempotentEffect, shell } from "@osolmaz/pi-workflows";
 
 const REPO_CWD = "/Users/sab-mini/repos/grok-build-traces-wf";
-const BASE_COMMIT = "148cba82";
-const SHARED_CARGO_TARGET = "/Volumes/Mini-SSD/offload/repos/grok-build/.git/pi-grok-cargo-target";
+const BASE_COMMIT = "69bfec7a";
+const WF_CARGO_TARGET = "/Volumes/Mini-SSD/offload/repos/grok-build-traces-wf-target";
 const MAX_FIXES_PER_STAGE = 2;
+const MAX_REVIEW_ROUNDS = 1;
 const MAX_FINAL_FIXES = 1;
+const CARGO_EXEC_TIMEOUT_MS = 20 * 60_000;
+const CARGO_NODE_TIMEOUT_MS = 25 * 60_000;
 
 const cargoEnv = (): Record<string, string> => ({
   ...(Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
   )),
-  CARGO_TARGET_DIR: SHARED_CARGO_TARGET,
+  CARGO_TARGET_DIR: WF_CARGO_TARGET,
   RUSTC_WRAPPER: "",
 });
 
@@ -142,19 +145,56 @@ function commitScript(message: string): string {
   ].join("\n");
 }
 
+function liveScreenCaptureScript(): string {
+  return [
+    "set -euo pipefail",
+    'REX="/Users/sab-mini/.local/bin/rex"',
+    'if [ ! -x "$REX" ]; then REX="$(command -v rex)"; fi',
+    'cargo build -p xai-grok-pager-bin --bin xai-grok-pager',
+    `BIN="${WF_CARGO_TARGET}/debug/xai-grok-pager"`,
+    'if [ ! -x "$BIN" ]; then echo "ERROR: built binary missing at $BIN"; exit 2; fi',
+    'SESS="wf-traces-screen-$$"',
+    'cleanup() { "$REX" kill "$SESS" >/dev/null 2>&1 || true; }',
+    "trap cleanup EXIT",
+    '"$REX" new "$SESS" --cwd /Users/sab-mini/repos -- "$BIN" traces >/dev/null',
+    "sleep 2.5",
+    'echo "=== SCREEN 1: HOME ==="',
+    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+    '"$REX" send -s "$SESS" "V"',
+    "sleep 0.8",
+    'echo "=== SCREEN 2: VIEWS & THEMES POPUP (V) ==="',
+    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+    '"$REX" send-key -s "$SESS" escape',
+    "sleep 0.5",
+    '"$REX" send -s "$SESS" "f"',
+    "sleep 1.5",
+    'echo "=== SCREEN 3: DECK (f) ==="',
+    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+    '"$REX" send -s "$SESS" "v"',
+    "sleep 1.5",
+    'echo "=== SCREEN 4: GROK VIEW (v) ==="',
+    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+    '"$REX" send -s "$SESS" "?"',
+    "sleep 0.8",
+    'echo "=== SCREEN 5: HELP (?) ==="',
+    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+  ].join("\n");
+}
+
 const COMMON_CONTEXT = `
 Repository: ${REPO_CWD} (isolated branch feat/traces-views-wf, base commit ${BASE_COMMIT}).
 Primary source-of-truth spec (read directly):
-- docs/traces/SPEC-views-2026-12-08.md (all findings, checked facts 1-6, reusable pager pieces, and open flaws)
+- docs/traces/SPEC-views-2026-12-08.md (includes commit 69bfec7a views popup + theme cycling, all findings, checked facts 1-6, reusable pager pieces, and open flaws)
 
-Committed product decisions for this build (all 5 locked):
+Committed product decisions for this build (all locked):
 1. Deck stats / system impact / project impact:
    - Performance: per-call duration bars (scaled to longest call, * on slowest), context curve (CTX sparkline from trace_event_usage.context_tokens, working on past sessions too), and error count with 'e' jump.
    - System impact: live process memory (and CPU if available) sampled from stored harness_pid for live sessions + total hook overhead per call.
    - Project impact: files touched/edited summary (file audit list + real highlighted diffs on Edit calls via xai_grok_pager_diff::diff_hunks_from_strings + render_diff_hunks_highlighted).
-2. Home page master-detail layout & session differentiation:
+2. Home page master-detail layout, session differentiation, and views/themes popup:
    - Scannable sessions table on top with distinct state badges (● Run, ○ Wait, ✗ Err, ◇ Done), harness, project, summary; fix waiting-at-prompt live detection using live::fold_all (with recent-activity fallback for harnesses without PID/hooks); fix header vs section running-count mismatch; hide noise by default (title-generator '-'/'T' rows, '(no prompt)' rows) with a toggle key (listed in ?); replace raw subagent UUIDs with labels/titles.
    - Selected-session lower inspector updating live as selection moves, with single-key switches between Timeline (duration bars + CTX sparkline), Chat + Subagents, and File audit; panel visibility toggles (listed in ?).
+   - Views popup with themes (opened with 'V' on Home, listed in ?): switches views on/off (compact vs comfortable, which home panels show, the Also live strip) and cycles themes with live preview via the settings modal registry & preview_theme_inner, persisted to config.toml.
 3. Deck keys:
    - 'f' opens the Deck for ANY session (live or ended); Enter stays Grok's view; 'v' toggles between them; ←/→ traverses adjacent traces from the deck.
 4. Progressive hook disclosure:
@@ -168,7 +208,7 @@ Known open flaws to fix:
 - Fix [Dashboard] header inside trace views, and give Also live a real bordered panel (max 3 rows, focusable/scrollable, no per-poll glyph churn).
 
 Hard operational rules:
-- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to shared cache).
+- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to the isolated Cargo target directory on Mini-SSD).
 - Do NOT run git commit — the workflow's deterministic verify and commit shell nodes check your working-tree diff and commit each stage after tests pass.
 - Never run release builds, cargo install, git push, git reset --hard, or live commands against real user sessions.
 - Keep all edits strictly inside ${REPO_CWD}. Do not leave scratch files behind.
@@ -195,9 +235,10 @@ Your job (strict read-only scout):
      * crates/codegen/xai-grok-pager/src/app/dispatch/settings/ui.rs (dispatch_open_side_model_picker / recap_model slot pattern) & config/settings registration
      * crates/codegen/xai-grok-pager/src/views/side_panel/mod.rs (Ask header/model display + picker shortcut)
      * crates/codegen/xai-grok-traces/src/control.rs & crates/codegen/xai-grok-pager/src/views/traces_modal/control.rs (permission-card refusal)
-   - Stage 2 (Home page live/wait + noise + Failed split + master-detail inspector + Also live + header):
+   - Stage 2 (Home page live/wait + noise + Failed split + master-detail inspector + views/themes popup + Also live + header):
      * crates/codegen/xai-grok-traces/src/{live.rs,query.rs,index.rs}
      * crates/codegen/xai-grok-pager/src/views/traces_modal/{board.rs,deck.rs,help.rs,keys.rs} & views/traces_modal.rs
+     * Settings registry & live theme preview (views/settings_modal, preview_theme_inner in app/dispatch/settings/setters.rs:1725, config.toml persistence)
      * Header [Dashboard] button wiring (acp/mod.rs:130 or agent_view/render.rs)
    - Stage 3 (Deck revival + highlighted commands/diffs + stats/CPU-mem/CTX + folded hooks + ←/→ traversal):
      * crates/codegen/xai-grok-pager/src/views/traces_modal/board.rs:473-495 (routing fix for 'f', Enter, 'v')
@@ -238,6 +279,7 @@ Submit JSON matching expectedOutput.`,
 
     verify_stage1: shell({
       effect: idempotentEffect("cargo.verify_stage1"),
+      timeoutMs: CARGO_NODE_TIMEOUT_MS,
       statusDetail: "Verify Stage 1 diff & tests",
       exec: () => ({
         command: "bash",
@@ -251,7 +293,7 @@ Submit JSON matching expectedOutput.`,
         cwd: REPO_CWD,
         env: cargoEnv(),
         allowNonZeroExit: true,
-        timeoutMs: 10 * 60_000,
+        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
       }),
       parse: (r) => ({
         ok: r.exitCode === 0,
@@ -306,11 +348,11 @@ Submit JSON matching expectedOutput.`,
       model: "sonnet",
       allowedTools: CLAUDE_CODE_TOOLS,
       timeoutMs: null,
-      statusDetail: "Sonnet Stage 2: Home page master-detail + Live/Wait + Strip",
+      statusDetail: "Sonnet Stage 2: Home master-detail, views/themes popup, Live/Wait, Strip",
       validate: validateCodingOutput,
       prompt: ({ outputs }) => `${COMMON_CONTEXT}
 
-Stage 2 scope — Home page redesign, Live/Wait detection, noise filtering, Failed split, and Grok-view strip/header polish:
+Stage 2 scope — Home page redesign, Live/Wait detection, noise filtering, Failed split, views/themes popup, and Grok-view strip/header polish:
 1. Live / Waiting-at-prompt detection & accurate counts:
    - Wire live::fold_all (xai-grok-traces/src/live.rs) into the home board so sessions with an alive harness PID whose last boundary is Stop/Idle/agent_end stay in Live with a clear ○ Wait ("your turn") state alongside ● Run (working/tool/compacting) sessions, rather than dropping into Today as ◇ ended. Keep recent-activity fallback for harnesses without PID/hooks.
    - Fix the header vs section running-count mismatch (header should match top-level live count, or explicitly distinguish subagents).
@@ -328,10 +370,13 @@ Stage 2 scope — Home page redesign, Live/Wait detection, noise filtering, Fail
      * Chat + Subagents (compact U/A message preview + subagents)
      * File audit (files read/written)
    - Support toggling the lower inspector panel on/off (and maximizing/splitting cleanly using deck::bands or equivalent), with keys clearly documented in ? help.
-6. Grok trace view header & Also live panel:
+6. Views popup with live-previewed theme cycling (commit 69bfec7a):
+   - Press 'V' on Home (documented in ? help) to open a clean Views & Themes popup that switches views on/off: compact vs comfortable rows, which home panels show (including lower inspector), and the Also live strip.
+   - Include theme cycling inside that popup using grok's existing settings registry and preview_theme_inner so themes preview live as you cycle and persist to config.toml.
+7. Grok trace view header & Also live panel:
    - Fix the [Dashboard] header label inside trace views (use a Traces label via acp/mod.rs:130 or hide the dashboard launcher button in trace views).
    - Give the Also live strip a real bordered panel frame, cap visible rows at 3, make it focusable/scrollable when >3 live sessions exist, and avoid per-poll animated glyph/current-call churn on every tick.
-7. Add/update unit tests and run \`cargo --config 'build.rustc-wrapper=""' test ...\` before submitting.
+8. Add/update unit tests and run \`cargo --config 'build.rustc-wrapper=""' test ...\` before submitting.
 
 Scout blueprint:
 ${JSON.stringify(outputs.scout_plan, null, 2)}
@@ -345,6 +390,7 @@ Submit JSON matching expectedOutput.`,
 
     verify_stage2: shell({
       effect: idempotentEffect("cargo.verify_stage2"),
+      timeoutMs: CARGO_NODE_TIMEOUT_MS,
       statusDetail: "Verify Stage 2 diff & tests",
       exec: () => ({
         command: "bash",
@@ -358,7 +404,7 @@ Submit JSON matching expectedOutput.`,
         cwd: REPO_CWD,
         env: cargoEnv(),
         allowNonZeroExit: true,
-        timeoutMs: 12 * 60_000,
+        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
       }),
       parse: (r) => ({
         ok: r.exitCode === 0,
@@ -399,7 +445,12 @@ Submit JSON matching expectedOutput.`,
       statusDetail: "Commit Stage 2 locally",
       exec: () => ({
         command: "bash",
-        args: ["-c", commitScript("feat(traces): home master-detail inspector, Live/Wait fold, noise filter, Failed split, Also-live panel")],
+        args: [
+          "-c",
+          commitScript(
+            "feat(traces): home master-detail inspector, views/themes popup, Live/Wait fold, noise filter, Failed split, Also-live panel",
+          ),
+        ],
         cwd: REPO_CWD,
         allowNonZeroExit: false,
         timeoutMs: 60_000,
@@ -439,7 +490,7 @@ Stage 3 scope — Deck revival, highlighted commands/diffs, stats/system/project
      * Pi trace_receipts (with call IDs and durations),
      and degrading cleanly when a harness has no hook records.
    - Provide a popup sub-trace modal for inspecting full hook stdout/stderr without cluttering the main stream.
-5. Add/update thorough unit tests and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\` before submitting.
+5. Add/update thorough unit tests and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\` AND \`cargo --config 'build.rustc-wrapper=""' check -p xai-grok-pager-bin --bin xai-grok-pager\` before submitting.
 
 Scout blueprint:
 ${JSON.stringify(outputs.scout_plan, null, 2)}
@@ -453,7 +504,8 @@ Submit JSON matching expectedOutput.`,
 
     verify_stage3: shell({
       effect: idempotentEffect("cargo.verify_stage3"),
-      statusDetail: "Verify Stage 3 diff & tests",
+      timeoutMs: CARGO_NODE_TIMEOUT_MS,
+      statusDetail: "Verify Stage 3 diff, tests & pager binary",
       exec: () => ({
         command: "bash",
         args: [
@@ -461,12 +513,13 @@ Submit JSON matching expectedOutput.`,
           verifyScript([
             "cargo test -p xai-grok-traces",
             "cargo test -p xai-grok-pager -- standalone_traces traces_modal traces_follow trace_view side_panel shortcuts",
+            "cargo check -p xai-grok-pager-bin --bin xai-grok-pager",
           ]),
         ],
         cwd: REPO_CWD,
         env: cargoEnv(),
         allowNonZeroExit: true,
-        timeoutMs: 12 * 60_000,
+        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
       }),
       parse: (r) => ({
         ok: r.exitCode === 0,
@@ -515,7 +568,7 @@ Submit JSON matching expectedOutput.`,
       parse: (r) => ({ ok: r.exitCode === 0, out: tailOutput(r.stdout, r.stderr, 2000) }),
     }),
 
-    // ======================== REVIEW ========================
+    // ======================== DIFF + LIVE SCREEN CAPTURE + REVIEW ========================
     capture_diff: shell({
       effect: idempotentEffect("git.capture_diff"),
       statusDetail: "Capture branch diff for review",
@@ -540,37 +593,67 @@ Submit JSON matching expectedOutput.`,
       }),
     }),
 
+    capture_screens: shell({
+      effect: idempotentEffect("rex.capture_screens"),
+      timeoutMs: CARGO_NODE_TIMEOUT_MS,
+      statusDetail: "Build debug binary & capture live Rex screens",
+      exec: () => ({
+        command: "bash",
+        args: ["-c", liveScreenCaptureScript()],
+        cwd: REPO_CWD,
+        env: cargoEnv(),
+        allowNonZeroExit: true,
+        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
+      }),
+      parse: (r) => ({
+        ok: r.exitCode === 0,
+        exitCode: r.exitCode,
+        screens: tailOutput(r.stdout, r.stderr, 20_000),
+      }),
+    }),
+
+    route_screens: compute({
+      run: ({ outputs }) => {
+        const cap = outputs.capture_screens as { ok?: boolean } | undefined;
+        return { route: cap?.ok ? "ok" : "fail" };
+      },
+    }),
+
     review_diff: agent({
       agent: "agy",
       model: "claude-opus-5-5",
       allowedTools: AGY_READ_TOOLS,
       maxToolCalls: 40,
       timeoutMs: 12 * 60_000,
-      statusDetail: "Opus 5.5 reviewing full branch diff",
+      statusDetail: "Opus 5.5 reviewing diff & live Rex screen captures",
       validate: validateReviewOutput,
-      prompt: ({ outputs }) => `${COMMON_CONTEXT}
+      prompt: ({ outputs, state }) => `${COMMON_CONTEXT}
 
-Your job (strict independent read-only review):
-Inspect all commits since ${BASE_COMMIT} (using \`git diff ${BASE_COMMIT}..HEAD\`, \`git log\`, and \`read_file\`) against docs/traces/SPEC-views-2026-12-08.md and all 5 committed product decisions.
+Your job (strict independent read-only review — round ${countVisits(state, "review_diff") + 1}):
+Inspect BOTH the branch diff since ${BASE_COMMIT} (using \`git diff ${BASE_COMMIT}..HEAD -- ':!.pi/workflows'\`, \`git log\`, \`git show\`, and \`read_file\`) AND the live rendered Rex screen captures below against docs/traces/SPEC-views-2026-12-08.md (including commit 69bfec7a views/themes popup) and all 5 committed product decisions.
 
 Branch diff summary:
 ${JSON.stringify(outputs.capture_diff, null, 2)}
 
-Check strictly for:
-1. Missing requirements or stubbed/fake wiring (e.g., Ask still passing raw path instead of grok-traces + session ID, Ask model picker not reusing grok's picker, steer still refusing permission cards, deck still unreachable for Claude/Grok/Pi/Codex, Edit still showing raw JSON, Live still dropping Wait sessions, hooks crashing on missing data, UI blocking on PID sampling).
-2. Regressions in existing navigation, shortcuts (? help out of sync with key handlers), or snapshot/unit tests.
-3. Clean Rust error handling, no stray scratch files, and graceful behavior at narrow widths (80 cols).
+Live Rex screen captures from the built binary:
+${JSON.stringify(outputs.capture_screens, null, 2)}
 
-Only put real bugs or missing spec items in \`blockingIssues\`. Put nice-to-have polish in \`suggestions\`.
+Check strictly for:
+1. Visual & functional truth from the captured screens: does Home actually show clean rows + Live/Wait + lower inspector, does 'V' open the Views & Themes popup with live theme cycling, does 'f' actually open the Deck (not Grok's view), does 'v' switch to Grok's view without [Dashboard] and with a bordered Also live panel, and does '?' list the keys cleanly?
+2. Missing requirements or stubbed/fake wiring (Ask CLI + model picker, Steer permission-card fix, Edit diffs via diff_hunks_from_strings + render_diff_hunks_highlighted, Failed split, noise filter, live PID memory/CPU, progressive hook disclosure).
+3. Regressions, unsafe error handling, or stray scratch files.
+
+Only put real bugs, broken screens, or missing spec items in \`blockingIssues\`. Put nice-to-have polish in \`suggestions\`.
 Submit JSON matching expectedOutput.`,
       expectedOutput: `{ "verdict": "approve" | "changes_requested", "blockingIssues": string[], "suggestions": string[], "summary": string }`,
     }),
 
     route_review: compute({
-      run: ({ outputs }) => {
+      run: ({ outputs, state }) => {
         const review = outputs.review_diff as ReviewOutput | undefined;
         if (review?.verdict === "approve") return { route: "approve" };
-        return { route: "fix" };
+        if (countVisits(state, "apply_review_fixes") < MAX_REVIEW_ROUNDS) return { route: "fix" };
+        return { route: "done_with_notes" };
       },
     }),
 
@@ -583,7 +666,7 @@ Submit JSON matching expectedOutput.`,
       validate: validateCodingOutput,
       prompt: ({ outputs }) => `${COMMON_CONTEXT}
 
-Opus 5.5 reviewed the branch and requested fixes for the blocking issues below. Fix every blocking issue cleanly, add tests for them, and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\`.
+Opus 5.5 reviewed the branch diff and live Rex screen captures and requested fixes for the blocking issues below. Fix every blocking issue cleanly, add tests for them, and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\` and \`cargo --config 'build.rustc-wrapper=""' check -p xai-grok-pager-bin --bin xai-grok-pager\`.
 
 Review findings:
 ${JSON.stringify(outputs.review_diff, null, 2)}
@@ -594,7 +677,8 @@ Submit JSON matching expectedOutput.`,
 
     verify_final: shell({
       effect: idempotentEffect("cargo.verify_final"),
-      statusDetail: "Final test verification",
+      timeoutMs: CARGO_NODE_TIMEOUT_MS,
+      statusDetail: "Final test verification after review fixes",
       exec: () => ({
         command: "bash",
         args: [
@@ -602,12 +686,13 @@ Submit JSON matching expectedOutput.`,
           verifyScript([
             "cargo test -p xai-grok-traces",
             "cargo test -p xai-grok-pager -- standalone_traces traces_modal traces_follow trace_view side_panel shortcuts",
+            "cargo check -p xai-grok-pager-bin --bin xai-grok-pager",
           ]),
         ],
         cwd: REPO_CWD,
         env: cargoEnv(),
         allowNonZeroExit: true,
-        timeoutMs: 12 * 60_000,
+        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
       }),
       parse: (r) => ({
         ok: r.exitCode === 0,
@@ -645,7 +730,7 @@ Submit JSON matching expectedOutput.`,
 
     commit_review_fixes: shell({
       effect: idempotentEffect("git.commit_review_fixes"),
-      statusDetail: "Commit review fixes locally",
+      statusDetail: "Commit review fixes locally before re-review",
       exec: () => ({
         command: "bash",
         args: ["-c", commitScript("fix(traces): address Opus 5.5 review findings")],
@@ -661,13 +746,15 @@ Submit JSON matching expectedOutput.`,
       run: ({ outputs }) => {
         const failedStage = outputs.verify_final
           ? "verify_final"
-          : outputs.verify_stage3
-            ? "verify_stage3"
-            : outputs.verify_stage2
-              ? "verify_stage2"
-              : "verify_stage1";
+          : outputs.capture_screens && !(outputs.capture_screens as { ok?: boolean }).ok
+            ? "capture_screens"
+            : outputs.verify_stage3
+              ? "verify_stage3"
+              : outputs.verify_stage2
+                ? "verify_stage2"
+                : "verify_stage1";
         throw new Error(
-          `Workflow aborted: ${failedStage} failed after exhausting bounded retries on branch feat/traces-views-wf (${REPO_CWD}). Inspect persisted verify_* outputs for details.`,
+          `Workflow aborted: ${failedStage} failed on branch feat/traces-views-wf (${REPO_CWD}). Inspect persisted outputs for details.`,
         );
       },
     }),
@@ -678,8 +765,11 @@ Submit JSON matching expectedOutput.`,
         repo: REPO_CWD,
         branch: "feat/traces-views-wf",
         commits: outputs.capture_diff ?? null,
+        screens: outputs.capture_screens ?? null,
         review: outputs.review_diff ?? null,
         reviewFixes: outputs.apply_review_fixes ?? null,
+        nextSteps:
+          "Inspect live screens and diff, then push feat/traces-views-wf or merge to main manually when satisfied.",
       }),
     }),
   },
@@ -734,7 +824,18 @@ Submit JSON matching expectedOutput.`,
     { from: "fix_stage3", to: "verify_stage3" },
     { from: "commit_stage3", to: "capture_diff" },
 
-    { from: "capture_diff", to: "review_diff" },
+    { from: "capture_diff", to: "capture_screens" },
+    { from: "capture_screens", to: "route_screens" },
+    {
+      from: "route_screens",
+      switch: {
+        on: "$.route",
+        cases: {
+          ok: "review_diff",
+          fail: "abort_failed",
+        },
+      },
+    },
     { from: "review_diff", to: "route_review" },
     {
       from: "route_review",
@@ -743,6 +844,7 @@ Submit JSON matching expectedOutput.`,
         cases: {
           approve: "finish",
           fix: "apply_review_fixes",
+          done_with_notes: "finish",
         },
       },
     },
@@ -760,6 +862,6 @@ Submit JSON matching expectedOutput.`,
       },
     },
     { from: "fix_final", to: "verify_final" },
-    { from: "commit_review_fixes", to: "finish" },
+    { from: "commit_review_fixes", to: "capture_diff" },
   ],
 });
