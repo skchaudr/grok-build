@@ -276,7 +276,7 @@ fn write_run_at(
                             "params": {
                                 "update": {
                                     "sessionUpdate": "agent_thought_chunk",
-                                    "content": { "text": act.text }
+                                    "content": { "type": "text", "text": act.text }
                                 }
                             }
                         }
@@ -296,7 +296,7 @@ fn write_run_at(
                             "params": {
                                 "update": {
                                     "sessionUpdate": "agent_message_chunk",
-                                    "content": { "text": act.text }
+                                    "content": { "type": "text", "text": act.text }
                                 }
                             }
                         }
@@ -316,7 +316,13 @@ fn write_run_at(
                         json!(if is_first { "tool_call" } else { "tool_call_update" }),
                     );
                     u.insert("toolCallId".to_string(), json!(tool.tool_call_id));
-                    u.insert("title".to_string(), json!(tool.title));
+                    // acpx stamps "tool call" on every update the agent sent without a title; forwarding it
+                    // would overwrite the real name. An update leaves the title out; a create (which needs one) gets "".
+                    if !is_acpx_placeholder_title(&tool.title) {
+                        u.insert("title".to_string(), json!(tool.title));
+                    } else if is_first {
+                        u.insert("title".to_string(), json!(""));
+                    }
                     u.insert("status".to_string(), json!(status));
                     if let Some(ref k) = tool.kind {
                         u.insert("kind".to_string(), json!(k));
@@ -333,10 +339,24 @@ fn write_run_at(
                             u.insert("rawInput".to_string(), input.clone());
                         }
                     }
-                    if let Some(ref output) = tool.output {
-                        u.insert("rawOutput".to_string(), output.clone());
-                    } else if matches!(status, "completed" | "failed") && !act.text.is_empty() {
-                        u.insert("rawOutput".to_string(), json!(act.text));
+                    // Text output goes out the way an ACP agent sends it: one `content` text block.
+                    // Structured output (lists, objects) stays `rawOutput`.
+                    let text_output = match tool.output {
+                        Some(Value::String(ref s)) => Some(s.clone()),
+                        Some(ref output) => {
+                            u.insert("rawOutput".to_string(), output.clone());
+                            None
+                        }
+                        None if matches!(status, "completed" | "failed") && !act.text.is_empty() => {
+                            Some(act.text.clone())
+                        }
+                        None => None,
+                    };
+                    if let Some(text) = text_output.filter(|t| !t.is_empty()) {
+                        u.insert(
+                            "content".to_string(),
+                            json!([{ "type": "content", "content": { "type": "text", "text": text } }]),
+                        );
                     }
                     if tool.truncated {
                         u.insert("truncated".to_string(), json!(true));
@@ -442,7 +462,7 @@ fn write_run_at(
                                 "direction": "outbound",
                                 "message": {
                                     "method": "session/prompt",
-                                    "params": { "prompt": [{ "text": prompt }] }
+                                    "params": { "prompt": [{ "type": "text", "text": prompt }] }
                                 }
                             });
                             new_session_lines.push(serde_json::to_string(&line)?);
@@ -463,7 +483,7 @@ fn write_run_at(
                                 "params": {
                                     "update": {
                                         "sessionUpdate": "agent_message_chunk",
-                                        "content": { "text": text }
+                                        "content": { "type": "text", "text": text }
                                     }
                                 }
                             }
@@ -1688,6 +1708,11 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The title acpx 0.22 stamps on a `tool_call_update` that carried none (`runtime.js` `createToolCallEvent`).
+fn is_acpx_placeholder_title(title: &str) -> bool {
+    title.trim() == "tool call"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1826,6 +1851,83 @@ mod tests {
         assert!(is_mirror_dir(tmp.path(), &dir));
         assert!(!is_mirror_dir(tmp.path(), &tmp.path().join("other-dir")));
         assert!(!is_mirror_dir(tmp.path(), &tmp.path().join("nested").join(&fname)));
+    }
+
+    #[test]
+    fn tool_activity_drops_the_acpx_placeholder_and_writes_acp_content() {
+        let tmp = tempdir().expect("tempdir");
+        let rv = sample_running_view();
+        let act = |seq: u64, title: &str, status: &str, input: Option<Value>, output: Option<Value>| {
+            StepActivity {
+                run_id: "run-100".to_string(),
+                node_id: "implement".to_string(),
+                attempt_id: "implement#1".to_string(),
+                seq,
+                at: format!("2026-11-18T19:00:3{seq}.000Z"),
+                kind: ActivityKind::Tool,
+                text: String::new(),
+                tool: Some(ToolActivity {
+                    tool_call_id: "toolu_1".to_string(),
+                    title: title.to_string(),
+                    status: Some(status.to_string()),
+                    kind: (seq == 1).then(|| "execute".to_string()),
+                    input,
+                    output,
+                    truncated: false,
+                }),
+            }
+        };
+        // The shape acpx hands pi-workflows for one Claude Bash call (mirror seq 1701-1703).
+        let acts = vec![
+            act(1, "Terminal", "pending", Some(json!({})), None),
+            act(2, "git status", "in_progress", Some(json!({"command": "git status"})), None),
+            act(3, "tool call", "completed", None, Some(json!("M a.rs\n"))),
+            act(4, "tool call", "completed", None, Some(json!([{"tool_name": "x"}]))),
+        ];
+        let input = MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &acts,
+            gate: None,
+            text_of: &inline_text_of,
+        };
+        let dir = write_run(tmp.path(), &input).expect("write");
+        let run = bundle::load_run(&dir).expect("load_run");
+        let ev_text = fs::read_to_string(run.session_events_path("main").unwrap()).unwrap();
+        let updates: Vec<Value> = ev_text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| v.pointer("/message/params/update").cloned())
+            .filter(|u| u.get("toolCallId").is_some())
+            .collect();
+        assert_eq!(updates.len(), 4);
+        assert_eq!(updates[0]["title"], "Terminal");
+        assert_eq!(updates[1]["title"], "git status");
+        assert!(updates[2].get("title").is_none(), "{:?}", updates[2]);
+        assert!(!ev_text.contains("\"tool call\""));
+        assert_eq!(
+            updates[2]["content"],
+            json!([{ "type": "content", "content": { "type": "text", "text": "M a.rs\n" } }])
+        );
+        assert!(updates[2].get("rawOutput").is_none());
+        // Structured output is not text; it stays rawOutput.
+        assert_eq!(updates[3]["rawOutput"], json!([{"tool_name": "x"}]));
+
+        // Replay reads it back as one Execute call with its command and output.
+        let feds = crate::acp::acpx_feed::convert_text(&ev_text, None, "s");
+        let tool_events = feds
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.event,
+                    crate::acp::claude_feed::Event::Acp(
+                        agent_client_protocol::SessionUpdate::ToolCall(_)
+                            | agent_client_protocol::SessionUpdate::ToolCallUpdate(_)
+                    )
+                )
+            })
+            .count();
+        assert_eq!(tool_events, 4);
     }
 
     #[test]

@@ -6150,3 +6150,70 @@ fn prime_python_execute_calls_render_code_and_output() {
         other => panic!("expected Python eval card, got {other:?}"),
     }
 }
+
+/// Replay (`r` in the acpx runs view) of a pi-workflows mirror log: the acpx feed output goes through the tracker.
+fn replay_mirror(range: (u64, u64)) -> ScrollbackState {
+    let text = include_str!("../views/acpx_modal/fixtures/claude_tool_calls.ndjson");
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    for fed in crate::acp::acpx_feed::convert_text(text, Some(range), "s") {
+        if let crate::acp::claude_feed::Event::Acp(update) = fed.event {
+            tracker.handle_update(update, &meta(), &mut sb);
+        }
+    }
+    sb
+}
+
+#[test]
+fn mirror_replay_execute_keeps_its_command_and_output_and_folds() {
+    use crate::scrollback::block::BlockContent;
+    let sb = replay_mirror((1701, 1703));
+    assert_eq!(sb.len(), 1);
+    match &sb.get(0).unwrap().block {
+        RenderBlock::ToolCall(ToolCallBlock::Execute(exec)) => {
+            assert!(exec.command.starts_with("git status --short | head;"), "{:?}", exec.command);
+            assert!(
+                exec.output.as_deref().unwrap_or("").starts_with("(eval):1: no matches found"),
+                "{:?}",
+                exec.output
+            );
+            assert!(exec.is_foldable());
+        }
+        other => panic!("expected Execute, got {other:?}"),
+    }
+}
+
+#[test]
+fn mirror_replay_never_heads_a_row_with_the_acpx_placeholder() {
+    // Every tool record of apply_review_fixes plus a placeholder create (1642) and a ToolSearch (1136).
+    for range in [(1701, 1793), (1642, 1643), (1136, 1138), (1708, 1710)] {
+        let sb = replay_mirror(range);
+        assert!(sb.len() > 0);
+        for i in 0..sb.len() {
+            match &sb.get(i).unwrap().block {
+                RenderBlock::ToolCall(ToolCallBlock::Execute(exec)) => {
+                    assert_ne!(exec.command.trim(), "tool call", "range {range:?}");
+                    assert!(exec.output.is_some(), "range {range:?}: {:?} has no output", exec.command);
+                }
+                RenderBlock::ToolCall(ToolCallBlock::Other(o) | ToolCallBlock::Skill(o)) => {
+                    assert_ne!(o.name.trim(), "tool call", "range {range:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn bare_string_raw_output_is_execute_output() {
+    let tc = acp::ToolCall::new(acp::ToolCallId::new(Arc::from("t")), "Terminal".to_string())
+        .kind(acp::ToolKind::Execute)
+        .status(acp::ToolCallStatus::Completed)
+        .raw_input(Some(serde_json::json!({ "command": "ls" })))
+        .raw_output(Some(serde_json::json!("a\nb")));
+    assert_eq!(extract_execute_output(&tc).as_deref(), Some("a\nb"));
+    let placeholder =
+        acp::ToolCall::new(acp::ToolCallId::new(Arc::from("t")), "tool call".to_string())
+            .kind(acp::ToolKind::Execute);
+    assert_eq!(execute_command_from_tool_call(&placeholder), "");
+}

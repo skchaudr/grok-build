@@ -2196,11 +2196,17 @@ fn execute_command_from_tool_call(tc: &acp::ToolCall) -> String {
     if let Some(cmd) = raw_input_command(tc) {
         return cmd;
     }
-    if !tc.title.is_empty() && !is_execute_tool_function_name(&tc.title) {
+    if !tc.title.is_empty()
+        && !is_execute_tool_function_name(&tc.title)
+        && tc.title.trim() != ACPX_PLACEHOLDER_TITLE
+    {
         return tc.title.clone();
     }
     String::new()
 }
+
+/// Title acpx stamps on a `tool_call_update` that had none; never a command or a tool name.
+const ACPX_PLACEHOLDER_TITLE: &str = "tool call";
 /// `_meta.pi.parentToolCallId` from a codemode nested tool call.
 fn parent_tool_call_id(tc: &acp::ToolCall) -> Option<&str> {
     tc.meta
@@ -3341,7 +3347,15 @@ fn extract_execute_output(tc: &acp::ToolCall) -> Option<String> {
         return Some(data.to_owned());
     }
     let text = content_text(tc);
-    (!text.is_empty()).then_some(text)
+    if !text.is_empty() {
+        return Some(text);
+    }
+    // acpx and the pi-workflows mirror forward Claude's Bash result as a bare `rawOutput` string.
+    tc.raw_output
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 fn finish_execute_block(
     mut block: ExecuteToolCallBlock,

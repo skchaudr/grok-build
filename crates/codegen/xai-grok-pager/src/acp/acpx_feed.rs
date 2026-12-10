@@ -87,7 +87,11 @@ pub(crate) fn convert_text(
                     .and_then(Value::as_array)
                 {
                     for block in prompts {
-                        if block.get("type").and_then(Value::as_str) == Some("text")
+                        // Older pi-workflows mirror logs write prompt blocks as `{"text": ..}` with no type.
+                        if block
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_none_or(|t| t == "text")
                             && let Some(t) = block.get("text").and_then(Value::as_str)
                         {
                             let meta = state.meta(ts_ms);
@@ -103,7 +107,8 @@ pub(crate) fn convert_text(
                 let Some(update_val) = msg.get("params").and_then(|p| pContent_update(p)) else {
                     continue;
                 };
-                let Ok(update) = serde_json::from_value::<acp::SessionUpdate>(update_val.clone())
+                let Ok(update) =
+                    serde_json::from_value::<acp::SessionUpdate>(normalize_update(update_val))
                 else {
                     continue;
                 };
@@ -121,6 +126,74 @@ pub(crate) fn convert_text(
 
 fn pContent_update(params: &Value) -> Option<&Value> {
     params.get("update")
+}
+
+/// Title acpx 0.22 stamps on every `tool_call_update` the agent sent without one; it is never a real name.
+const ACPX_PLACEHOLDER_TITLE: &str = "tool call";
+
+/// Bring a logged update back to the ACP shape the agent sent before acpx / grok's pi-workflows mirror reshaped it:
+/// - a chunk `content` of `{"text": ..}` with no `"type"` (mirror) gets `"type": "text"`, else serde drops the chunk;
+/// - the acpx placeholder title is removed from updates (so the real title survives the merge) and blanked on creates;
+/// - a create with no `kind` but a `rawInput.command` is an execute call;
+/// - a bare `rawOutput` string with no `content` (mirror) is also given as one ACP text content block, the shape
+///   Claude's ACP sends, so Execute and other rows get their output.
+fn normalize_update(update: &Value) -> Value {
+    let mut update = update.clone();
+    let Some(obj) = update.as_object_mut() else {
+        return update;
+    };
+    if let Some(content) = obj.get_mut("content").and_then(Value::as_object_mut)
+        && !content.contains_key("type")
+        && content.get("text").is_some_and(Value::is_string)
+    {
+        content.insert("type".into(), json!("text"));
+    }
+    let kind = obj
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if kind != "tool_call" && kind != "tool_call_update" {
+        return update;
+    }
+    let placeholder = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.trim() == ACPX_PLACEHOLDER_TITLE);
+    if placeholder {
+        if kind == "tool_call" {
+            obj.insert("title".into(), json!(""));
+        } else {
+            obj.remove("title");
+        }
+    }
+    if kind == "tool_call"
+        && !obj.contains_key("kind")
+        && obj
+            .get("rawInput")
+            .and_then(|r| r.get("command"))
+            .and_then(Value::as_str)
+            .is_some_and(|c| !c.trim().is_empty())
+    {
+        obj.insert("kind".into(), json!("execute"));
+    }
+    let has_content = obj
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|c| !c.is_empty());
+    if !has_content
+        && let Some(text) = obj
+            .get("rawOutput")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    {
+        obj.insert(
+            "content".into(),
+            json!([{"type": "content", "content": {"type": "text", "text": text}}]),
+        );
+    }
+    update
 }
 
 fn is_allowed_update(update: &acp::SessionUpdate) -> bool {
@@ -247,6 +320,56 @@ mod tests {
             Event::Acp(acp::SessionUpdate::ToolCallUpdate(tcu))
                 if tcu.fields.status == Some(acp::ToolCallStatus::Completed)
         ));
+    }
+
+    /// Tool records from a pi-workflows mirror `events.ndjson` (shared with the acpx runs view tests).
+    const MIRROR_TOOL_EVENTS: &str =
+        include_str!("../views/acpx_modal/fixtures/claude_tool_calls.ndjson");
+
+    #[test]
+    fn mirror_message_chunk_without_type_is_forwarded() {
+        // Real mirror line: the content has `text` but no `"type"`.
+        let input = r#"{"seq":1707,"at":"2026-12-10T12:02:22.597Z","direction":"inbound","message":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Start with issue 1 (Esc) and 3 (dedupe)."}}}}}"#;
+        let feds = convert_text(input, None, "s");
+        assert_eq!(feds.len(), 1);
+        assert!(matches!(
+            &feds[0].event,
+            Event::Acp(acp::SessionUpdate::AgentMessageChunk(c))
+                if chunk_text(c) == Some("Start with issue 1 (Esc) and 3 (dedupe).")
+        ));
+    }
+
+    #[test]
+    fn placeholder_title_is_dropped_and_bare_raw_output_becomes_content() {
+        let feds = convert_text(MIRROR_TOOL_EVENTS, Some((1701, 1703)), "s");
+        assert_eq!(feds.len(), 3);
+        let Event::Acp(acp::SessionUpdate::ToolCallUpdate(done)) = &feds[2].event else {
+            panic!("expected the completing update");
+        };
+        assert_eq!(done.fields.title, None, "\"tool call\" must not reach the tracker");
+        let text = match done.fields.content.as_deref() {
+            Some([acp::ToolCallContent::Content(acp::Content {
+                content: acp::ContentBlock::Text(t),
+                ..
+            })]) => t.text.clone(),
+            other => panic!("expected one text block, got {other:?}"),
+        };
+        assert!(text.starts_with("(eval):1: no matches found"), "{text:?}");
+        // The first update's real title (the command) is untouched.
+        let Event::Acp(acp::SessionUpdate::ToolCallUpdate(first)) = &feds[1].event else {
+            panic!("expected the first update");
+        };
+        assert!(first.fields.title.as_deref().unwrap().starts_with("git status --short"));
+    }
+
+    #[test]
+    fn placeholder_create_with_a_command_becomes_an_execute_call() {
+        let feds = convert_text(MIRROR_TOOL_EVENTS, Some((1642, 1642)), "s");
+        let Event::Acp(acp::SessionUpdate::ToolCall(tc)) = &feds[0].event else {
+            panic!("expected a create");
+        };
+        assert_eq!(tc.title, "");
+        assert_eq!(tc.kind, acp::ToolKind::Execute);
     }
 
     #[test]

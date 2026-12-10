@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
@@ -48,10 +47,19 @@ struct CopyUnit {
     text: String,
 }
 
+/// Rows `start..end` draw one conversation tool call (its header, then its output when expanded).
+#[derive(Debug, Clone)]
+struct ToolSpan {
+    start: usize,
+    end: usize,
+    id: String,
+}
+
 #[derive(Debug, Default)]
 struct Rows {
     lines: Vec<Line<'static>>,
     units: Vec<CopyUnit>,
+    tools: Vec<ToolSpan>,
 }
 
 impl Rows {
@@ -77,6 +85,15 @@ impl Rows {
             unit.end += offset;
             self.units.push(unit);
         }
+        for mut tool in other.tools {
+            tool.start += offset;
+            tool.end += offset;
+            self.tools.push(tool);
+        }
+    }
+
+    fn tool_at(&self, row: usize) -> Option<&ToolSpan> {
+        self.tools.iter().find(|t| t.start <= row && row < t.end)
     }
 
     fn unit_at(&self, row: usize) -> Option<&CopyUnit> {
@@ -175,6 +192,10 @@ pub struct DetailPanel {
     focused: bool,
     cursor: usize,
     visual_anchor: Option<usize>,
+    /// Conversation tool calls (by `toolCallId`) the user expanded to show their output.
+    expanded: HashSet<String>,
+    /// After a fold toggle, the cursor lands back on this tool's header once the rows are rebuilt.
+    refocus_tool: Option<String>,
 }
 
 impl Default for DetailPanel {
@@ -196,7 +217,31 @@ impl DetailPanel {
             focused: false,
             cursor: 0,
             visual_anchor: None,
+            expanded: HashSet::new(),
+            refocus_tool: None,
         }
+    }
+
+    /// Enter/Space on a focused conversation tool row (or inside its output) folds or unfolds it.
+    pub fn toggle_fold(&mut self) -> bool {
+        if !self.focused || self.lines.is_empty() {
+            return false;
+        }
+        let Some(id) = self.lines.tool_at(self.cursor).map(|t| t.id.clone()) else {
+            return false;
+        };
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id.clone());
+        }
+        self.visual_anchor = None;
+        self.refocus_tool = Some(id);
+        self.cache_key = None;
+        true
+    }
+
+    /// Whether the focused cursor sits on a conversation tool row, so Enter/Space would fold it.
+    pub fn cursor_on_tool(&self) -> bool {
+        self.focused && self.lines.tool_at(self.cursor).is_some()
     }
 
     /// Tell the panel whether the run's gate has been answered, and with what.
@@ -391,6 +436,8 @@ impl DetailPanel {
             self.scroll = 0;
             self.cursor = 0;
             self.visual_anchor = None;
+            self.expanded.clear();
+            self.refocus_tool = None;
         }
 
         let events_file_len = conversation_file_len(run, target);
@@ -413,8 +460,14 @@ impl DetailPanel {
                 (area.width as usize).saturating_sub(3),
                 theme,
                 now_ms,
+                &self.expanded,
             );
             self.cache_key = Some(key);
+        }
+        if let Some(id) = self.refocus_tool.take() {
+            if let Some(span) = self.lines.tools.iter().find(|t| t.id == id) {
+                self.cursor = span.start;
+            }
         }
 
         let max_scroll = self.max_scroll(area.height as usize);
@@ -515,6 +568,7 @@ fn build_lines(
     width: usize,
     theme: &Theme,
     now_ms: i64,
+    expanded: &HashSet<String>,
 ) -> Rows {
     if width < 10 {
         return Rows::new();
@@ -523,14 +577,14 @@ fn build_lines(
         DetailTarget::Run => build_run_lines(run, answered, width, theme, now_ms),
         DetailTarget::Step(i) => {
             if let Some(step) = run.steps.get(*i) {
-                build_step_lines_at(run, *i, step, answered, width, theme, now_ms)
+                build_step_lines_at(run, *i, step, answered, width, theme, now_ms, expanded)
             } else {
                 let mut rows = Rows::new();
                 rows.push(dim_line("step not found", theme));
                 rows
             }
         }
-        DetailTarget::Node(id) => build_node_lines(run, id, answered, width, theme),
+        DetailTarget::Node(id) => build_node_lines(run, id, answered, width, theme, expanded),
     }
 }
 
@@ -892,7 +946,7 @@ fn append_value_lines(
                             )));
                         }
                         let offset = out.len();
-                        let Rows { lines, units } = sub;
+                        let Rows { lines, units, .. } = sub;
                         for (idx, sub_line) in lines.into_iter().enumerate() {
                             let mut spans = vec![Span::styled(
                                 if idx == 0 {
@@ -1015,6 +1069,7 @@ fn build_step_lines(
         width,
         theme,
         run.summary.updated_ms,
+        &HashSet::new(),
     )
 }
 
@@ -1026,6 +1081,7 @@ fn build_step_lines_at(
     width: usize,
     theme: &Theme,
     now_ms: i64,
+    expanded: &HashSet<String>,
 ) -> Rows {
     let mut out = Rows::new();
 
@@ -1258,6 +1314,7 @@ fn build_step_lines_at(
                         None,
                         width,
                         theme,
+                        expanded,
                     );
                 }
                 None => {
@@ -1551,6 +1608,7 @@ fn build_node_lines(
     answered: Option<&str>,
     width: usize,
     theme: &Theme,
+    expanded: &HashSet<String>,
 ) -> Rows {
     let mut out = Rows::new();
     let state = run.node_state(node_id);
@@ -1602,6 +1660,7 @@ fn build_node_lines(
                     min_exclusive,
                     width,
                     theme,
+                    expanded,
                 );
             } else {
                 out.push(dim_line("no session bound yet", theme));
@@ -1727,12 +1786,181 @@ fn append_gate_section(
 enum ConvItem {
     Prompt(String),
     Thought(String),
-    ToolCall {
-        id: String,
-        title: String,
-        status: String,
-    },
+    ToolCall(ConvTool),
     Message(String),
+}
+
+/// Title acpx stamps on every `tool_call_update` the agent sent without one (acpx `runtime.js`); it is never a real name.
+const ACPX_PLACEHOLDER_TITLE: &str = "tool call";
+
+/// One tool call folded from its `tool_call` create and every `tool_call_update` for the same id.
+#[derive(Debug, Clone, Default)]
+struct ConvTool {
+    id: String,
+    /// The tool's real name from the create record ("Terminal", "Read File", "grep"); empty when only the placeholder arrived.
+    name: String,
+    /// ACP `kind` from the create record ("execute", "read", "search", "edit").
+    kind: String,
+    /// Every non-placeholder title seen after the create, latest last (Claude puts the command or "Read <path>" here).
+    detail_title: String,
+    /// `rawInput` keys merged across records; later records carry supersets.
+    input: serde_json::Map<String, Value>,
+    status: String,
+    /// The tool's output (`rawOutput` string, list, or ACP `content` text), kept for the expand view.
+    output: Option<String>,
+}
+
+impl ConvTool {
+    fn is_placeholder(title: &str) -> bool {
+        let t = title.trim();
+        t.is_empty() || t == ACPX_PLACEHOLDER_TITLE
+    }
+
+    fn input_str(&self, key: &str) -> Option<&str> {
+        self.input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn absorb(&mut self, update: &Value) {
+        if let Some(t) = update.get("title").and_then(Value::as_str) {
+            if !Self::is_placeholder(t) {
+                if self.name.is_empty() {
+                    self.name = t.trim().to_string();
+                } else if t.trim() != self.name {
+                    self.detail_title = t.trim().to_string();
+                }
+            }
+        }
+        if let Some(k) = update.get("kind").and_then(Value::as_str) {
+            if !k.is_empty() {
+                self.kind = k.to_string();
+            }
+        }
+        if let Some(Value::Object(map)) = update.get("rawInput") {
+            for (k, v) in map {
+                self.input.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(s) = update.get("status").and_then(Value::as_str) {
+            if !s.is_empty() {
+                self.status = s.to_string();
+            }
+        }
+        if let Some(out) = tool_output_text(update) {
+            self.output = Some(out);
+        }
+    }
+
+    fn is_execute(&self) -> bool {
+        self.kind == "execute"
+            || matches!(self.name.as_str(), "Terminal" | "Bash")
+            || self.input_str("command").is_some()
+    }
+
+    /// The bold label, the way grok's scrollback heads its tool rows ("Run", "Read", "Search", "Edit").
+    fn label(&self) -> String {
+        if self.is_execute() {
+            return "Run".to_string();
+        }
+        match (self.kind.as_str(), self.name.as_str()) {
+            ("read", _) | (_, "Read File" | "Read") => "Read".to_string(),
+            ("search", _) | (_, "grep" | "Grep" | "Glob" | "glob") => "Search".to_string(),
+            ("edit", _) | (_, "Edit" | "MultiEdit") => "Edit".to_string(),
+            (_, "Write") => "Write".to_string(),
+            (_, name) if name.starts_with("mcp__") => {
+                name.rsplit("__").next().unwrap_or(name).to_string()
+            }
+            (_, "") => "tool".to_string(),
+            (_, name) => name.to_string(),
+        }
+    }
+
+    /// The command, path or pattern that follows the label on the row.
+    fn detail(&self) -> String {
+        if self.is_execute() {
+            if let Some(cmd) = self.input_str("command") {
+                return flatten(cmd);
+            }
+            // No rawInput arrived; Claude's first update title is the command itself.
+            return flatten(&self.detail_title);
+        }
+        let label = self.label();
+        if matches!(label.as_str(), "Read" | "Edit" | "Write") {
+            // Claude's title is "Read <relative path> (from line N)"; prefer it over the absolute rawInput path.
+            if let Some(rest) = self.detail_title.strip_prefix(&format!("{label} ")) {
+                if !rest.trim().is_empty() {
+                    return flatten(rest);
+                }
+            }
+            if let Some(p) = self.input_str("file_path").or_else(|| self.input_str("path")) {
+                return flatten(p);
+            }
+        }
+        if label == "Search" {
+            if let Some(pat) = self.input_str("pattern") {
+                return match self.input_str("path") {
+                    Some(p) => format!("\"{}\" in {}", flatten(pat), flatten(p)),
+                    None => format!("\"{}\"", flatten(pat)),
+                };
+            }
+        }
+        for key in ["file_path", "path", "query", "url", "action", "description", "prompt"] {
+            if let Some(v) = self.input_str(key) {
+                return flatten(v);
+            }
+        }
+        if !self.detail_title.is_empty() {
+            return flatten(&self.detail_title);
+        }
+        if self.status == "failed" {
+            if let Some(out) = &self.output {
+                return first_non_empty_line(out);
+            }
+        }
+        String::new()
+    }
+}
+
+/// Newlines collapse to spaces so the row stays one line.
+fn flatten(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Output text from a tool record: `rawOutput` as acpx forwards it (bare string, list, object) or an ACP `content` array.
+fn tool_output_text(update: &Value) -> Option<String> {
+    fn value_text(v: &Value) -> Option<String> {
+        match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            Value::Array(items) => {
+                let parts: Vec<String> = items
+                    .iter()
+                    .filter_map(|it| {
+                        it.get("text")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                it.get("content")
+                                    .and_then(|c| c.get("text"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .or_else(|| Some(it.to_string()))
+                    })
+                    .collect();
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            other => Some(other.to_string()),
+        }
+    }
+    update
+        .get("rawOutput")
+        .and_then(value_text)
+        .or_else(|| update.get("content").and_then(value_text))
+        .filter(|s| !s.is_empty())
 }
 
 fn append_conversation(
@@ -1742,8 +1970,9 @@ fn append_conversation(
     min_exclusive_seq: Option<u64>,
     width: usize,
     theme: &Theme,
+    expanded: &HashSet<String>,
 ) {
-    let raw = match read_last_512k(path) {
+    let raw = match std::fs::read(path) {
         Ok(s) => s,
         Err(_) => {
             out.push(dim_line("session events file unavailable", theme));
@@ -1751,6 +1980,7 @@ fn append_conversation(
         }
     };
 
+    let raw = String::from_utf8_lossy(&raw);
     let items = parse_conversation_items(&raw, seq_range, min_exclusive_seq);
     if items.is_empty() {
         out.push(dim_line("no conversation events", theme));
@@ -1794,29 +2024,21 @@ fn append_conversation(
                     ]));
                 }
             }
-            ConvItem::ToolCall { title, status, .. } => {
-                let status_color = match status.as_str() {
-                    "completed" => theme.accent_success,
-                    "failed" => theme.accent_error,
-                    _ => theme.accent_running,
-                };
-                let status_w = UnicodeWidthStr::width(status.as_str());
-                let max_title_w = width.saturating_sub(status_w + 4).max(1);
-                let clean_title = first_non_empty_line(&title);
-                let cut_title = truncate_str(
-                    if clean_title.is_empty() {
-                        "tool"
-                    } else {
-                        &clean_title
-                    },
-                    max_title_w,
+            ConvItem::ToolCall(tool) => {
+                let start = out.len();
+                let open = expanded.contains(&tool.id);
+                out.push_unit(
+                    vec![tool_row_line(&tool, open, width, theme)],
+                    tool_copy_text(&tool),
                 );
-                out.push(Line::from(vec![
-                    Span::styled("▸ ", Style::default().fg(theme.accent_tool)),
-                    Span::styled(cut_title, Style::default().fg(theme.text_secondary)),
-                    Span::styled("  ", Style::default()),
-                    Span::styled(status, Style::default().fg(status_color)),
-                ]));
+                if open {
+                    append_tool_body(out, &tool, width, theme);
+                }
+                out.tools.push(ToolSpan {
+                    start,
+                    end: out.len(),
+                    id: tool.id.clone(),
+                });
             }
             ConvItem::Message(text) => {
                 push_wrapped(
@@ -1830,24 +2052,154 @@ fn append_conversation(
     }
 }
 
-fn read_last_512k(path: &Path) -> std::io::Result<String> {
-    const LIMIT: u64 = 512 * 1024;
-    let mut f = File::open(path)?;
-    let len = f.metadata()?.len();
-    let cut = len > LIMIT;
-    if cut {
-        f.seek(SeekFrom::End(-(LIMIT as i64)))?;
+/// One tool row: `▸ Run  git status --short          completed`, status pinned right; `▾` when expanded.
+fn tool_row_line(tool: &ConvTool, open: bool, width: usize, theme: &Theme) -> Line<'static> {
+    let status = if tool.status.is_empty() {
+        "running".to_string()
+    } else {
+        tool.status.clone()
+    };
+    let status_color = match status.as_str() {
+        "completed" => theme.accent_success,
+        "failed" => theme.accent_error,
+        _ => theme.accent_running,
+    };
+    let label = tool.label();
+    let detail = tool.detail();
+    let status_w = UnicodeWidthStr::width(status.as_str());
+    // "▸ " + label + "  " + detail + "  " + status
+    let left_max = width.saturating_sub(status_w + 2).max(1);
+    let label_cut = truncate_str(&label, left_max.saturating_sub(2));
+    let label_w = UnicodeWidthStr::width(label_cut.as_str());
+    let mut spans = vec![
+        Span::styled(
+            if open { "▾ " } else { "▸ " },
+            Style::default().fg(theme.accent_tool),
+        ),
+        Span::styled(
+            label_cut,
+            Style::default()
+                .fg(theme.text_primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let mut used = 2 + label_w;
+    let detail_room = left_max.saturating_sub(used + 2);
+    if !detail.is_empty() && detail_room > 0 {
+        let detail_cut = truncate_str(&detail, detail_room);
+        used += 2 + UnicodeWidthStr::width(detail_cut.as_str());
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            detail_cut,
+            Style::default().fg(theme.text_secondary),
+        ));
     }
-    let mut bytes = Vec::with_capacity(len.min(LIMIT) as usize);
-    f.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    if cut {
-        if let Some(pos) = text.find('\n') {
-            return Ok(text[pos + 1..].to_string());
+    let pad = width.saturating_sub(used + status_w).max(2);
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(status, Style::default().fg(status_color)));
+    truncate_line(Line::from(spans), width)
+}
+
+/// Output rows shown under an expanded tool before the `… +N lines` tail.
+const TOOL_OUTPUT_ROWS: usize = 20;
+/// Command rows shown under an expanded Run before its output.
+const TOOL_COMMAND_ROWS: usize = 6;
+
+/// What `y` copies on a tool header row: the label and the full, unflattened command or path.
+fn tool_copy_text(tool: &ConvTool) -> String {
+    let full = if tool.is_execute() {
+        tool.input_str("command").map(str::to_string)
+    } else {
+        None
+    };
+    let detail = full.unwrap_or_else(|| tool.detail());
+    if detail.is_empty() {
+        tool.label()
+    } else {
+        format!("{} {}", tool.label(), detail)
+    }
+}
+
+/// The rows under an expanded tool: the full `$ command` for Run, then the output the way grok's scrollback
+/// draws an Execute result (ANSI colours rendered, on the dark panel), capped with a `… +N lines` tail.
+fn append_tool_body(out: &mut Rows, tool: &ConvTool, width: usize, theme: &Theme) {
+    const INDENT: &str = "    ";
+    let body_w = width.saturating_sub(INDENT.len()).max(10);
+    let panel = theme.bg_dark;
+    let pad_to = |mut line: Line<'static>| -> Line<'static> {
+        line.spans.insert(0, Span::raw(INDENT));
+        let used: usize = line
+            .spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        if used < width {
+            line.spans.push(Span::raw(" ".repeat(width - used)));
         }
-        return Ok(String::new());
+        for span in line.spans.iter_mut().skip(1) {
+            span.style = span.style.bg(panel);
+        }
+        line
+    };
+
+    if tool.is_execute() {
+        if let Some(cmd) = tool.input_str("command") {
+            let cmd_style = Style::default().fg(theme.text_secondary);
+            let mut rows = Vec::new();
+            let mut total = 0usize;
+            for (i, src) in cmd.lines().enumerate() {
+                let prefix = if i == 0 { "$ " } else { "  " };
+                for piece in wrap(&format!("{prefix}{src}"), body_w) {
+                    total += 1;
+                    if rows.len() < TOOL_COMMAND_ROWS {
+                        rows.push(Line::from(vec![
+                            Span::raw(INDENT),
+                            Span::styled(piece, cmd_style),
+                        ]));
+                    }
+                }
+            }
+            out.push_unit(rows, cmd.to_string());
+            if total > TOOL_COMMAND_ROWS {
+                out.push(dim_line(
+                    &format!("{INDENT}… +{} command lines", total - TOOL_COMMAND_ROWS),
+                    theme,
+                ));
+            }
+        }
     }
-    Ok(text.into_owned())
+
+    let Some(output) = tool.output.as_deref().filter(|o| !o.trim().is_empty()) else {
+        out.push(dim_line(&format!("{INDENT}(no output)"), theme));
+        return;
+    };
+    let base = Style::default().fg(theme.text_primary);
+    let rendered = crate::render::terminal_output::render_terminal_lines(output, base);
+    let mut emitted = 0usize;
+    let mut total = 0usize;
+    for rl in rendered {
+        let wrapped = crate::render::wrapping::word_wrap_lines(vec![rl.line], body_w);
+        total += wrapped.len();
+        if emitted < TOOL_OUTPUT_ROWS {
+            let take = (TOOL_OUTPUT_ROWS - emitted).min(wrapped.len());
+            let rows: Vec<Line<'static>> = wrapped.into_iter().take(take).map(pad_to).collect();
+            emitted += rows.len();
+            out.push_unit(rows, rl.plain);
+        }
+    }
+    if total > TOOL_OUTPUT_ROWS {
+        out.push(pad_to(Line::from(Span::styled(
+            format!("… +{} lines", total - TOOL_OUTPUT_ROWS),
+            Style::default().fg(theme.gray),
+        ))));
+    }
+}
+
+/// `seq` read off the front of an events line (`{"seq":N,...`) so lines outside the step skip the JSON parse.
+fn leading_seq(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("{\"seq\":")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    rest[..end].parse().ok()
 }
 
 fn parse_conversation_items(
@@ -1860,6 +2212,13 @@ fn parse_conversation_items(
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
+        }
+        if let Some(seq) = leading_seq(trimmed) {
+            if seq_range.is_some_and(|(start, end)| seq < start || seq > end)
+                || min_exclusive_seq.is_some_and(|min| seq <= min)
+            {
+                continue;
+            }
         }
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
@@ -1940,50 +2299,26 @@ fn parse_conversation_items(
                         }
                     }
                 }
-                "tool_call" => {
+                "tool_call" | "tool_call_update" => {
                     let id = update
                         .get("toolCallId")
                         .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let title = update
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .or_else(|| update.get("kind").and_then(Value::as_str))
-                        .unwrap_or("tool")
-                        .to_string();
-                    let status = update
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("running")
-                        .to_string();
-                    items.push(ConvItem::ToolCall { id, title, status });
-                }
-                "tool_call_update" => {
-                    let target_id = update
-                        .get("toolCallId")
-                        .and_then(Value::as_str)
                         .unwrap_or("");
-                    let new_title = update
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let new_status = update
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-
-                    if let Some(ConvItem::ToolCall { title, status, .. }) = items
-                        .iter_mut()
-                        .rev()
-                        .find(|it| matches!(it, ConvItem::ToolCall { id, .. } if id == target_id))
-                    {
-                        if let Some(t) = new_title {
-                            *title = t.to_string();
-                        }
-                        if let Some(s) = new_status {
-                            *status = s.to_string();
+                    // A create can repeat (the mirror logs some records twice) and an update can arrive
+                    // whose create fell outside the window; both fold into one row per id.
+                    let existing = items.iter_mut().rev().find_map(|it| match it {
+                        ConvItem::ToolCall(t) if !id.is_empty() && t.id == id => Some(t),
+                        _ => None,
+                    });
+                    match existing {
+                        Some(tool) => tool.absorb(update),
+                        None => {
+                            let mut tool = ConvTool {
+                                id: id.to_string(),
+                                ..ConvTool::default()
+                            };
+                            tool.absorb(update);
+                            items.push(ConvItem::ToolCall(tool));
                         }
                     }
                 }
@@ -3773,5 +4108,271 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Tool records from the claude session of run piw-20261210T091208195Z-traces-views-full
+    /// (`sessions/main/events.ndjson`): every tool record of apply_review_fixes (seq 1701-1793) plus single calls
+    /// from other steps (Read, grep, ToolSearch, a failed `bash`, a placeholder create, a repeated create).
+    /// Record shapes are verbatim; long outputs are cut to their first lines (seq 1710 keeps 30) to keep the file small.
+    const CLAUDE_TOOL_EVENTS: &str = include_str!("fixtures/claude_tool_calls.ndjson");
+
+    fn tools_in(seq: (u64, u64)) -> Vec<ConvTool> {
+        parse_conversation_items(CLAUDE_TOOL_EVENTS, Some(seq), None)
+            .into_iter()
+            .filter_map(|it| match it {
+                ConvItem::ToolCall(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn row_text(tool: &ConvTool, width: usize) -> String {
+        tool_row_line(tool, false, width, &Theme::default())
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn placeholder_title_never_replaces_the_terminal_command() {
+        // 1701 create "Terminal", 1702 update with rawInput.command, 1703 update titled "tool call" + bare rawOutput.
+        let tools = tools_in((1701, 1703));
+        assert_eq!(tools.len(), 1);
+        let t = &tools[0];
+        assert_eq!(t.label(), "Run");
+        assert!(
+            t.detail().starts_with("git status --short | head; grep -rn"),
+            "detail={:?}",
+            t.detail()
+        );
+        assert_eq!(t.status, "completed");
+        assert_eq!(
+            t.output.as_deref(),
+            Some(
+                "(eval):1: no matches found: --include=*.rs\n(eval):1: no matches found: --include=*.rs\n(eval):1: no matches found: --include=*.rs"
+            )
+        );
+        let row = row_text(t, 80);
+        assert!(row.starts_with("▸ Run  git status --short"), "row={row:?}");
+        assert!(row.ends_with("completed"), "row={row:?}");
+        assert!(!row.contains("tool call"), "row={row:?}");
+    }
+
+    #[test]
+    fn every_apply_review_fixes_call_keeps_a_real_name() {
+        let tools = tools_in((1701, 1793));
+        assert_eq!(tools.len(), 28, "apply_review_fixes has 28 calls");
+        for t in &tools {
+            let row = row_text(t, 100);
+            assert!(!row.contains("tool call"), "row={row:?}");
+            // 27 shell calls, then the step's closing `mcp__workflow__workflow` submit.
+            match t.label().as_str() {
+                "Run" => assert!(t.output.is_some(), "output kept for {row:?}"),
+                "workflow" => assert_eq!(t.detail(), "submit"),
+                other => panic!("unexpected label {other:?}: {row:?}"),
+            }
+        }
+        // Calls whose updates carried a command show it; 1708 got no rawInput at all and stays a bare "Run".
+        let with_cmd = tools.iter().filter(|t| !t.detail().is_empty()).count();
+        assert!(with_cmd >= 20, "only {with_cmd} of 28 rows show a command");
+        let bare = tools
+            .iter()
+            .find(|t| t.id == "toolu_01GsbkjBjhGBgtcQResTqUBX")
+            .unwrap();
+        assert_eq!(bare.detail(), "");
+        assert!(row_text(bare, 40).starts_with("▸ Run "));
+    }
+
+    #[test]
+    fn read_row_shows_the_relative_path_from_claudes_title() {
+        let tools = tools_in((499, 501));
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].label(), "Read");
+        assert_eq!(
+            tools[0].detail(),
+            "crates/codegen/xai-grok-pager/src/views/traces_modal/board.rs"
+        );
+        assert!(tools[0].output.as_deref().unwrap().starts_with("1\t//! The sessions list"));
+    }
+
+    #[test]
+    fn grep_row_merges_raw_input_across_updates() {
+        let tools = tools_in((870, 875));
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].label(), "Search");
+        assert_eq!(
+            tools[0].detail(),
+            "\"hook_execution\" in /Users/sab-mini/repos/grok-build-traces-wf/crates/codegen"
+        );
+        assert_eq!(tools[0].status, "completed");
+    }
+
+    #[test]
+    fn tool_search_list_output_and_failed_bash_are_kept() {
+        let ts = tools_in((1136, 1138));
+        assert_eq!(ts[0].label(), "ToolSearch");
+        assert!(ts[0].output.as_deref().unwrap().contains("mcp__workflow__workflow"));
+
+        let bash = tools_in((299, 300));
+        assert_eq!(bash[0].label(), "bash");
+        assert_eq!(bash[0].status, "failed");
+        assert!(bash[0].detail().starts_with("<tool_use_error>Error: No such tool available: bash."));
+    }
+
+    #[test]
+    fn placeholder_create_and_repeated_create_still_read_as_commands() {
+        // 1642: the create itself is titled "tool call" and has no kind; rawInput.command names it.
+        let t = tools_in((1642, 1643));
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].label(), "Run");
+        assert!(t[0].detail().starts_with("B=block:01a25fcc"));
+        // 1980 is logged twice with the same id: one row, titled by its command.
+        let t = tools_in((1980, 1981));
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].label(), "Run");
+        assert_eq!(t[0].detail(), "S=\"-s rv2-traces\"; rex capture $S");
+        assert_eq!(t[0].status, "completed");
+    }
+
+    #[test]
+    fn tool_row_stays_one_line_with_status_at_the_right_edge() {
+        let t = &tools_in((1701, 1703))[0];
+        for width in [20usize, 40, 80] {
+            let line = tool_row_line(t, false, width, &Theme::default());
+            let w = UnicodeWidthStr::width(row_text(t, width).as_str());
+            assert!(w <= width, "width {width}: row is {w} wide");
+            assert!(row_text(t, width).ends_with("completed") || width < 20, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn leading_seq_skips_parse_but_keeps_unprefixed_lines() {
+        assert_eq!(leading_seq("{\"seq\":1596,\"at\":\"x\"}"), Some(1596));
+        assert_eq!(leading_seq("{\"at\":\"x\",\"seq\":3}"), None);
+    }
+
+    #[test]
+    fn whole_events_file_is_read_so_early_steps_have_a_conversation() {
+        // A file bigger than the old 512 KB tail: the early step's lines sit at the front.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.ndjson");
+        let mut body = String::new();
+        body.push_str(CLAUDE_TOOL_EVENTS.lines().find(|l| l.starts_with("{\"seq\":499,")).unwrap());
+        body.push('\n');
+        let filler = format!(
+            "{{\"seq\":9000,\"direction\":\"inbound\",\"message\":{{\"method\":\"noop\",\"pad\":\"{}\"}}}}\n",
+            "x".repeat(4096)
+        );
+        while body.len() < 700 * 1024 {
+            body.push_str(&filler);
+        }
+        std::fs::write(&path, body).unwrap();
+        let mut out = Rows::new();
+        append_conversation(&mut out, &path, Some((499, 501)), None, 80, &Theme::default(), &HashSet::new());
+        let text: Vec<String> = out
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(text.iter().any(|l| l.starts_with("▸ Read")), "{text:?}");
+    }
+
+    fn conv_rows(seq: (u64, u64), expanded: &[&str]) -> Rows {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.ndjson");
+        std::fs::write(&path, CLAUDE_TOOL_EVENTS).unwrap();
+        let set: HashSet<String> = expanded.iter().map(|s| s.to_string()).collect();
+        let mut out = Rows::new();
+        append_conversation(&mut out, &path, Some(seq), None, 100, &Theme::default(), &set);
+        out
+    }
+
+    fn plain_rows(rows: &Rows) -> Vec<String> {
+        rows.lines.iter().map(line_plain_text).collect()
+    }
+
+    #[test]
+    fn collapsed_tool_is_one_row_and_expanded_shows_command_then_output() {
+        let id = "toolu_017B7KXssnFwrdnpdTsE192F";
+        let shut = conv_rows((1701, 1703), &[]);
+        assert_eq!(plain_rows(&shut).len(), 1);
+        assert!(plain_rows(&shut)[0].starts_with("▸ Run  git status"));
+        assert_eq!((shut.tools[0].start, shut.tools[0].end), (0, 1));
+
+        let open = conv_rows((1701, 1703), &[id]);
+        let text = plain_rows(&open);
+        assert!(text[0].starts_with("▾ Run  git status"), "{text:?}");
+        assert!(text[1].trim_start().starts_with("$ git status --short | head;"), "{text:?}");
+        let outs: Vec<&String> = text.iter().filter(|l| l.contains("(eval):1: no matches found")).collect();
+        assert_eq!(outs.len(), 3, "{text:?}");
+        // The whole body belongs to the tool, so Enter anywhere inside it folds it back.
+        assert_eq!(open.tools[0].start, 0);
+        assert_eq!(open.tools[0].end, text.len());
+    }
+
+    #[test]
+    fn long_output_is_capped_with_a_more_lines_tail() {
+        // seq 1710 keeps 30 output lines in the fixture.
+        let open = conv_rows((1708, 1710), &["toolu_01GsbkjBjhGBgtcQResTqUBX"]);
+        let text = plain_rows(&open);
+        let tail = text.iter().find(|l| l.contains("… +")).expect("tail row");
+        assert!(tail.trim().starts_with("… +") && tail.trim().ends_with("lines"), "{tail:?}");
+        // header + up to 20 output rows + tail (no command: this call never got rawInput)
+        assert!(text.len() <= 1 + TOOL_OUTPUT_ROWS + 1, "{} rows", text.len());
+        assert!(text[1].trim_start().starts_with("//! Keys and mouse for the traces modal."), "{text:?}");
+    }
+
+    #[test]
+    fn output_ansi_is_rendered_not_printed_and_sits_on_the_dark_panel() {
+        let theme = Theme::default();
+        let tool = ConvTool {
+            id: "t".into(),
+            name: "Terminal".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            output: Some("\u{1b}[31mred\u{1b}[0m plain".into()),
+            ..ConvTool::default()
+        };
+        let mut out = Rows::new();
+        append_tool_body(&mut out, &tool, 60, &theme);
+        let text = plain_rows(&out);
+        assert_eq!(text[0].trim(), "red plain");
+        let red = out.lines[0]
+            .spans
+            .iter()
+            .find(|s| s.content.contains("red"))
+            .unwrap();
+        assert_eq!(red.style.bg, Some(theme.bg_dark));
+        assert_ne!(red.style.fg, Some(theme.text_primary), "ANSI red kept");
+    }
+
+    #[test]
+    fn mirror_content_text_block_is_the_tool_output() {
+        // What the mirror now writes for a text result instead of a bare rawOutput string.
+        let update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "M a.rs\n" } }]
+        });
+        assert_eq!(tool_output_text(&update).as_deref(), Some("M a.rs\n"));
+    }
+
+    #[test]
+    fn toggle_fold_flips_the_tool_under_the_cursor_and_keeps_it_selected() {
+        let mut panel = DetailPanel::new();
+        panel.lines = conv_rows((1701, 1706), &[]);
+        panel.focused = true;
+        panel.cursor = 1;
+        assert!(panel.cursor_on_tool());
+        assert!(panel.toggle_fold());
+        assert!(panel.expanded.contains("toolu_01JA56dWoxpPiMu8GEULgKmP"));
+        assert_eq!(panel.refocus_tool.as_deref(), Some("toolu_01JA56dWoxpPiMu8GEULgKmP"));
+        assert!(panel.cache_key.is_none(), "rows rebuild on the next render");
+        assert!(panel.toggle_fold());
+        assert!(panel.expanded.is_empty());
+        panel.focused = false;
+        assert!(!panel.toggle_fold(), "only a focused pane folds");
     }
 }

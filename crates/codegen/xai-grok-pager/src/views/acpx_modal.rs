@@ -840,6 +840,13 @@ impl AcpxModalState {
                         AcpxOutcome::Unchanged
                     };
                 }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    return if self.detail.toggle_fold() {
+                        AcpxOutcome::Changed
+                    } else {
+                        AcpxOutcome::Unchanged
+                    };
+                }
                 KeyCode::Char('v') => {
                     return if self.detail.toggle_visual() {
                         AcpxOutcome::Changed
@@ -1069,7 +1076,11 @@ impl AcpxModalState {
             Mode::Run => {
                 let captures = self.run_view.as_ref().is_some_and(|rv| rv.captures_keys());
                 if self.detail.is_focused() && !captures {
-                    vec!["j/k line", "v range", "y copy", "Y all", "Esc tree"]
+                    let mut labels = vec!["j/k line", "v range", "y copy", "Y all", "Esc tree"];
+                    if self.detail.cursor_on_tool() {
+                        labels.insert(1, "Enter/Space expand");
+                    }
+                    labels
                 } else {
                     let mut labels = self.run_view.as_ref().map_or_else(Vec::new, |rv| rv.shortcuts());
                     if !captures && self.detail_rect.is_some() {
