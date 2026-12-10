@@ -136,6 +136,8 @@ pub struct TracesModalState {
     pub live: bool,
     /// Highest receipt id seen; a change means the index moved under us.
     watermark: i64,
+    /// When the ledger was last refreshed, so hookless/no-PID sessions still expire and update on a timer.
+    last_refresh: Instant,
     typing: Typing,
 
     pub source_tab: usize,
@@ -499,6 +501,7 @@ impl TracesModalState {
             health: None,
             live: false,
             watermark: 0,
+            last_refresh: Instant::now(),
             scanning: true,
             typing: Typing::No,
             source_tab: 0,
@@ -693,7 +696,10 @@ impl TracesModalState {
         (self.live, self.health) = (live, health);
         // `grok live` never shows the ledger: its refresh runs only for an open trajectory.
         let ledger_idle = self.standalone && self.mode == Mode::Live;
-        if mark != self.watermark && self.inflight.is_none() && !ledger_idle {
+        // Periodically requery even without new receipts so hookless/no-PID sessions refresh and expire cleanly.
+        const LEDGER_REFRESH: Duration = Duration::from_secs(15);
+        let refresh_due = mark != self.watermark || self.last_refresh.elapsed() >= LEDGER_REFRESH;
+        if refresh_due && self.inflight.is_none() && !ledger_idle {
             self.watermark = mark;
             self.spawn_refresh();
         }
@@ -703,6 +709,7 @@ impl TracesModalState {
     /// Requery the ledger (and the open trajectory if it may have grown) off the UI thread.
     fn spawn_refresh(&mut self) {
         let Some(index) = &self.index else { return };
+        self.last_refresh = Instant::now();
         let path = index.db_path().to_path_buf();
         let req = Request {
             generation: self.generation,

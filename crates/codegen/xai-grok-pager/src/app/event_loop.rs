@@ -2764,7 +2764,9 @@ pub(crate) async fn run(
                 let live_dirty = super::dispatch::standalone_traces::drain_live(&mut app);
                 let panel_dirty = side_panel_agent_mut(&mut app).is_some_and(|agent| agent.poll_side_panel());
                 let acpx_dirty = acpx_state_mut(&mut app).is_some_and(|state| state.poll()) | super::dispatch::acpx_run::tick(&mut app);
-                if live_dirty || tailed || panel_dirty || acpx_dirty || traces_state_mut(&mut app).is_some_and(|state| state.poll_live()) {
+                // Always poll the traces modal even when the side panel or live tail is dirty (avoid `||` short-circuiting).
+                let traces_dirty = traces_state_mut(&mut app).is_some_and(|state| state.poll_live());
+                if live_dirty || tailed || panel_dirty || acpx_dirty || traces_dirty {
                     presenter.request(false);
                 }
             }

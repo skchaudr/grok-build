@@ -413,6 +413,8 @@ pub(crate) fn leave_view(app: &mut AppView) {
     }
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
     agent.clear_trace_content();
+    agent.side_panel.open = false;
+    agent.side_panel.focused = false;
     agent.active_modal = Some(state);
 }
 
@@ -420,6 +422,8 @@ pub(crate) fn leave_view(app: &mut AppView) {
 pub(crate) fn open_deck(app: &mut AppView, row: xai_grok_traces::SessionRow) {
     leave_view(app);
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
+    agent.side_panel.open = false;
+    agent.side_panel.focused = false;
     if let Some(ActiveModal::Traces { state }) = agent.active_modal.as_mut() {
         state.open_follow_row(row);
     }

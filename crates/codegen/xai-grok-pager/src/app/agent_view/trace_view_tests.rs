@@ -373,6 +373,8 @@ fn esc_goes_back_to_the_sessions_list_and_the_view_empties() {
 fn v_in_a_trace_view_asks_for_its_deck_and_leaves_the_view() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = opened(&tmp);
+    agent_mut(&mut app).side_panel.open = true;
+    agent_mut(&mut app).side_panel.focused = false;
     let v = Event::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
     let InputOutcome::Action(Action::TracesOpenDeck(row)) = app.handle_input(&v) else {
         panic!("v in a trace view opens the session's deck")
@@ -381,6 +383,7 @@ fn v_in_a_trace_view_asks_for_its_deck_and_leaves_the_view() {
     standalone_traces::open_deck(&mut app, *row);
     let a = agent(&app);
     assert!(a.trace_return.is_none(), "the read-only view is left");
+    assert!(!a.side_panel.open && !a.side_panel.focused, "the F3 side panel closes when switching to the deck");
     assert!(matches!(a.active_modal, Some(ActiveModal::Traces { .. })), "back on the traces modal, where the deck opens");
 }
 

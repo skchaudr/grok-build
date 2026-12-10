@@ -88,13 +88,27 @@ pub(super) struct LiveView {
 impl LiveView {
     /// `Some(Run | Wait)` for a session that is live, else `None`.
     pub(super) fn live_state(&self, r: &SessionRow) -> Option<RowState> {
+        self.live_state_at(r, now_ms())
+    }
+
+    /// Time-parameterized variant so tests and polls can expire fallback `Status::Active` rows past `ACTIVE_WINDOW_MS`.
+    pub(super) fn live_state_at(&self, r: &SessionRow, now: i64) -> Option<RowState> {
         match self.map.get(&r.id) {
             Some(LiveState::Prompt) => Some(RowState::Wait),
             Some(LiveState::Ended) => None,
             Some(_) => Some(RowState::Run),
             // The fold looked for this harness's process and found none.
             None if self.folded && r.host.is_none() && r.harness_pid.is_some() => None,
-            None => (r.status == Status::Active).then_some(RowState::Run),
+            None => {
+                // Re-check freshness against `now` so hookless/no-PID rows cannot stay `Run` after `ACTIVE_WINDOW_MS`.
+                let fresh = [r.mtime_ms, r.last_event_at, r.updated_at]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&at| at > 0)
+                    .max()
+                    .is_none_or(|at| now - at < xai_grok_traces::ACTIVE_WINDOW_MS);
+                (r.status == Status::Active && fresh).then_some(RowState::Run)
+            }
         }
     }
 }
@@ -1206,14 +1220,15 @@ mod tests {
 
     #[test]
     fn a_dead_process_is_done_once_the_fold_has_looked() {
-        let mut a = row("a", "/r/x", true, false, 0);
+        let now = now_ms();
+        let mut a = row("a", "/r/x", true, false, now);
         a.harness_pid = Some(42);
         let mut board = Board::new();
         assert_eq!(board.state_of(&a), RowState::Run, "before a fold, fresh receipts count");
         board.set_live([], true);
         assert_eq!(board.state_of(&a), RowState::Done);
         // A harness with no process to find keeps the receipt-age rule.
-        let b = row("b", "/r/x", true, false, 0);
+        let b = row("b", "/r/x", true, false, now);
         assert_eq!(board.state_of(&b), RowState::Run);
     }
 
@@ -1262,5 +1277,15 @@ mod tests {
         assert_eq!(keys_of(&board, &roots, &HashMap::new()), ["#Session failed", "s", "#Last call errored", "c"]);
         assert_eq!(board.state_of(&roots[1]), RowState::Err);
         assert_eq!(board.state_of(&roots[0]), RowState::Done, "a tool error alone is not a failed session");
+    }
+
+    #[test]
+    fn stale_active_fallback_expires_past_active_window() {
+        let lv = LiveView { map: HashMap::new(), folded: true };
+        let now = 1_000_000;
+        let fresh = row("fresh", "/r/x", true, false, now - 60_000);
+        assert_eq!(lv.live_state_at(&fresh, now), Some(RowState::Run));
+        let stale = row("stale", "/r/x", true, false, now - xai_grok_traces::ACTIVE_WINDOW_MS - 1);
+        assert_eq!(lv.live_state_at(&stale, now), None, "hookless Active row must expire past ACTIVE_WINDOW_MS");
     }
 }

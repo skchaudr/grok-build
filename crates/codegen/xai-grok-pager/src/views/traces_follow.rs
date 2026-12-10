@@ -919,12 +919,12 @@ impl Follow {
         if errors > 0 {
             perf.push(Span::styled(" (e)", faint));
         }
-        if let Some((i, ms)) = slow {
-            perf.push(Span::styled(format!(" · slowest {} {}", fmt_ms(ms), truncate_str(first_line(&calls[i].what), 24)), gray));
-        }
         let curve: Vec<i64> = self.data.ctx.iter().map(|(_, t)| *t).collect();
         if let Some(last) = curve.last() {
             perf.push(Span::styled(format!(" · ctx {} {}", sparkline(&curve, 16), fmt_tokens(*last)), gray));
+        }
+        if let Some((i, ms)) = slow {
+            perf.push(Span::styled(format!(" · slowest {} {}", fmt_ms(ms), truncate_str(first_line(&calls[i].what), 24)), gray));
         }
         let hook_runs: Vec<&xai_grok_traces::HookRun> = self.hooks.values().flatten().collect();
         let hook_ms: i64 = hook_runs.iter().filter_map(|r| r.ms).sum();

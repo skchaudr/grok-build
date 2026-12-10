@@ -174,15 +174,29 @@ impl Inspector {
         tabs.push(Span::styled("─".repeat((area.width as usize).saturating_sub(used)), Style::default().fg(theme.selection_border).bg(bg)));
         buf.set_line(area.x, area.y, &Line::from(tabs), area.width);
         let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
-        let lines = self.lines(body.width as usize, theme);
-        let h = body.height as usize;
+        let mut lines = self.lines(body.width as usize, theme);
+        // Pin the Timeline summary/CTX header above the tail-scrolled call rows so it stays visible.
+        let (pinned, scroll_area) = if self.screen == Screen::Timeline
+            && self.data.as_ref().is_some_and(|d| !d.calls.is_empty())
+            && body.height >= 2
+            && !lines.is_empty()
+        {
+            let head = lines.remove(0);
+            (Some(head), Rect::new(body.x, body.y + 1, body.width, body.height - 1))
+        } else {
+            (None, body)
+        };
+        if let Some(head) = pinned {
+            buf.set_line(body.x, body.y, &head, body.width);
+        }
+        let h = scroll_area.height as usize;
         let max = lines.len().saturating_sub(h);
         self.scroll = self.scroll.min(max);
         // Timeline and chat sit at the tail (newest last); files start at the top.
         let tail = self.screen != Screen::Files;
         let start = if tail { max - self.scroll } else { self.scroll };
         for (i, line) in lines.into_iter().skip(start).take(h).enumerate() {
-            buf.set_line(body.x, body.y + i as u16, &line, body.width);
+            buf.set_line(scroll_area.x, scroll_area.y + i as u16, &line, scroll_area.width);
         }
     }
 }
@@ -301,6 +315,27 @@ mod tests {
         assert_eq!(lines.len(), 3);
         let slow: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(slow.contains('*'), "the slowest call is starred: {slow}");
+    }
+
+    #[test]
+    fn timeline_header_with_ctx_stays_pinned_when_scrolled_to_tail() {
+        let mut i = Inspector::new(Screen::Timeline);
+        i.id = Some("s1".into());
+        i.data = Some(Data {
+            calls: (0..20)
+                .map(|n| CallStat { tool: "Bash".into(), what: format!("cmd-{n:02}"), duration_ms: Some(100), ..Default::default() })
+                .collect(),
+            ctx: vec![10_000, 60_000, 132_000],
+            ..Default::default()
+        });
+        let area = Rect::new(0, 0, 100, 6);
+        let mut buf = Buffer::empty(area);
+        i.render(&mut buf, area, &Theme::current());
+        let row = |y: u16| (0..100u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        let header = row(1);
+        assert!(header.contains("20 calls") && header.contains("132k"), "pinned header missing on row 1: {header}");
+        let bottom = row(5);
+        assert!(bottom.contains("cmd-19"), "tail call should still be visible at bottom: {bottom}");
     }
 
     #[test]
