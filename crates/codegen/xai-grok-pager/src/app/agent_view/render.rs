@@ -1923,7 +1923,12 @@ impl AgentView {
             status.push(
                 "dashboard",
                 Line::from(Span::styled(
-                    format!("[{}]", crate::views::welcome::logo::dashboard_label()),
+                    // A trace view is reached from Traces and goes back there: the button says so.
+                    if self.trace_return.is_some() {
+                        "[Traces]".to_string()
+                    } else {
+                        format!("[{}]", crate::views::welcome::logo::dashboard_label())
+                    },
                     hover_or(self.hit_dashboard.hovered, bg.fg(theme.gray)),
                 )),
             );
@@ -3024,7 +3029,7 @@ impl AgentView {
                 strip.height = strip.height.saturating_sub(1);
             }
             if strip.height > 0 {
-                crate::views::traces_modal::render_live_strip(buf, strip, &strip_others, &theme);
+                crate::views::traces_modal::render_live_strip(buf, strip, &strip_others, &self.trace_live_waiting(), &theme);
             }
         } else if permission_view_h > 0 {
             let perm_area = layout.prompt;

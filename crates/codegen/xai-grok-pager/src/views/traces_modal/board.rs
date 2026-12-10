@@ -20,9 +20,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
-use xai_grok_traces::{SessionRow, Status, source_label};
+use xai_grok_traces::live::LiveState;
+use xai_grok_traces::{FailKind, SessionRow, Status, fail_kind, source_label};
 
+use super::inspect::{Inspector, Screen};
 use super::summaries::Summaries;
+use super::views_popup::{ViewPrefs, ViewsPopup};
 use super::{TracesModalState, Typing, clean_name, fmt_age, now_ms};
 use crate::app::actions::Action;
 use crate::app::app_view::InputOutcome;
@@ -55,9 +58,66 @@ const VIEWS: [(View, &str); 5] = [
     (View::Harness, "Harness"),
 ];
 
+/// What a row is doing, as the table's badge says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowState {
+    /// ● its harness is working: a turn, a tool, a compaction, or a permission card.
+    Run,
+    /// ○ its harness is alive at the prompt: your turn.
+    Wait,
+    /// ✗ the session itself failed (auth, quota, model, crash).
+    Err,
+    /// ◇ ended.
+    Done,
+}
+
+impl RowState {
+    fn live(self) -> bool {
+        matches!(self, Self::Run | Self::Wait)
+    }
+}
+
+/// The live fold's answer per session id, local and remote. Until a fold has arrived, and for harnesses with no
+/// process to find, a session counts as running when its receipts or file are fresh (`Status::Active`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct LiveView {
+    map: HashMap<String, LiveState>,
+    folded: bool,
+}
+
+impl LiveView {
+    /// `Some(Run | Wait)` for a session that is live, else `None`.
+    pub(super) fn live_state(&self, r: &SessionRow) -> Option<RowState> {
+        match self.map.get(&r.id) {
+            Some(LiveState::Prompt) => Some(RowState::Wait),
+            Some(LiveState::Ended) => None,
+            Some(_) => Some(RowState::Run),
+            // The fold looked for this harness's process and found none.
+            None if self.folded && r.host.is_none() && r.harness_pid.is_some() => None,
+            None => (r.status == Status::Active).then_some(RowState::Run),
+        }
+    }
+}
+
+/// A helper session that is not worth a row: a title generator's or an empty one.
+pub(super) fn is_noise(r: &SessionRow) -> bool {
+    let name = clean_name(r);
+    let name = name.trim();
+    let helper = matches!(name, "-" | "T") || project(r.cwd.as_deref()) == "T";
+    let empty = (name.is_empty() || name.starts_with("(no prompt)")) && r.tool_count == 0;
+    helper || empty
+}
+
 pub struct Board {
     pub view: View,
-    pub compact: bool,
+    pub(super) prefs: ViewPrefs,
+    pub(super) live: LiveView,
+    /// The inspector is drawn this frame (set by `render_body`; it needs room).
+    inspector_on: bool,
+    pub(super) inspector: Inspector,
+    pub(super) popup: Option<ViewsPopup>,
+    /// Noise rows the list left out, counted at the last `items()`.
+    hidden_noise: std::cell::Cell<usize>,
     /// Key of the selected row (session id, or a `+N more` key).
     sel: Option<String>,
     scroll: usize,
@@ -73,6 +133,9 @@ pub struct Board {
     sums: Summaries,
     /// Rows of the follow deck's live strip, filled while that screen is up. `(screen y, session id)`.
     pub(super) strip_hits: Vec<(u16, String)>,
+    /// The Also live panel has the keyboard (`L`), and which agent it highlights.
+    pub(super) strip_focus: bool,
+    pub(super) strip_sel: usize,
 }
 
 #[derive(Clone)]
@@ -91,10 +154,6 @@ impl It {
             It::Head(..) => None,
         }
     }
-}
-
-fn running(r: &SessionRow) -> bool {
-    r.status == Status::Active
 }
 
 /// The repository a session ran in: its folder's name, with worktrees folded into their repository.
@@ -140,7 +199,12 @@ impl Board {
     pub fn new() -> Self {
         Self {
             view: View::Live,
-            compact: false,
+            prefs: ViewPrefs::default(),
+            live: LiveView::default(),
+            inspector_on: false,
+            inspector: Inspector::new(Screen::Timeline),
+            popup: None,
+            hidden_noise: std::cell::Cell::new(0),
             sel: None,
             scroll: 0,
             open: HashSet::new(),
@@ -151,7 +215,42 @@ impl Board {
             active_at: None,
             sums: Summaries::load(),
             strip_hits: Vec::new(),
+            strip_focus: false,
+            strip_sel: 0,
         }
+    }
+
+    /// Apply saved view choices (`[ui] traces_views`).
+    pub(super) fn set_prefs(&mut self, prefs: ViewPrefs) {
+        self.prefs = prefs;
+        self.inspector.screen = prefs.screen;
+    }
+
+    /// Take the live fold's rows. True when the answer changed.
+    pub(super) fn set_live(&mut self, rows: impl IntoIterator<Item = (String, LiveState)>, folded: bool) -> bool {
+        let next = LiveView { map: rows.into_iter().collect(), folded };
+        let changed = next.folded != self.live.folded || next.map != self.live.map;
+        self.live = next;
+        changed
+    }
+
+    pub(super) fn state_of(&self, r: &SessionRow) -> RowState {
+        if let Some(s) = self.live.live_state(r) {
+            s
+        } else if fail_kind(r) == Some(FailKind::Session) {
+            RowState::Err
+        } else {
+            RowState::Done
+        }
+    }
+
+    fn is_live(&self, r: &SessionRow) -> bool {
+        self.live.live_state(r).is_some()
+    }
+
+    /// Rows are one line each: asked for, or the inspector needs the height.
+    fn tight(&self) -> bool {
+        self.prefs.compact || self.inspector_on
     }
 
     /// The list returns to this session when follow closes.
@@ -177,7 +276,7 @@ impl Board {
         redraw |= self.sums.poll();
         self.sums.want(state_rows);
         // The spinner on running rows turns once a poll.
-        redraw | state_rows.iter().any(running)
+        redraw | state_rows.iter().any(|r| self.is_live(r))
     }
 
     fn active_of(&self, r: &SessionRow) -> Option<i64> {
@@ -189,7 +288,7 @@ impl Board {
         let all = kids.get(&r.id).map(Vec::as_slice).unwrap_or(&[]);
         if self.open.contains(&r.id) {
             let mut v: Vec<&SessionRow> = all.iter().collect();
-            v.sort_by_key(|k| (!running(k), -last_at(k)));
+            v.sort_by_key(|k| (!self.is_live(k), -last_at(k)));
             let cap = if self.more.contains(&format!("kids:{}", r.id)) { usize::MAX } else { KIDS };
             let hidden = v.len().saturating_sub(cap);
             v.truncate(cap);
@@ -198,7 +297,7 @@ impl Board {
         if self.shut.contains(&r.id) {
             return (Vec::new(), 0);
         }
-        (all.iter().filter(|k| running(k)).collect(), 0)
+        (all.iter().filter(|k| self.is_live(k)).collect(), 0)
     }
 
     fn push_row(&self, out: &mut Vec<It>, r: &SessionRow, kids: &HashMap<String, Vec<SessionRow>>) {
@@ -231,15 +330,37 @@ impl Board {
         }
     }
 
+    /// Roots that count as live: running or waiting themselves, or with a live subagent.
+    fn live_root(&self, r: &SessionRow, kids: &HashMap<String, Vec<SessionRow>>) -> bool {
+        self.is_live(r) || kids.get(&r.id).is_some_and(|k| k.iter().any(|k| self.is_live(k)))
+    }
+
+    /// Roots with the noise left out unless asked for. Live ones always stay.
+    fn visible_roots<'a>(&self, roots: &'a [SessionRow], kids: &HashMap<String, Vec<SessionRow>>) -> Vec<&'a SessionRow> {
+        let mut hidden = 0;
+        let out = roots
+            .iter()
+            .filter(|r| {
+                let keep = self.prefs.noise || self.live_root(r, kids) || !is_noise(r);
+                hidden += usize::from(!keep);
+                keep
+            })
+            .collect();
+        self.hidden_noise.set(hidden);
+        out
+    }
+
     fn items(&self, roots: &[SessionRow], kids: &HashMap<String, Vec<SessionRow>>) -> Vec<It> {
         let mut out = Vec::new();
-        let live = |r: &SessionRow| running(r) || kids.get(&r.id).is_some_and(|k| k.iter().any(running));
-        let mut by_recent: Vec<&SessionRow> = roots.iter().collect();
+        let live = |r: &SessionRow| self.live_root(r, kids);
+        let mut by_recent: Vec<&SessionRow> = self.visible_roots(roots, kids);
         by_recent.sort_by_key(|r| -last_at(r));
         match self.view {
             View::Live => {
-                let now: Vec<&SessionRow> = by_recent.iter().copied().filter(|r| live(r)).collect();
-                self.group(&mut out, "Running", &now, kids, usize::MAX);
+                let mut now: Vec<&SessionRow> = by_recent.iter().copied().filter(|r| live(r)).collect();
+                // Working first, then the ones waiting on you.
+                now.sort_by_key(|r| (self.state_of(r) != RowState::Run, -last_at(r)));
+                self.group(&mut out, "Live", &now, kids, usize::MAX);
                 for day in ["Today", "Yesterday", "This week", "Earlier"] {
                     let rows: Vec<&SessionRow> = by_recent.iter().copied().filter(|r| !live(r) && day_bucket(last_at(r)) == day).collect();
                     let cap = if day == "Today" { usize::MAX } else { GROUP * 2 };
@@ -252,17 +373,26 @@ impl Board {
                 self.group(&mut out, "Most active time", &rows, kids, 30);
             }
             View::Failed => {
-                let mut rows: Vec<&SessionRow> = roots.iter().chain(kids.values().flatten()).filter(|r| r.failed).collect();
+                let mut rows: Vec<&SessionRow> =
+                    roots.iter().chain(kids.values().flatten()).filter(|r| fail_kind(r).is_some()).collect();
                 rows.sort_by_key(|r| -last_at(r));
                 rows.dedup_by(|a, b| a.id == b.id);
-                out.push(It::Head("Failed".into(), rows.len()));
-                let cap = if self.more.contains("group:Failed") { usize::MAX } else { 40 };
-                for r in rows.iter().take(cap) {
-                    let parent = r.parent_id.clone();
-                    out.push(It::Row { row: (*r).clone(), depth: 0, last: false, kids: kids.get(&r.id).map_or(0, Vec::len), parent, gap: true });
-                }
-                if rows.len() > cap {
-                    out.push(It::More { key: "group:Failed".into(), hidden: rows.len() - cap, depth: 0, gap: true });
+                // The session failing is not the same as its last tool call erroring.
+                for (label, kind) in [("Session failed", FailKind::Session), ("Last call errored", FailKind::LastCall)] {
+                    let group: Vec<&SessionRow> = rows.iter().copied().filter(|r| fail_kind(r) == Some(kind)).collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+                    out.push(It::Head(label.into(), group.len()));
+                    let key = format!("group:{label}");
+                    let cap = if self.more.contains(&key) { usize::MAX } else { 40 };
+                    for r in group.iter().take(cap) {
+                        let parent = r.parent_id.clone();
+                        out.push(It::Row { row: (*r).clone(), depth: 0, last: false, kids: kids.get(&r.id).map_or(0, Vec::len), parent, gap: true });
+                    }
+                    if group.len() > cap {
+                        out.push(It::More { key, hidden: group.len() - cap, depth: 0, gap: true });
+                    }
                 }
             }
             View::Projects | View::Harness => {
@@ -288,10 +418,10 @@ impl Board {
 
     /// Lines each item takes, its spacing included.
     fn height(&self, it: &It) -> usize {
-        let gap = |g: bool| usize::from(g && !self.compact);
+        let gap = |g: bool| usize::from(g && !self.tight());
         match it {
             It::Head(..) => 2,
-            It::Row { depth: 0, gap: g, .. } if !self.compact => 2 + gap(*g),
+            It::Row { depth: 0, gap: g, .. } if !self.tight() => 2 + gap(*g),
             It::Row { gap: g, .. } | It::More { gap: g, .. } => 1 + gap(*g),
         }
     }
@@ -379,6 +509,16 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
         }
         _ => {}
     }
+    if let Some(b) = state.board.as_mut()
+        && let Some(mut popup) = b.popup.take()
+    {
+        let (out, close) = popup.key(key, &mut b.prefs);
+        b.inspector.screen = b.prefs.screen;
+        if !close {
+            b.popup = Some(popup);
+        }
+        return out;
+    }
     let items = state.board.as_mut().expect("board").items(&state.shown_roots, &state.shown_children);
     let selected = match state.board.as_ref().expect("board").selected(&items) {
         Some(It::Row { row, .. }) => Some(row.clone()),
@@ -406,7 +546,22 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
             b.view = VIEWS[c as usize - '1' as usize].0;
             b.scroll = 0;
         }
-        KeyCode::Char('c') => b.compact = !b.compact,
+        KeyCode::Char('c') => b.prefs.compact = !b.prefs.compact,
+        KeyCode::Char('n') => b.prefs.noise = !b.prefs.noise,
+        KeyCode::Char('i') => b.prefs.inspector = !b.prefs.inspector,
+        KeyCode::Char(c @ ('t' | 'm' | 'a')) => {
+            // Each swaps the lower pane's screen, and shows the pane if it was hidden.
+            b.inspector.screen = match c {
+                't' => Screen::Timeline,
+                'm' => Screen::Chat,
+                _ => Screen::Files,
+            };
+            b.prefs.screen = b.inspector.screen;
+            b.prefs.inspector = true;
+        }
+        KeyCode::Char('[') => b.inspector.scroll_by(3),
+        KeyCode::Char(']') => b.inspector.scroll_by(-3),
+        KeyCode::Char('V') => b.popup = Some(ViewsPopup::new(b.prefs)),
         KeyCode::Char('f') => match b.selected(&items).cloned() {
             Some(It::Row { row, .. }) => return follow_row(state, row),
             _ => return InputOutcome::Unchanged,
@@ -515,6 +670,10 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
     render_body(buf, area, state);
     if state.help {
         super::help::render_help(buf, area, "Traces keys", &super::help::board_hints(), &Theme::current());
+    } else if let Some(b) = state.board.as_ref()
+        && let Some(p) = &b.popup
+    {
+        p.render(buf, area, &b.prefs, &Theme::current());
     }
 }
 
@@ -528,11 +687,9 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
         return;
     }
     let now = now_ms();
-    let items = state.board.as_mut().expect("board").items(&state.shown_roots, &state.shown_children);
     // Content sits two columns in, as the Dashboard's does.
     let x = area.x + 2;
     let w = area.width.saturating_sub(4);
-    render_header(buf, Rect::new(x, area.y, w, 1), state, &theme);
     // The row under the tabs holds the search while one is typed or kept.
     if state.typing == Typing::Ledger || !state.query.is_empty() {
         let (text, style) = if state.typing == Typing::Ledger {
@@ -546,7 +703,18 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
     let footer_y = area.y + area.height - 1;
     let status = state.status_line().or_else(|| state.scanning.then(|| "indexing…".to_string()));
     let status_h = u16::from(status.is_some());
-    let list = Rect::new(x, area.y + 2, w, area.height.saturating_sub(3 + status_h));
+    let full = Rect::new(x, area.y + 2, w, area.height.saturating_sub(3 + status_h));
+    // Table over inspector: the inspector needs room to be worth it.
+    let want_inspector = state.board.as_ref().is_some_and(|b| b.prefs.inspector) && full.height >= 20;
+    let (list, lower) = if want_inspector {
+        let top = (full.height * 45 / 100).max(8);
+        (Rect { height: top, ..full }, Some(Rect::new(full.x, full.y + top, full.width, full.height - top)))
+    } else {
+        (full, None)
+    };
+    state.board.as_mut().expect("board").inspector_on = lower.is_some();
+    let items = state.board.as_mut().expect("board").items(&state.shown_roots, &state.shown_children);
+    render_header(buf, Rect::new(x, area.y, w, 1), state, &theme);
     if let Some(msg) = status {
         let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
         buf.set_line(x, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
@@ -560,10 +728,29 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
             _ => None,
         })
         .collect();
+    let selected_row = state
+        .board
+        .as_ref()
+        .and_then(|b| match b.selected(&items) {
+            Some(It::Row { row, .. }) => Some(row.clone()),
+            _ => None,
+        });
+    let db = state.index.as_ref().map(|i| i.db_path().to_path_buf());
     let b = state.board.as_mut().expect("board");
+    if let Some(lower) = lower {
+        match &selected_row {
+            Some(row) => {
+                let running = b.is_live(row);
+                b.inspector.follow(&row.id, running, row.host.is_some(), db.as_deref());
+                b.inspector.render(buf, lower, &theme);
+            }
+            None => b.inspector.render_empty(buf, lower, &theme),
+        }
+    }
     if items.is_empty() {
         let msg = match b.view {
             View::Failed => "No failed sessions.",
+            View::Live if b.hidden_noise.get() > 0 => "Nothing live. n shows the helper sessions left out.",
             _ if state.scanning => "Indexing sessions…",
             _ => "No sessions yet.",
         };
@@ -599,7 +786,7 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
         match it {
             It::Head(label, n) => {
                 // Comfortable rows end in a blank line already; compact ones get it above the header instead.
-                let y = y0 + isize::from(b.compact && i > 0);
+                let y = y0 + isize::from(b.tight() && i > 0);
                 if y >= list.y as isize && y < (list.y + list.height) as isize {
                     head(buf, x, y as u16, w, label, *n, &theme);
                 }
@@ -664,28 +851,27 @@ fn head(buf: &mut Buffer, x: u16, y: u16, w: u16, label: &str, n: usize, theme: 
     buf.set_line(x, y, &line, w);
 }
 
-/// Icon and its color: running spins, failed and finished are filled, idle is hollow (the Dashboard's set).
-fn icon(row: &SessionRow, theme: &Theme) -> (&'static str, ratatui::style::Color) {
-    if running(row) {
-        let frames = crate::glyphs::dot_spinner_frames();
-        let i = (now_ms() / 1000) as usize % frames.len().max(1);
-        (frames.get(i).copied().unwrap_or("●"), theme.accent_running)
-    } else if row.failed {
-        (crate::glyphs::diamond_filled(), theme.accent_error)
-    } else if row.parent_id.is_some() {
-        (crate::glyphs::diamond_filled(), theme.accent_success)
-    } else {
-        (crate::glyphs::diamond_hollow(), theme.gray_dim)
+/// The badge: glyph, its word, its color. Static, so a poll does not redraw the glyph.
+fn badge(state: RowState, theme: &Theme) -> (&'static str, &'static str, ratatui::style::Color) {
+    match state {
+        RowState::Run => ("●", "Run", theme.accent_running),
+        RowState::Wait => ("○", "Wait", theme.accent_tool),
+        RowState::Err => ("✗", "Err", theme.accent_error),
+        RowState::Done => ("◇", "Done", theme.gray_dim),
     }
 }
 
 /// `Running Bash: cargo build`, from the index's last meaningful event.
-fn doing(row: &SessionRow) -> Option<String> {
+fn doing(row: &SessionRow, state: RowState) -> Option<String> {
     let now = row.now.as_deref()?.trim();
     if now.is_empty() {
         return None;
     }
-    Some(if running(row) { format!("▸ {now}") } else { now.to_string() })
+    Some(match state {
+        RowState::Run => format!("▸ {now}"),
+        RowState::Done if fail_kind(row) == Some(FailKind::LastCall) => format!("last call ✗ · {now}"),
+        _ => now.to_string(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -702,55 +888,43 @@ fn row_lines(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let w = w.saturating_sub(1) as usize;
-    let (glyph, color) = icon(row, theme);
+    let state = b.state_of(row);
+    let (glyph, word, color) = badge(state, theme);
     let title = clean_name(row);
-    let age = if running(row) { "now".to_string() } else { fmt_age(now - last_at(row)) };
+    let age = if state.live() { "now".to_string() } else { fmt_age(now - last_at(row)) };
+    let summary = if state.live() { doing(row, state) } else { b.sums.get(row).or_else(|| doing(row, state)) };
+    let title_style = Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
+    let dim = theme.dim();
+    let lead = if depth > 0 { format!("   {} ", if last { "└" } else { "├" }) } else { " ".to_string() };
+    if b.tight() || depth > 0 {
+        return vec![table_line(b, row, depth, owner, &lead, (glyph, word, color), &title, summary.as_deref(), &age, w, theme)];
+    }
     let mut meta: Vec<String> = Vec::new();
     if let Some(h) = &row.host {
         meta.push(h.clone());
     }
-    if depth == 0 {
-        meta.push(source_label(&row.source).to_string());
-        meta.extend(owner.map(str::to_string));
-        if b.view != View::Projects {
-            meta.push(project(row.cwd.as_deref()));
-        }
-    } else if let Some(t) = row.agent_type.as_deref().filter(|t| !t.is_empty() && *t != "general-purpose") {
-        meta.push(t.to_string());
+    meta.push(source_label(&row.source).to_string());
+    meta.extend(owner.map(str::to_string));
+    if b.view != View::Projects {
+        meta.push(project(row.cwd.as_deref()));
     }
     if let Some(a) = b.active_of(row) {
         meta.push(active_label(a));
     }
-    let meta = meta.join(" · ");
-    let right = format!("{meta}  {age}");
-    let summary = if running(row) { doing(row) } else { b.sums.get(row).or_else(|| doing(row)) };
-    let title_style = Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
-    let dim = theme.dim();
-    let lead = if depth > 0 { format!("   {} ", if last { "└" } else { "├" }) } else { " ".to_string() };
+    let right = format!("{}  {age}", meta.join(" · "));
     let lead_w = lead.width() + glyph.width() + 1;
     let right_w = right.width();
     // Narrow: the meta gives way to the title, the age stays.
     let (right, right_w) = if lead_w + 12 + right_w + 2 > w { (format!("  {age}"), age.width() + 2) } else { (right, right_w) };
     let room = w.saturating_sub(lead_w + right_w + 1);
     let mut first = vec![Span::styled(lead, dim), Span::styled(format!("{glyph} "), Style::default().fg(color))];
-    let one_line = depth > 0 || b.compact;
-    if one_line {
-        let (t, _) = split_at_width(&title, room);
-        let tw = t.width();
-        first.push(Span::styled(t, title_style));
-        let left = room.saturating_sub(tw + 3);
-        if let Some(s) = summary.as_deref().filter(|_| left > 6) {
-            first.push(Span::styled(format!(" — {}", split_at_width(s, left).0), dim));
-        }
-    } else {
-        let (t, _) = split_at_width(&title, room);
-        first.push(Span::styled(t, title_style));
-    }
+    let (t, _) = split_at_width(&title, room);
+    first.push(Span::styled(t, title_style));
     let used: usize = first.iter().map(|s| s.content.width()).sum();
     first.push(Span::raw(" ".repeat(w.saturating_sub(used + right_w))));
     first.push(Span::styled(right, dim));
     let mut lines = vec![Line::from(first)];
-    if !one_line {
+    {
         let mut second = String::new();
         if let Some(p) = parent_name {
             second.push_str(&format!("in {p} · "));
@@ -778,6 +952,70 @@ fn row_lines(
         ]));
     }
     lines
+}
+
+/// One scannable line: `badge | title — summary | harness | project | age`. Columns drop out from the right as it narrows.
+#[allow(clippy::too_many_arguments)]
+fn table_line(
+    b: &Board,
+    row: &SessionRow,
+    depth: u8,
+    owner: Option<&'static str>,
+    lead: &str,
+    badge: (&'static str, &'static str, ratatui::style::Color),
+    title: &str,
+    summary: Option<&str>,
+    age: &str,
+    w: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let dim = theme.dim();
+    let (glyph, word, color) = badge;
+    let tag = format!("{glyph} {word:<4} ");
+    let harness = if depth > 0 {
+        row.agent_type.clone().filter(|t| !t.is_empty() && t != "general-purpose").unwrap_or_else(|| "subagent".into())
+    } else {
+        let mut h = source_label(&row.source).to_string();
+        h.extend(owner.map(|o| format!(" {o}")));
+        if let Some(host) = &row.host {
+            h = format!("{host}:{h}");
+        }
+        h
+    };
+    let project = if depth > 0 || b.view == View::Projects { String::new() } else { project(row.cwd.as_deref()) };
+    let active = b.active_of(row).map(active_label).unwrap_or_default();
+    let age = if active.is_empty() { age.to_string() } else { format!("{active}/{age}") };
+    // Fixed columns, widest first to go.
+    let (hw, pw, aw) = (9usize, 14usize, 9usize);
+    let base = lead.width() + tag.width() + aw + 2;
+    let show_h = w >= base + 28 + hw;
+    let show_p = show_h && w >= base + 28 + hw + pw && !project.is_empty();
+    let cols = 2 * usize::from(show_h) + usize::from(show_h) * hw + usize::from(show_p) * (pw + 2);
+    let room = w.saturating_sub(base + cols);
+    let (t, _) = split_at_width(title, room);
+    let tw = t.width();
+    let mut spans = vec![
+        Span::styled(lead.to_string(), dim),
+        Span::styled(tag, Style::default().fg(color)),
+        Span::styled(t, Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() })),
+    ];
+    let mut used = tw;
+    if let Some(s) = summary
+        && room > tw + 8
+    {
+        let (s, _) = split_at_width(s, room - tw - 3);
+        used += 3 + s.width();
+        spans.push(Span::styled(format!(" — {s}"), dim));
+    }
+    spans.push(Span::raw(" ".repeat(room.saturating_sub(used))));
+    if show_h {
+        spans.push(Span::styled(format!("  {:<hw$}", split_at_width(&harness, hw).0), dim));
+    }
+    if show_p {
+        spans.push(Span::styled(format!("  {:<pw$}", split_at_width(&project, pw).0), dim));
+    }
+    spans.push(Span::styled(format!("  {age:>aw$}"), dim));
+    Line::from(spans)
 }
 
 /// The first `w` columns of `s` on one line (`…` when cut), and whether it was cut.
@@ -815,11 +1053,13 @@ fn render_header(buf: &mut Buffer, area: Rect, state: &TracesModalState, theme: 
     }
     let left = Line::from(spans);
     let all: Vec<&SessionRow> = state.shown_roots.iter().chain(state.shown_children.values().flatten()).collect();
-    let run = all.iter().filter(|r| running(r)).count();
+    // The same predicate as the Live section's head: roots that are live or have a live subagent.
+    let live_roots: Vec<&SessionRow> = state.shown_roots.iter().filter(|r| b.live_root(r, &state.shown_children)).collect();
+    let run = live_roots.iter().filter(|r| b.state_of(r) != RowState::Wait).count();
+    let wait = live_roots.len() - run;
+    let subs = state.shown_children.values().flatten().filter(|k| b.is_live(k)).count();
     let today = state.shown_roots.iter().filter(|r| day_bucket(last_at(r)) == "Today").count();
-    let failed = all.iter().filter(|r| r.failed && day_bucket(last_at(r)) == "Today").count();
-    let frames = crate::glyphs::dot_spinner_frames();
-    let spin = frames.get((now_ms() / 1000) as usize % frames.len().max(1)).copied().unwrap_or("●");
+    let failed = all.iter().filter(|r| fail_kind(r) == Some(FailKind::Session) && day_bucket(last_at(r)) == "Today").count();
     let mut chips: Vec<Span> = Vec::new();
     let mut chip = |glyph: &'static str, color, n: usize, label: &str| {
         if !chips.is_empty() {
@@ -828,10 +1068,20 @@ fn render_header(buf: &mut Buffer, area: Rect, state: &TracesModalState, theme: 
         chips.push(Span::styled(format!("{glyph} "), Style::default().fg(color).bg(bg)));
         chips.push(Span::styled(format!("{n} {label}"), theme.dim().bg(bg)));
     };
-    chip(spin, theme.accent_running, run, "running");
+    chip("●", theme.accent_running, run, "running");
+    if wait > 0 {
+        chip("○", theme.accent_tool, wait, "waiting");
+    }
+    if subs > 0 {
+        chip("└", theme.gray_dim, subs, if subs == 1 { "subagent" } else { "subagents" });
+    }
     chip(crate::glyphs::diamond_hollow(), theme.gray_dim, today, "today");
     if failed > 0 {
-        chip(crate::glyphs::diamond_filled(), theme.accent_error, failed, "failed today");
+        chip("✗", theme.accent_error, failed, "failed today");
+    }
+    let hidden = b.hidden_noise.get();
+    if hidden > 0 {
+        chip("·", theme.gray_dim, hidden, "hidden (n)");
     }
     let right = Line::from(chips);
     buf.set_line(area.x, area.y, &left, area.width);
@@ -886,7 +1136,7 @@ mod tests {
             It::Head(l, _) => format!("#{l}"),
             other => other.key().unwrap_or_default(),
         }).collect();
-        assert_eq!(keys, ["#Running", "b", "b2", "#Today", "a"], "only the running subagent shows under its running parent");
+        assert_eq!(keys, ["#Live", "b", "b2", "#Today", "a"], "only the running subagent shows under its running parent");
         board.open.insert("b".into());
         let keys: Vec<String> = board.items(&roots, &kids).iter().filter_map(It::key).collect();
         assert_eq!(keys, ["b", "b2", "b1", "a"], "e shows every subagent, running first");
@@ -914,5 +1164,92 @@ mod tests {
         assert!(enter_follows(&live));
         assert!(!enter_follows(&ended));
         assert!(!enter_follows(&remote));
+    }
+
+    fn keys_of(board: &Board, roots: &[SessionRow], kids: &HashMap<String, Vec<SessionRow>>) -> Vec<String> {
+        board
+            .items(roots, kids)
+            .iter()
+            .map(|i| match i {
+                It::Head(l, _) => format!("#{l}"),
+                other => other.key().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_at_its_prompt_stays_live_as_wait() {
+        let now = now_ms();
+        // Its receipts are old (Completed), but the fold found its process alive at the prompt.
+        let mut a = row("a", "/r/x", false, false, now - 3_600_000);
+        a.harness_pid = Some(42);
+        let mut b = row("b", "/r/y", true, false, now);
+        b.harness_pid = Some(43);
+        let mut board = Board::new();
+        board.set_live([("a".into(), LiveState::Prompt), ("b".into(), LiveState::Working)], true);
+        assert_eq!(board.state_of(&a), RowState::Wait);
+        assert_eq!(board.state_of(&b), RowState::Run);
+        let roots = vec![a, b];
+        assert_eq!(keys_of(&board, &roots, &HashMap::new()), ["#Live", "b", "a"], "working first, then your turn");
+    }
+
+    #[test]
+    fn a_dead_process_is_done_once_the_fold_has_looked() {
+        let mut a = row("a", "/r/x", true, false, 0);
+        a.harness_pid = Some(42);
+        let mut board = Board::new();
+        assert_eq!(board.state_of(&a), RowState::Run, "before a fold, fresh receipts count");
+        board.set_live([], true);
+        assert_eq!(board.state_of(&a), RowState::Done);
+        // A harness with no process to find keeps the receipt-age rule.
+        let b = row("b", "/r/x", true, false, 0);
+        assert_eq!(board.state_of(&b), RowState::Run);
+    }
+
+    #[test]
+    fn noise_rows_hide_until_asked_for_and_are_counted() {
+        let now = now_ms();
+        let mut title_gen = row("g", "/r/x", false, false, now);
+        title_gen.title = "-".into();
+        let mut empty = row("e", "/r/x", false, false, now);
+        empty.title = "(no prompt) · x".into();
+        let real = row("r", "/r/x", false, false, now);
+        let roots = vec![title_gen, empty, real];
+        let mut board = Board::new();
+        assert_eq!(keys_of(&board, &roots, &HashMap::new()), ["#Today", "r"]);
+        assert_eq!(board.hidden_noise.get(), 2);
+        board.prefs.noise = true;
+        assert_eq!(keys_of(&board, &roots, &HashMap::new()).len(), 4);
+    }
+
+    #[test]
+    fn the_header_count_matches_the_live_section_with_a_running_subagent() {
+        let now = now_ms();
+        let roots = vec![row("p", "/r/x", true, false, now)];
+        let mut k = row("k", "/r/x", true, false, now);
+        k.parent_id = Some("p".into());
+        let kids = HashMap::from([("p".to_string(), vec![k])]);
+        let mut state = TracesModalState::open(None);
+        state.set_shown_for_test(roots, kids);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 1));
+        render_header(&mut buf, Rect::new(0, 0, 120, 1), &state, &Theme::current());
+        let text: String = (0..120).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(text.contains("1 running") && text.contains("1 subagent"), "{text}");
+        assert!(!text.contains("2 running"), "the subagent is counted apart, not as a second running session: {text}");
+    }
+
+    #[test]
+    fn failed_view_splits_session_failures_from_a_last_call_that_errored() {
+        let now = now_ms();
+        let mut session = row("s", "/r/x", false, true, now);
+        session.now = Some("You've hit your Fable limit".into());
+        let mut call = row("c", "/r/x", false, true, now - 10);
+        call.now = Some("Bash: cargo build".into());
+        let roots = vec![call, session];
+        let mut board = Board::new();
+        board.view = View::Failed;
+        assert_eq!(keys_of(&board, &roots, &HashMap::new()), ["#Session failed", "s", "#Last call errored", "c"]);
+        assert_eq!(board.state_of(&roots[1]), RowState::Err);
+        assert_eq!(board.state_of(&roots[0]), RowState::Done, "a tool error alone is not a failed session");
     }
 }

@@ -169,6 +169,7 @@ pub fn session_to_json(s: &SessionRow) -> Value {
         "now": s.now, "last_event_at": s.last_event_at, "children": s.children, "failed": s.failed,
         "native_id": s.native_id, "mtime_ms": s.mtime_ms, "harness_pid": s.harness_pid, "harness_start": s.harness_start,
         "context_tokens": s.context_tokens, "context_window": s.context_window, "via": s.via, "pane": s.pane,
+        "last_receipt_event": s.last_receipt_event,
     })
 }
 
@@ -218,6 +219,7 @@ pub fn session_from_json(v: &Value) -> Option<SessionRow> {
         context_window: i64_of(v, "context_window"),
         via: str_of(v, "via"),
         pane: str_of(v, "pane"),
+        last_receipt_event: str_of(v, "last_receipt_event"),
     })
 }
 

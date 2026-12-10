@@ -1664,6 +1664,16 @@ fn resolve_theme_canonical(value: &str) -> Option<String> {
     crate::theme::canonical_name(value).map(str::to_owned)
 }
 
+/// Keep and save the traces board's view choices.
+pub(in crate::app::dispatch) fn set_traces_views(app: &mut AppView, value: String) -> Vec<Effect> {
+    let prev = std::mem::replace(&mut app.current_ui.traces_views, value.clone());
+    vec![Effect::PersistSetting {
+        key: "traces_views",
+        value: crate::settings::SettingValue::String(value),
+        rollback_value: crate::settings::SettingValue::String(prev),
+    }]
+}
+
 /// State + cache + persist for `theme` commits.
 
 pub(in crate::app::dispatch) fn set_theme(app: &mut AppView, new: String) -> Vec<Effect> {

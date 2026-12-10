@@ -1852,6 +1852,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "traces_views" => {
+            let SettingValue::String(s) = value else {
+                return Err(kind_mismatch("traces_views", "String", &value));
+            };
+            xai_grok_shell::util::config::set_traces_views(s)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "traces_ask_model" => {
             let SettingValue::String(s) = value else {
                 return Err(kind_mismatch("traces_ask_model", "String", &value));

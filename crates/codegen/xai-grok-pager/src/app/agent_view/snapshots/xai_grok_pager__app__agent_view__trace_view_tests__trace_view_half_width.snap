@@ -2,7 +2,7 @@
 source: crates/codegen/xai-grok-pager/src/app/agent_view/trace_view_tests.rs
 expression: "draw(app.agents.get_mut(&id).unwrap(), 50)"
 ---
-  /work/demo                         [Dashboard]
+  /work/demo                            [Traces]
 
 
      ❯ Find where the parser       <time>

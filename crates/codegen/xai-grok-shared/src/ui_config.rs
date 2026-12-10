@@ -191,6 +191,9 @@ pub struct UiConfig {
     /// Model for the traces F3 Ask (librarian) session. Empty = the default model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub traces_ask_model: String,
+    /// The traces board's view choices, a comma list (`compact,noise,no-inspector,no-strip,screen=files`). Empty = defaults.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub traces_views: String,
     /// Auto session-recap when returning from away. `None` = on (default).
     /// Manual `/recap` still follows agent capability (`sessionRecap`); this only
     /// gates the automatic return-from-away path. Written by F2 settings.
@@ -559,6 +562,7 @@ impl Default for UiConfig {
             btw_model_2: String::new(),
             btw_model_3: String::new(),
             traces_ask_model: String::new(),
+            traces_views: String::new(),
             session_recap: None,
             recap_mermaid: None,
             progress_bar: None,

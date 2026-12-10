@@ -325,9 +325,9 @@ impl TracesModalState {
         }
     }
 
-    /// Live mode's share of the 1s poll: take a finished fold, start the next, collect remote answers.
-    /// Always true: ages move every second.
-    pub(super) fn poll_live_screen(&mut self, now_ms: i64) -> bool {
+    /// The local fold's share of the 1s poll: take a finished fold, start the next. True when a fold was applied.
+    pub(super) fn poll_fold(&mut self, now_ms: i64) -> bool {
+        let mut applied = false;
         if self.live_inflight
             && let Some(w) = &self.live_worker
         {
@@ -336,6 +336,7 @@ impl TracesModalState {
                     self.live_inflight = false;
                     if f.generation == self.live_gen {
                         self.apply_fold(f);
+                        applied = true;
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -347,6 +348,13 @@ impl TracesModalState {
             }
         }
         self.kick_fold(now_ms);
+        applied
+    }
+
+    /// Live mode's share of the 1s poll: the fold, and the remote answers.
+    /// Always true: ages move every second.
+    pub(super) fn poll_live_screen(&mut self, now_ms: i64) -> bool {
+        self.poll_fold(now_ms);
         self.poll_remote_live();
         true
     }

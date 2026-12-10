@@ -289,7 +289,19 @@ pub fn clean_name(s: &SessionRow) -> String {
         let dir = s.cwd.as_deref().and_then(|c| c.trim_end_matches('/').rsplit('/').next()).filter(|d| !d.is_empty());
         t = format!("{} session", dir.unwrap_or(source_label(&s.source)));
     }
+    // A subagent with no name of its own: its type, else a short id, never the whole uuid.
+    if looks_like_uuid(&t) || (s.parent_id.is_some() && (t.is_empty() || t == s.id)) {
+        let id = s.id.rsplit(':').next().unwrap_or(&s.id);
+        t = match s.agent_type.as_deref().filter(|a| !a.is_empty()) {
+            Some(a) => format!("{a} · {}", id.chars().take(8).collect::<String>()),
+            None => format!("subagent {}", id.chars().take(8).collect::<String>()),
+        };
+    }
     t
+}
+
+fn looks_like_uuid(t: &str) -> bool {
+    t.len() == 36 && t.matches('-').count() == 4 && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 /// ● running, ✗ failed, ✓ done, ○ idle.

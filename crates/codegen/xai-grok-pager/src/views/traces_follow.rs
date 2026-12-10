@@ -101,7 +101,8 @@ impl Agent {
             _ if root => "root".to_string(),
             (Some(l), _) if !l.is_empty() => l.clone(),
             (_, Some(m)) => short_model(m),
-            _ => self.id.clone(),
+            // Never the whole id: it reads as noise beside a name.
+            _ => format!("subagent {}", self.id.chars().take(8).collect::<String>()),
         }
     }
 }

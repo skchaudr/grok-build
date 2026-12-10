@@ -232,6 +232,9 @@ impl AgentView {
                     ));
                 }
                 if self.hit_dashboard.contains(mouse.column, mouse.row) {
+                    if self.trace_return.is_some() {
+                        return InputOutcome::Action(Action::TracesLeaveView);
+                    }
                     return InputOutcome::Action(if self.in_dashboard_overlay {
                         Action::DashboardOverlayExit
                     } else {

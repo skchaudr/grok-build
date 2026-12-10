@@ -31,6 +31,11 @@ impl AgentView {
         }
     }
 
+    /// Which of the strip's sessions wait at their prompt.
+    pub(crate) fn trace_live_waiting(&self) -> std::collections::HashSet<String> {
+        self.parked_traces().map(|s| s.waiting_ids()).unwrap_or_default()
+    }
+
     /// The running session on this machine Tab (Shift+Tab with `back`) moves to.
     pub(crate) fn trace_next_live(&self, back: bool) -> Option<SessionRow> {
         self.parked_traces()?.next_live(&self.trace_session_id()?, back)

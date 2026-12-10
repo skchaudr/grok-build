@@ -539,3 +539,22 @@ fn nested_subagent_keeps_the_parent_header_and_routes_like_it() {
         InputOutcome::Action(Action::DashboardOverlayExit)
     ));
 }
+
+/// A trace view's header button goes back to Traces, and says so rather than `[Dashboard]`.
+#[test]
+fn a_trace_view_header_offers_traces_not_the_dashboard() {
+    let _theme = crate::theme::cache::pin_theme();
+    let registry = ActionRegistry::defaults();
+    let mut agent = agent_at(120);
+    agent.trace_return = Some(crate::views::modal::ActiveModal::Traces {
+        state: Box::new(crate::views::traces_modal::TracesModalState::open(None)),
+    });
+    let buf = draw(&mut agent, &registry, false, OverlayHeader::default());
+    let row = header_row(&agent, &buf);
+    assert!(row.contains("[Traces]") && !row.contains("[Dashboard]"), "row = {row:?}");
+    let dash = agent.hit_dashboard.rect.unwrap();
+    assert!(matches!(
+        agent.handle_input(&click(dash.x, dash.y), &registry),
+        InputOutcome::Action(Action::TracesLeaveView)
+    ));
+}

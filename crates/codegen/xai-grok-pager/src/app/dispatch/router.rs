@@ -100,7 +100,7 @@ use super::settings::setters::{
     set_review_file_tree, set_review_include_reads, set_screen_mode, set_scroll_lines,
     set_scroll_mode, set_scroll_speed, set_session_recap, set_show_other_tool_args,
     set_show_thinking_blocks, set_show_tips, set_side_by_side_edit, set_simple_mode,
-    set_subagent_model_inheritance, set_theme, set_thinking_border_colors, set_timeline,
+    set_subagent_model_inheritance, set_theme, set_traces_views, set_thinking_border_colors, set_timeline,
     set_timestamps, set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled,
     set_voice_stt_language, set_write_edit_hover_popups,
 };
@@ -1392,6 +1392,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetContextualHintExportCopy(v) => set_contextual_hint_export_copy(app, v),
         Action::SetContextualHintSshWrap(v) => set_contextual_hint_ssh_wrap(app, v),
         Action::SetTheme(v) => set_theme(app, v),
+        Action::SetTracesViews(v) => set_traces_views(app, v),
         Action::SetAutoDarkTheme(v) => set_auto_dark_theme(app, v),
         Action::SetAutoLightTheme(v) => set_auto_light_theme(app, v),
         Action::SetDefaultModel(v) => set_default_model(app, v),
@@ -1781,7 +1782,11 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
                 .map_err(|e| tracing::warn!(%e, "traces: index open failed"))
                 .ok();
             agent.active_modal = Some(crate::views::modal::ActiveModal::Traces {
-                state: Box::new(crate::views::traces_modal::TracesModalState::open(index)),
+                state: Box::new({
+                    let mut state = crate::views::traces_modal::TracesModalState::open(index);
+                    state.set_view_prefs(&app.current_ui.traces_views);
+                    state
+                }),
             });
             vec![Effect::ScanTraces { agent_id: id }]
         }

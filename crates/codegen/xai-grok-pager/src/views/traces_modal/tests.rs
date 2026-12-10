@@ -2786,7 +2786,8 @@ fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
     for c in "go on".chars() {
         press(&mut state, KeyCode::Char(c));
     }
-    assert!(screen(&mut state, 100, 12).contains("steer claude:a: go on"));
+    let scr = screen(&mut state, 100, 12);
+    assert!(scr.contains("steer claude:a: go on"), "{scr}");
     press(&mut state, KeyCode::Enter);
     assert_eq!(state.ctl.ran[2], [argv(&["rex", "send", "-b", "b1", "--", "go on"]), argv(&["rex", "send-key", "-b", "b1", "enter"])]);
     assert!(!state.steering());
@@ -2844,4 +2845,42 @@ fn question_mark_lists_the_boards_keys_and_any_key_closes_it() {
     press(&mut state, KeyCode::Char('j'));
     assert!(!state.help);
     assert!(!screen(&mut state, 80, 30).contains("Traces keys"));
+}
+
+#[test]
+fn the_board_is_a_table_over_an_inspector_and_a_waiting_session_reads_wait() {
+    let mut state = TracesModalState::open(None);
+    let mut waiting = live_row("claude:w", "claude");
+    waiting.title = "fix the build".into();
+    waiting.status = Status::Completed;
+    waiting.harness_pid = Some(7);
+    let mut working = live_row("claude:r", "claude");
+    working.title = "write the report".into();
+    state.set_shown_for_test(vec![waiting, working], HashMap::new());
+    state.board.as_mut().unwrap().set_live([("claude:w".into(), xai_grok_traces::live::LiveState::Prompt)], true);
+    let wide = screen(&mut state, 130, 40);
+    assert!(wide.contains("○ Wait") && wide.contains("fix the build"), "{wide}");
+    assert!(wide.contains("Timeline") && wide.contains("Chat") && wide.contains("Files"), "the inspector's tabs: {wide}");
+    assert!(wide.contains("1 waiting"), "{wide}");
+    press(&mut state, KeyCode::Char('i'));
+    let off = screen(&mut state, 130, 40);
+    assert!(!off.contains("Timeline"), "i hides the inspector: {off}");
+    press(&mut state, KeyCode::Char('a'));
+    assert!(screen(&mut state, 130, 40).contains("Select a session") || screen(&mut state, 130, 40).contains("Reading"), "a shows it again on Files");
+    let narrow = screen(&mut state, 60, 30);
+    assert!(narrow.contains("Wait"), "{narrow}");
+}
+
+#[test]
+fn v_opens_the_views_popup_and_esc_leaves_the_board_as_it_was() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![live_row("claude:a", "claude")], HashMap::new());
+    press(&mut state, KeyCode::Char('V'));
+    let scr = screen(&mut state, 120, 40);
+    assert!(scr.contains("Views & themes") && scr.contains("[x] ") && scr.contains("Theme"), "{scr}");
+    press(&mut state, KeyCode::Char(' '));
+    assert!(state.board.as_ref().unwrap().prefs.compact);
+    press(&mut state, KeyCode::Esc);
+    assert!(!state.board.as_ref().unwrap().prefs.compact);
+    assert!(!screen(&mut state, 120, 40).contains("Views & themes"));
 }

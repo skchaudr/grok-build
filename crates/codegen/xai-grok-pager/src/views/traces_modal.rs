@@ -35,8 +35,11 @@ mod cass_search;
 mod control;
 mod deck;
 mod help;
+mod inspect;
 mod standalone;
+mod stats;
 mod summaries;
+mod views_popup;
 mod keys;
 mod live_list;
 mod render;
@@ -660,6 +663,20 @@ impl TracesModalState {
         if self.mode == Mode::Live {
             redraw |= self.poll_live_screen(now_ms);
         }
+        // The board and the deck's strip read who is working and who waits from the live fold, not from file ages.
+        if matches!(self.mode, Mode::List | Mode::Follow) && self.board.is_some() {
+            self.poll_fold(now_ms);
+            let rows: Vec<(String, xai_grok_traces::live::LiveState)> = self
+                .live_rows
+                .iter()
+                .chain(self.remote_live.values().flat_map(|rl| rl.rows.iter()))
+                .map(|r| (r.session_id.clone(), r.state))
+                .collect();
+            let folded = self.live_folded;
+            if let Some(board) = self.board.as_mut() {
+                redraw |= board.set_live(rows, folded);
+            }
+        }
         if self.mode == Mode::List
             && let Some(board) = self.board.as_mut()
         {
@@ -1072,13 +1089,28 @@ impl TracesModalState {
 
     /// Running sessions other than `current`, each parent then its running subagents: grok's view's "Also live" strip.
     pub(crate) fn live_others(&self, current: &str) -> Vec<SessionRow> {
-        deck::roster(&self.shown_roots, &self.shown_children).into_iter().filter(|r| r.id != current).collect()
+        if self.board.as_ref().is_some_and(|b| !b.prefs.strip) {
+            return Vec::new();
+        }
+        deck::roster(&self.shown_roots, &self.shown_children, self.board.as_ref().map(|b| &b.live)).into_iter().filter(|r| r.id != current).collect()
     }
 
     /// The running session on this machine after `current` (before it with `back`): Tab in grok's view.
     pub(crate) fn next_live(&self, current: &str, back: bool) -> Option<SessionRow> {
-        let agents = deck::roster(&self.shown_roots, &self.shown_children);
+        let agents = deck::roster(&self.shown_roots, &self.shown_children, self.board.as_ref().map(|b| &b.live));
         deck::next_local(&agents, current, back).map(|i| agents[i].clone())
+    }
+
+    /// Ids of live sessions at their prompt, for the strip's `○`.
+    pub(crate) fn waiting_ids(&self) -> HashSet<String> {
+        deck::waiting_ids(self)
+    }
+
+    /// Apply the saved `[ui] traces_views` to the board.
+    pub fn set_view_prefs(&mut self, saved: &str) {
+        if let Some(b) = self.board.as_mut() {
+            b.set_prefs(views_popup::ViewPrefs::parse(saved));
+        }
     }
 
     /// The rows the list shows, set directly by tests that have no index.
@@ -2865,6 +2897,6 @@ pub(crate) fn live_strip_rows(height: u16, others: usize) -> u16 {
 }
 
 /// Draw grok's view's "Also live" strip in `area`: the follow deck's strip.
-pub(crate) fn render_live_strip(buf: &mut Buffer, area: Rect, others: &[SessionRow], theme: &Theme) {
-    deck::render_strip(buf, area, None, others, now_ms(), theme);
+pub(crate) fn render_live_strip(buf: &mut Buffer, area: Rect, others: &[SessionRow], waiting: &HashSet<String>, theme: &Theme) {
+    deck::render_strip(buf, area, None, others, waiting, theme);
 }

@@ -5,7 +5,7 @@
 //! strip, follows the next one on this machine. `v` opens grok's session view. A short screen keeps the stream
 //! and folds the strip to one line.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 use xai_grok_traces::follow::short_model;
 use xai_grok_traces::{SessionRow, Status, source_label};
 
-use super::board::{self, Board};
+use super::board::{self, Board, LiveView};
 use super::{TracesModalState, clean_name, fmt_age, now_ms};
 use crate::app::app_view::InputOutcome;
 use crate::input::key::key;
@@ -27,8 +27,8 @@ use crate::views::shortcuts_bar::{HintItem, ShortcutsBar};
 
 /// The stream keeps at least this many rows. Below that the strip gives its lines back.
 const MIN_STREAM: u16 = 8;
-/// Agents drawn under "Also live" before `+N more`.
-const STRIP_CAP: usize = 5;
+/// Agents drawn in the "Also live" panel before it scrolls.
+const STRIP_CAP: usize = 3;
 
 /// `(stream rows, strip rows)` inside an area that also has a header line and a footer line.
 pub(super) fn bands(height: u16, others: usize) -> (u16, u16) {
@@ -36,10 +36,11 @@ pub(super) fn bands(height: u16, others: usize) -> (u16, u16) {
     if others == 0 || body <= MIN_STREAM {
         return (body, 0);
     }
-    let full = 1 + others.min(STRIP_CAP) as u16;
+    // A bordered panel: two border rows around the agents.
+    let full = 2 + others.min(STRIP_CAP) as u16;
     if body >= MIN_STREAM + full {
         (body - full, full)
-    } else if body >= MIN_STREAM + 1 {
+    } else if body > MIN_STREAM {
         (body - 1, 1)
     } else {
         (body, 0)
@@ -50,15 +51,22 @@ pub(super) fn bands(height: u16, others: usize) -> (u16, u16) {
 pub(super) fn roster(
     roots: &[SessionRow],
     kids: &HashMap<String, Vec<SessionRow>>,
+    live: Option<&LiveView>,
 ) -> Vec<SessionRow> {
+    let is_live = |r: &SessionRow| match live {
+        Some(l) => l.live_state(r).is_some(),
+        None => r.status == Status::Active,
+    };
     let mut out = Vec::new();
     for r in roots {
-        if r.status != Status::Active {
+        // A parent at its prompt still shows when a subagent of it works.
+        let kids_live = kids.get(&r.id).into_iter().flatten().any(is_live);
+        if !is_live(r) && !kids_live {
             continue;
         }
         out.push(r.clone());
         for c in kids.get(&r.id).into_iter().flatten() {
-            if c.status == Status::Active {
+            if is_live(c) {
                 out.push(c.clone());
             }
         }
@@ -71,7 +79,7 @@ pub(super) fn next_local(agents: &[SessionRow], current: &str, back: bool) -> Op
     let local: Vec<usize> = agents
         .iter()
         .enumerate()
-        .filter(|(_, a)| a.host.is_none() && a.status == Status::Active)
+        .filter(|(_, a)| a.host.is_none())
         .map(|(i, _)| i)
         .collect();
     let n = local.len();
@@ -87,7 +95,38 @@ pub(super) fn next_local(agents: &[SessionRow], current: &str, back: bool) -> Op
     Some(local[at])
 }
 
+/// The running sessions under the followed one: what the strip lists.
+fn others_of(state: &TracesModalState) -> Vec<SessionRow> {
+    let id = state.follow_view.as_ref().map(|f| f.root.id.clone()).unwrap_or_default();
+    let on = state.board.as_ref().is_none_or(|b| b.prefs.strip);
+    if !on {
+        return Vec::new();
+    }
+    roster(&state.shown_roots, &state.shown_children, state.board.as_ref().map(|b| &b.live)).into_iter().filter(|r| r.id != id).collect()
+}
+
+/// Keys while the Also live panel has the keyboard: j/k move its highlight, Enter follows it, Esc or L gives it back.
+fn strip_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome {
+    let others = others_of(state);
+    let Some(b) = state.board.as_mut() else { return InputOutcome::Unchanged };
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => b.strip_sel = (b.strip_sel + 1).min(others.len().saturating_sub(1)),
+        KeyCode::Char('k') | KeyCode::Up => b.strip_sel = b.strip_sel.saturating_sub(1),
+        KeyCode::Esc | KeyCode::Char('L') | KeyCode::Char('q') => b.strip_focus = false,
+        KeyCode::Enter => {
+            let Some(row) = others.get(b.strip_sel).cloned() else { return InputOutcome::Unchanged };
+            b.strip_focus = false;
+            return open_strip_row(state, row);
+        }
+        _ => return InputOutcome::Unchanged,
+    }
+    InputOutcome::Changed
+}
+
 pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome {
+    if state.board.as_ref().is_some_and(|b| b.strip_focus) {
+        return strip_key(state, key);
+    }
     let root = state.follow_view.as_ref().map(|f| f.root.clone());
     if let Some(out) = state.control_key(root, key) {
         return out;
@@ -113,6 +152,17 @@ pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
             InputOutcome::Changed
         }
         KeyCode::Char('v') => open_grok(state),
+        KeyCode::Char('L') => {
+            let n = others_of(state).len();
+            match state.board.as_mut() {
+                Some(b) if n > 0 => {
+                    b.strip_focus = true;
+                    b.strip_sel = b.strip_sel.min(n - 1);
+                    InputOutcome::Changed
+                }
+                _ => InputOutcome::Unchanged,
+            }
+        }
         KeyCode::Char('f') => changed(state.follow_into()),
         KeyCode::Char('p') => changed(state.follow_parent()),
         KeyCode::Tab => jump(state, false),
@@ -141,7 +191,7 @@ pub(super) fn handle_mouse(state: &mut TracesModalState, mouse: &MouseEvent) -> 
 }
 
 fn jump(state: &mut TracesModalState, back: bool) -> InputOutcome {
-    let agents = roster(&state.shown_roots, &state.shown_children);
+    let agents = roster(&state.shown_roots, &state.shown_children, state.board.as_ref().map(|b| &b.live));
     let current = state
         .follow_view
         .as_ref()
@@ -172,10 +222,14 @@ fn click_strip(state: &mut TracesModalState, y: u16) -> InputOutcome {
     }) else {
         return InputOutcome::Unchanged;
     };
-    let agents = roster(&state.shown_roots, &state.shown_children);
+    let agents = roster(&state.shown_roots, &state.shown_children, state.board.as_ref().map(|b| &b.live));
     let Some(row) = agents.into_iter().find(|r| r.id == id) else {
         return InputOutcome::Unchanged;
     };
+    open_strip_row(state, row)
+}
+
+fn open_strip_row(state: &mut TracesModalState, row: SessionRow) -> InputOutcome {
     if row.host.is_some() {
         return open_grok_row(state, row);
     }
@@ -219,7 +273,7 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         return;
     }
     let now = now_ms();
-    let agents = roster(&state.shown_roots, &state.shown_children);
+    let agents = roster(&state.shown_roots, &state.shown_children, state.board.as_ref().map(|b| &b.live));
     let (title, live, source, cwd, id, model) = state
         .follow_view
         .as_ref()
@@ -279,7 +333,8 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
             area.width.saturating_sub(4),
             strip_h,
         );
-        render_strip(buf, strip, state.board.as_mut(), &others, now, &theme);
+        let waiting = waiting_ids(state);
+        render_strip(buf, strip, state.board.as_mut(), &others, &waiting, &theme);
     }
     if state.help {
         super::help::render_help(buf, area, "Follow keys", &super::help::deck_hints(), &theme);
@@ -355,96 +410,71 @@ fn render_footer(buf: &mut Buffer, area: Rect) {
     ShortcutsBar::new(&hints).render(inner, buf);
 }
 
+/// Ids of the other running sessions that are at their prompt, for the strip's `○`.
+pub(super) fn waiting_ids(state: &TracesModalState) -> HashSet<String> {
+    let Some(b) = state.board.as_ref() else { return HashSet::new() };
+    state
+        .shown_roots
+        .iter()
+        .chain(state.shown_children.values().flatten())
+        .filter(|r| b.live.live_state(r) == Some(board::RowState::Wait))
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+/// The "Also live" panel: a bordered box, at most three agents at a time, a scrollbar-less `↓ +K` in the title when
+/// more wait below. Focused (`L` in the deck), j/k move a highlight and the list follows it. One line when short.
 pub(super) fn render_strip(
     buf: &mut Buffer,
     area: Rect,
     board: Option<&mut Board>,
     others: &[SessionRow],
-    now: i64,
+    waiting: &HashSet<String>,
     theme: &Theme,
 ) {
     let bg = theme.bg_base;
-    if area.height == 1 {
-        let names = others
-            .iter()
-            .map(clean_name)
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let line = truncate_str(
-            &format!("also live {}   {names}", others.len()),
-            area.width as usize,
-        );
-        buf.set_line(
-            area.x,
-            area.y,
-            &Line::from(Span::styled(line, theme.dim().bg(bg))),
-            area.width,
-        );
+    if area.height < 3 {
+        let names = others.iter().map(clean_name).collect::<Vec<_>>().join(" · ");
+        let line = truncate_str(&format!("also live {}   {names}", others.len()), area.width as usize);
+        buf.set_line(area.x, area.y, &Line::from(Span::styled(line, theme.dim().bg(bg))), area.width);
         return;
     }
-    let slots = (area.height as usize).saturating_sub(1);
-    let show = if others.len() <= slots {
-        others.len()
-    } else {
-        slots.saturating_sub(1)
-    };
-    head(buf, area.x, area.y, area.width, others.len(), theme);
-    for (i, row) in others.iter().take(show).enumerate() {
-        agent_line(
-            buf,
-            area.x,
-            area.y + 1 + i as u16,
-            area.width,
-            row,
-            now,
-            theme,
-        );
+    let (focus, sel) = board.as_ref().map_or((false, 0), |b| (b.strip_focus, b.strip_sel.min(others.len().saturating_sub(1))));
+    let slots = (area.height as usize).saturating_sub(2);
+    // The window scrolls just far enough to keep the highlight in view.
+    let top = if focus { sel.saturating_sub(slots.saturating_sub(1)) } else { 0 };
+    let hidden = others.len().saturating_sub(top + slots);
+    let mut title = format!(" Also live {} ", others.len());
+    if hidden > 0 {
+        title.push_str(&format!("↓ +{hidden} "));
+    }
+    let border = if focus { theme.accent_user } else { theme.selection_border };
+    let block = ratatui::widgets::Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(border).bg(bg))
+        .title(Span::styled(title, theme.muted().bg(bg).add_modifier(Modifier::BOLD)))
+        .title_bottom(Span::styled(if focus { " j/k move · Enter follow · Esc back " } else { " L focus " }, theme.dim().bg(bg)))
+        .style(Style::default().bg(bg));
+    let inner = block.inner(area);
+    block.render(area, buf);
+    for (i, row) in others.iter().skip(top).take(slots).enumerate() {
+        let y = inner.y + i as u16;
+        agent_line(buf, inner.x, y, inner.width, row, waiting.contains(&row.id), focus && top + i == sel, theme);
     }
     if let Some(b) = board {
-        for (i, row) in others.iter().take(show).enumerate() {
-            b.strip_hits.push((area.y + 1 + i as u16, row.id.clone()));
-        }
-    }
-    if others.len() > show {
-        let y = area.y + 1 + show as u16;
-        if y < area.y + area.height {
-            let hidden = others.len() - show;
-            buf.set_string(area.x, y, format!("  {hidden} more"), theme.dim().bg(bg));
+        for (i, row) in others.iter().skip(top).take(slots).enumerate() {
+            b.strip_hits.push((inner.y + i as u16, row.id.clone()));
         }
     }
 }
 
-fn head(buf: &mut Buffer, x: u16, y: u16, w: u16, n: usize, theme: &Theme) {
-    let bg = theme.bg_base;
-    let lead = format!("{} Also live", crate::glyphs::disclosure_open());
-    let count = format!(" {n} ");
-    let used = lead.width() + count.width();
-    let rule = "─".repeat((w as usize).saturating_sub(used));
-    buf.set_line(
-        x,
-        y,
-        &Line::from(vec![
-            Span::styled(lead, theme.muted().bg(bg).add_modifier(Modifier::BOLD)),
-            Span::styled(count, theme.dim().bg(bg)),
-            Span::styled(rule, Style::default().fg(theme.selection_border).bg(bg)),
-        ]),
-        w,
-    );
-}
-
-fn agent_line(buf: &mut Buffer, x: u16, y: u16, w: u16, row: &SessionRow, now: i64, theme: &Theme) {
-    let bg = theme.bg_base;
+/// One agent: state badge, name, then harness · project · age. Static: nothing here moves between polls.
+#[allow(clippy::too_many_arguments)]
+fn agent_line(buf: &mut Buffer, x: u16, y: u16, w: u16, row: &SessionRow, waiting: bool, selected: bool, theme: &Theme) {
+    let bg = if selected { theme.bg_highlight } else { theme.bg_base };
     buf.set_style(Rect::new(x, y, w, 1), Style::default().bg(bg));
-    let frames = crate::glyphs::dot_spinner_frames();
-    let glyph = frames
-        .get((now / 1000) as usize % frames.len().max(1))
-        .copied()
-        .unwrap_or("●");
-    let indent = if row.parent_id.is_some() {
-        "    "
-    } else {
-        "  "
-    };
+    let (glyph, word, color) = if waiting { ("○", "Wait", theme.accent_tool) } else { ("●", "Run ", theme.accent_running) };
+    let indent = if row.parent_id.is_some() { "  └ " } else { " " };
     let mut meta = Vec::new();
     if let Some(h) = &row.host {
         meta.push(h.clone());
@@ -455,38 +485,20 @@ fn agent_line(buf: &mut Buffer, x: u16, y: u16, w: u16, row: &SessionRow, now: i
     } else {
         meta.push("subagent".into());
     }
-    let age = row
-        .last_event_at
-        .or(row.updated_at)
-        .map_or("now".into(), |t| fmt_age(now - t));
-    meta.push(age);
     let right = meta.join(" · ");
-    let doing = row.now.as_deref().unwrap_or("").trim();
-    let doing = if w >= 90 && !doing.is_empty() {
-        format!("  {doing}")
-    } else {
-        String::new()
-    };
     let room = (w as usize).saturating_sub(right.width() + 2);
     let left = truncate_line(
         Line::from(vec![
-            Span::styled(
-                format!("{indent}{glyph} "),
-                Style::default().fg(theme.accent_success).bg(bg),
-            ),
-            Span::styled(
-                clean_name(row),
-                Style::default().fg(theme.text_primary).bg(bg),
-            ),
-            Span::styled(doing, theme.muted().bg(bg)),
+            Span::styled(format!("{indent}{glyph} {word} "), Style::default().fg(color).bg(bg)),
+            Span::styled(clean_name(row), Style::default().fg(theme.text_primary).bg(bg)),
         ]),
         room,
     );
-    buf.set_line(x, y, &left, w);
-    let rw = right.width() as u16;
-    if rw + 2 < w {
-        buf.set_span(x + w - rw, y, &Span::styled(right, theme.dim().bg(bg)), rw);
-    }
+    let pad = (w as usize).saturating_sub(left.width() + right.width() + 1);
+    let mut spans = left.spans;
+    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+    spans.push(Span::styled(right, theme.dim().bg(bg)));
+    buf.set_line(x, y, &Line::from(spans), w);
 }
 
 #[cfg(test)]
@@ -552,7 +564,7 @@ mod tests {
         let mut live = row("b2", true);
         live.parent_id = Some("b".into());
         let kids = HashMap::from([("b".into(), vec![done, live])]);
-        let ids: Vec<_> = roster(&roots, &kids).into_iter().map(|r| r.id).collect();
+        let ids: Vec<_> = roster(&roots, &kids, None).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["b", "b2"]);
     }
 
@@ -574,10 +586,42 @@ mod tests {
 
     #[test]
     fn a_short_screen_keeps_the_stream_and_collapses_the_strip() {
-        assert_eq!(bands(40, 3), (34, 4));
-        assert_eq!(bands(20, 6), (12, 6));
-        assert_eq!(bands(15, 6), (12, 1), "one line names the others");
+        assert_eq!(bands(40, 3), (33, 5), "a bordered panel: two rules and three agents");
+        assert_eq!(bands(40, 6), (33, 5), "never more than three rows");
+        assert_eq!(bands(14, 6), (11, 1), "one line names the others");
         assert_eq!(bands(10, 4), (8, 0));
         assert_eq!(bands(40, 0), (38, 0));
+    }
+
+    fn strip_text(others: &[SessionRow], waiting: &HashSet<String>, h: u16) -> String {
+        let area = Rect::new(0, 0, 80, h);
+        let mut buf = Buffer::empty(area);
+        render_strip(&mut buf, area, None, others, waiting, &Theme::current());
+        (0..h).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_also_live_panel_is_a_bordered_box_of_three_rows_with_the_rest_counted() {
+        let others: Vec<SessionRow> = (0..5).map(|i| row(&format!("s{i}"), true)).collect();
+        let text = strip_text(&others, &HashSet::from(["s1".to_string()]), 5);
+        assert!(text.contains("Also live 5") && text.contains("↓ +2"), "{text}");
+        assert!(text.contains('╭') && text.contains('╰'), "a real frame: {text}");
+        assert_eq!(text.matches("Run ").count() + text.matches("Wait").count(), 3, "{text}");
+        assert!(text.contains("○ Wait"), "a session at its prompt is not shown as running: {text}");
+        assert!(!text.contains('⠋') && !text.contains("▸"), "no spinner glyph that changes between polls: {text}");
+    }
+
+    #[test]
+    fn a_focused_panel_scrolls_to_keep_its_highlight_in_view() {
+        let others: Vec<SessionRow> = (0..5).map(|i| row(&format!("s{i}"), true)).collect();
+        let mut board = Board::new();
+        board.strip_focus = true;
+        board.strip_sel = 4;
+        let area = Rect::new(0, 0, 80, 5);
+        let mut buf = Buffer::empty(area);
+        render_strip(&mut buf, area, Some(&mut board), &others, &HashSet::new(), &Theme::current());
+        let text: String = (0..5).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("s4") && !text.contains("s0"), "{text}");
+        assert_eq!(board.strip_hits.len(), 3);
     }
 }

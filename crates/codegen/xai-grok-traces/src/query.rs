@@ -147,6 +147,8 @@ pub struct SessionRow {
     pub via: Option<String>,
     /// The terminal pane its hooks ran in (`control::Pane::encode`), from the newest receipt that named one.
     pub pane: Option<String>,
+    /// The newest hook receipt's event (`StopFailure`, `Stop`, …); not on the wire from older remotes.
+    pub last_receipt_event: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,6 +257,7 @@ pub(crate) fn session_row(r: &Row<'_>, now: i64) -> rusqlite::Result<SessionRow>
         context_window: r.get(31)?,
         via: r.get(32)?,
         pane: r.get(33)?,
+        last_receipt_event: receipt_event,
     })
 }
 
