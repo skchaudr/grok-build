@@ -5124,6 +5124,7 @@ impl AppView {
             .clone()
             .filter(|picker| picker.is_open());
         let ask_agent = self.traces_ask_agent;
+        let ask_slot_model = self.current_ui.traces_ask_model.clone();
         let Self {
             active_view,
             agents,
@@ -5517,6 +5518,10 @@ impl AppView {
                                 None => [agents.get_mut(&id), None],
                             };
                             if let Some(agent) = agent_slot {
+                                agent.side_panel.ask_model = ask_slot
+                                    .as_deref()
+                                    .and_then(|a| a.session.models.current_model_id_str().map(str::to_owned))
+                                    .or_else(|| (!ask_slot_model.is_empty()).then(|| ask_slot_model.clone()));
                                 let announcement_banner_h =
                                     crate::views::announcements::session_banner_height(
                                         &self.active_announcements,

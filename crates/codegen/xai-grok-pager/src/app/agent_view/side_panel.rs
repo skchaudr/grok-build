@@ -264,6 +264,7 @@ impl AgentView {
             }
             Event::Ask(text) => return InputOutcome::Action(Action::TracesAsk { text }),
             Event::AskNew => return InputOutcome::Action(Action::TracesAskNew),
+            Event::AskModel => return InputOutcome::Action(Action::OpenSideModelPicker { slot_key: "traces_ask_model" }),
             Event::Steer(text) => {
                 let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
                 if let (Some(row), Some(ActiveModal::Traces { state })) = (row, self.trace_return.as_mut()) {

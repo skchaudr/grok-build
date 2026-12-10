@@ -1066,6 +1066,7 @@ impl AgentView {
                             "btw_model" => Action::ClearBtwModel,
                             "btw_model_2" => Action::ClearBtwModel2,
                             "btw_model_3" => Action::ClearBtwModel3,
+                            "traces_ask_model" => Action::ClearTracesAskModel,
                             other => {
                                 tracing::error!(key = other, "unknown model slot clear");
                                 restore(self, settings);
@@ -1090,6 +1091,7 @@ impl AgentView {
                         "btw_model" => Action::SetBtwModel(id),
                         "btw_model_2" => Action::SetBtwModel2(id),
                         "btw_model_3" => Action::SetBtwModel3(id),
+                        "traces_ask_model" => Action::SetTracesAskModel(id),
                         other => {
                             tracing::error!(key = other, "unknown model slot set");
                             restore(self, settings);

@@ -689,7 +689,7 @@ fn the_panel_beside_the_view_shows_the_viewed_session_not_the_pagers_own() {
 }
 
 #[test]
-fn an_ask_carries_the_question_first_then_the_session_and_its_transcript() {
+fn an_ask_carries_the_question_first_then_the_session_and_its_id() {
     let row = xai_grok_traces::SessionRow {
         id: "claude:s1".into(),
         source: "claude".into(),
@@ -697,10 +697,24 @@ fn an_ask_carries_the_question_first_then_the_session_and_its_transcript() {
         file_path: "/r/s1.jsonl".into(),
         ..Default::default()
     };
-    let msg = standalone_traces::ask_message("why did it retry?", &row, Some(std::path::Path::new("/l/s1.jsonl")));
-    assert_eq!(msg, "why did it retry?\n\nsession: Claude · fix the build\ntranscript: /l/s1.jsonl");
+    let msg = standalone_traces::ask_message("why did it retry?", &row);
+    assert_eq!(msg, "why did it retry?\n\nsession: Claude · fix the build\nsession id: claude:s1");
+    assert!(!msg.contains("transcript:"));
     let remote = xai_grok_traces::SessionRow { host: Some("sab-air".into()), ..row };
-    assert!(standalone_traces::ask_message("q", &remote, None).ends_with("transcript: sab-air:/r/s1.jsonl (not on this machine)"));
+    let m = standalone_traces::ask_message("q", &remote);
+    assert!(m.contains("session id: claude:s1") && m.contains("ssh sab-air grok-traces events "), "{m}");
+}
+
+#[test]
+fn asking_with_a_chosen_ask_model_creates_the_session_on_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    app.current_ui.traces_ask_model = "grok-x".into();
+    let effects = standalone_traces::ask(&mut app, "why?".into());
+    assert!(
+        effects.iter().any(|e| matches!(e, crate::app::actions::Effect::CreateSession { model_id: Some(m), .. } if m.to_string() == "grok-x")),
+        "{effects:?}"
+    );
 }
 
 #[test]
@@ -731,6 +745,8 @@ fn the_ask_page_types_sends_and_flips_to_steer_and_esc_stays_in_the_trace() {
     agent_mut(&mut app).side_panel.page = Page::Ask;
     let out = press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(matches!(out, InputOutcome::Action(Action::TracesAskNew)), "{out:?}");
+    let out = press(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
+    assert!(matches!(out, InputOutcome::Action(Action::OpenSideModelPicker { slot_key: "traces_ask_model" })), "Ctrl+O opens the model picker: {out:?}");
     let out = press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(!matches!(out, InputOutcome::Action(Action::TracesLeaveView)), "Esc gives keys back, it does not leave");
     assert!(!agent(&app).side_panel.focused && agent(&app).trace_return.is_some());
@@ -752,7 +768,7 @@ fn asking_opens_one_ask_session_in_its_folder_and_the_view_stays_on_the_trace() 
     });
     assert!(cwd.is_some_and(|c| c.starts_with(std::env::temp_dir()) && c.ends_with(format!("grok-traces-ask-test-{}", std::process::id()))), "created in the Ask folder (a temp one under test)");
     let queued: Vec<String> = app.agents[&ask].session.pending_prompts.iter().map(|p| p.text.clone()).collect();
-    assert!(queued[0].starts_with("why?\n\nsession: Claude") && queued[0].ends_with(standalone_traces::ASK_IDENTITY), "{queued:?}");
+    assert!(queued[0].starts_with("why?\n\nsession: Claude") && queued[0].ends_with(&standalone_traces::ask_identity()), "{queued:?}");
     let again = standalone_traces::ask(&mut app, "and then?".into());
     assert_eq!(app.traces_ask_agent, Some(ask), "the same session");
     assert!(!again.iter().any(|e| matches!(e, crate::app::actions::Effect::CreateSession { .. })));

@@ -189,6 +189,7 @@ fn is_side_model_slot(key: &str) -> bool {
             | "btw_model"
             | "btw_model_2"
             | "btw_model_3"
+            | "traces_ask_model"
     )
 }
 

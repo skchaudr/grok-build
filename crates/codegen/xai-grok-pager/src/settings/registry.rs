@@ -947,6 +947,7 @@ pub fn current_value_for(
         "btw_model" => Some(SettingValue::String(ui.btw_model.clone())),
         "btw_model_2" => Some(SettingValue::String(ui.btw_model_2.clone())),
         "btw_model_3" => Some(SettingValue::String(ui.btw_model_3.clone())),
+        "traces_ask_model" => Some(SettingValue::String(ui.traces_ask_model.clone())),
 
         _ => None,
     }
@@ -1596,6 +1597,10 @@ mod tests {
                         ui.btw_model_2.is_empty(),
                         "UiConfig::default().btw_model_2 must be empty",
                     );
+                }
+                ("traces_ask_model", SettingKind::DynamicEnum { default, .. }) => {
+                    assert!(default.is_empty(), "traces_ask_model registry default must be empty string");
+                    assert!(ui.traces_ask_model.is_empty(), "UiConfig::default().traces_ask_model must be empty");
                 }
                 ("btw_model_3", SettingKind::DynamicEnum { default, .. }) => {
                     assert_eq!(

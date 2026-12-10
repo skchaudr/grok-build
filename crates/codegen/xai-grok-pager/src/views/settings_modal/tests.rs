@@ -492,6 +492,10 @@ fn every_dynamic_enum_setting_has_action_for_string_arm() {
                 assert!(matches!(empty_action, Some(Action::ClearBtwModel3)));
                 assert!(matches!(nonempty_action, Some(Action::SetBtwModel3(_))));
             }
+            "traces_ask_model" => {
+                assert!(matches!(empty_action, Some(Action::ClearTracesAskModel)));
+                assert!(matches!(nonempty_action, Some(Action::SetTracesAskModel(_))));
+            }
             other => panic!(
                 "Unknown DynamicEnum key `{other}` — add a discriminating arm in \
                  every_dynamic_enum_setting_has_action_for_string_arm so future \

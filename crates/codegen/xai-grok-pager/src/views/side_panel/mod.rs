@@ -115,6 +115,8 @@ pub enum Event {
     Steer(String),
     /// Ctrl+N on Ask: start a new Ask session.
     AskNew,
+    /// Ctrl+O on Ask: open the model picker for the Ask session.
+    AskModel,
 }
 
 /// Cursor and scroll of one page.
@@ -281,6 +283,8 @@ pub struct SidePanel {
     ask_body: Option<Rect>,
     /// Whether the Ask page is offered: only beside a trace view, as of the last frame.
     pub ask_shown: bool,
+    /// The model Ask runs on (its session's, else the slot's), set by the app each frame.
+    pub ask_model: Option<String>,
 }
 
 impl Default for SidePanel {
@@ -305,6 +309,7 @@ impl Default for SidePanel {
             ask_steer: false,
             ask_body: None,
             ask_shown: false,
+            ask_model: None,
         }
     }
 }
@@ -381,6 +386,7 @@ impl SidePanel {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('n') if ctrl => self.event = Some(Event::AskNew),
+            KeyCode::Char('o') if ctrl => self.event = Some(Event::AskModel),
             KeyCode::Char('u') if ctrl => self.ask_text.clear(),
             KeyCode::Char('t') if ctrl => self.ask_steer = !self.ask_steer,
             _ if ctrl => return false,
@@ -615,7 +621,7 @@ impl SidePanel {
         let footer = match (&self.note, self.focused) {
             (Some(note), _) => note.clone(),
             (None, true) if self.page == Page::Traces => format!("Esc {back} · Tab page · h/l fold · y copy"),
-            (None, true) if self.page == Page::Ask => format!("Esc {back} · Enter send · ^T ask/steer · Tab page"),
+            (None, true) if self.page == Page::Ask => format!("Esc {back} · Enter send · ^T ask/steer · ^O model · Tab page"),
             (None, true) => format!("Esc {back} · h/l page · j/k row · y copy"),
             (None, false) => "F3 focus panel".to_string(),
         };
@@ -686,7 +692,14 @@ impl SidePanel {
         if body.height < 5 {
             return;
         }
-        buf.set_string(body.x, body.y, truncate_str(session, w), Style::default().fg(theme.text_primary));
+        let model = format!(" model {} · ^O ", self.ask_model.as_deref().unwrap_or("session default"));
+        let model_w = unicode_width::UnicodeWidthStr::width(model.as_str());
+        let show_model = w > model_w + 8;
+        let session_w = if show_model { w - model_w } else { w };
+        buf.set_string(body.x, body.y, truncate_str(session, session_w), Style::default().fg(theme.text_primary));
+        if show_model {
+            buf.set_string(body.x + (w - model_w) as u16, body.y, &model, Style::default().fg(theme.gray_dim));
+        }
         let input_y = body.y + body.height - 3;
         let answer = Rect { y: body.y + 1, height: input_y - body.y - 1, ..body };
         let empty = if self.ask_steer {

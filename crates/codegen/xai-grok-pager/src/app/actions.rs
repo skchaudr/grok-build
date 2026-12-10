@@ -682,6 +682,9 @@ pub enum Action {
     ClearBtwModel2,
     SetBtwModel3(String),
     ClearBtwModel3,
+    /// Model for the traces Ask session; empty clears.
+    SetTracesAskModel(String),
+    ClearTracesAskModel,
     /// Open the model picker for the active agent.
     OpenModelPicker,
     /// Open the native Pi-style scoped-model multi-selector.

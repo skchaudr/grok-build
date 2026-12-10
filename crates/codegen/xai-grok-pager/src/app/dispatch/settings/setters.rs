@@ -2754,6 +2754,7 @@ pub(in crate::app::dispatch) fn set_model_slot(
         "btw_model" => app.current_ui.btw_model.clone(),
         "btw_model_2" => app.current_ui.btw_model_2.clone(),
         "btw_model_3" => app.current_ui.btw_model_3.clone(),
+        "traces_ask_model" => app.current_ui.traces_ask_model.clone(),
         other => {
             tracing::error!(key = other, "set_model_slot: unknown key");
             return vec![];
@@ -2768,7 +2769,12 @@ pub(in crate::app::dispatch) fn set_model_slot(
         "btw_model" => app.current_ui.btw_model = value.clone(),
         "btw_model_2" => app.current_ui.btw_model_2 = value.clone(),
         "btw_model_3" => app.current_ui.btw_model_3 = value.clone(),
+        "traces_ask_model" => app.current_ui.traces_ask_model = value.clone(),
         _ => {}
+    }
+    if key == "traces_ask_model" {
+        // The next Ask question starts a session on the new model; the old one stays a dashboard row.
+        app.traces_ask_agent = None;
     }
     refresh_open_settings_modals(app);
     let label = if value.is_empty() {
@@ -2776,7 +2782,12 @@ pub(in crate::app::dispatch) fn set_model_slot(
     } else {
         value.as_str()
     };
-    app.show_toast(&format!("\u{2713} {key}: {label}"));
+    if key == "traces_ask_model" {
+        let on = if value.is_empty() { "the default model" } else { value.as_str() };
+        app.show_toast(&format!("\u{2713} next Ask question starts on {on}"));
+    } else {
+        app.show_toast(&format!("\u{2713} {key}: {label}"));
+    }
     vec![Effect::PersistSetting {
         key,
         value: crate::settings::SettingValue::String(value),

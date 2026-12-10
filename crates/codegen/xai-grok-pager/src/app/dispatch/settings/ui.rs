@@ -1274,6 +1274,7 @@ pub(in crate::app::dispatch) fn action_for_reset(
         ("btw_model", SettingValue::String(s)) if s.is_empty() => Some(Action::ClearBtwModel),
         ("btw_model_2", SettingValue::String(s)) if s.is_empty() => Some(Action::ClearBtwModel2),
         ("btw_model_3", SettingValue::String(s)) if s.is_empty() => Some(Action::ClearBtwModel3),
+        ("traces_ask_model", SettingValue::String(s)) if s.is_empty() => Some(Action::ClearTracesAskModel),
 
         _ => None,
     }
@@ -1665,6 +1666,9 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         }
         ("btw_model_3", SettingValue::String(s)) => {
             app.current_ui.btw_model_3 = s.clone();
+        }
+        ("traces_ask_model", SettingValue::String(s)) => {
+            app.current_ui.traces_ask_model = s.clone();
         }
         ("recap_mermaid", SettingValue::Bool(b)) => {
             set_recap_mermaid_inner(app, *b);

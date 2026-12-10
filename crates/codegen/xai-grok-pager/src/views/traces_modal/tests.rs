@@ -2689,14 +2689,16 @@ fn a_quiet_session_whose_harness_runs_is_still_steered_and_one_whose_harness_is_
 }
 
 #[test]
-fn a_session_on_a_permission_card_is_not_typed_into_but_can_be_jumped_to_and_stopped() {
+fn a_session_on_a_permission_card_is_typed_into_jumped_to_and_stopped() {
     let mut state = TracesModalState::open(None);
     let row = rex_row("claude:a", "claude");
     let card = LiveRow { session_id: row.id.clone(), state: LiveState::Waiting, ..Default::default() };
     state.set_live(vec![card], vec![]);
     state.set_shown_for_test(vec![row], HashMap::new());
     press(&mut state, KeyCode::Char('s'));
-    assert!(!state.steering() && state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
+    assert!(state.steering(), "a steer is taken on a card too: {:?}", state.status);
+    assert!(!state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
+    press(&mut state, KeyCode::Esc);
     press(&mut state, KeyCode::Char('J'));
     press(&mut state, KeyCode::Char('x'));
     press(&mut state, KeyCode::Char('x'));
@@ -2704,7 +2706,7 @@ fn a_session_on_a_permission_card_is_not_typed_into_but_can_be_jumped_to_and_sto
 }
 
 #[test]
-fn a_permission_card_is_read_from_the_sessions_receipts_without_the_live_screen() {
+fn a_steer_on_a_permission_card_read_from_receipts_is_sent() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let t = home.join(".claude/projects/-w/c1.jsonl");
@@ -2728,8 +2730,8 @@ fn a_permission_card_is_read_from_the_sessions_receipts_without_the_live_screen(
     press(&mut state, KeyCode::Char('s'));
     press(&mut state, KeyCode::Char('y'));
     press(&mut state, KeyCode::Enter);
-    assert!(state.ctl.ran.is_empty(), "Enter would have answered the card: {:?}", state.ctl.ran);
-    assert!(state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
+    assert!(!state.ctl.ran.is_empty(), "the steer is sent: {:?}", state.status);
+    assert!(!state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
 }
 
 #[test]

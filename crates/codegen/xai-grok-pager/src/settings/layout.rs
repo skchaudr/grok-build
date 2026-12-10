@@ -131,7 +131,9 @@ pub fn section_for(key: SettingKey) -> &'static str {
         // -- Models ----------------------------------------------------------
         "default_model" | "fork_secondary_model" | "subagent_model_inheritance" => "Defaults",
         "recap_models" | "recap_model" | "recap_model_2" | "recap_model_3" => "Recap",
-        "btw_models" | "btw_model" | "btw_model_2" | "btw_model_3" => "Side questions",
+        "btw_models" | "btw_model" | "btw_model_2" | "btw_model_3" | "traces_ask_model" => {
+            "Side questions"
+        }
 
         // -- Advanced --------------------------------------------------------
         "auto_update" | "show_tips" => "Updates",

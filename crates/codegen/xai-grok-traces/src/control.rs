@@ -175,7 +175,7 @@ pub struct Liveness {
     pub running: bool,
     /// The harness reads no terminal (`-p`, stream-json, `agent stdio`): its pane is not its input.
     pub headless: bool,
-    /// It waits on a permission card: Enter typed into it would answer the card.
+    /// It waits on a permission card (display only; a steer is still sent).
     pub waiting: bool,
 }
 
@@ -321,8 +321,8 @@ fn shell_line(cmds: &[Vec<String>]) -> String {
 }
 
 /// How to carry out `act` on `row`. `Err` says why it cannot be done.
-/// An open acpx record is enough to act through acpx. Typing into a pane needs its harness alive, reading that
-/// terminal, and not on a permission card (Enter would answer it).
+/// An open acpx record is enough to act through acpx. Typing into a pane needs its harness alive, and reading that
+/// terminal. A steer sent while a permission card is up goes to the card like any typed input.
 /// A row on another machine runs its commands there over ssh (`ssh_target`); a jump there is copied instead.
 pub fn plan(owner: &Owner, act: &Act, live: Liveness, ssh_target: Option<&str>) -> Result<Plan, String> {
     if let Owner::Pane(_) = owner {
@@ -331,9 +331,6 @@ pub fn plan(owner: &Owner, act: &Act, live: Liveness, ssh_target: Option<&str>) 
         }
         if live.headless {
             return Err("it runs headless (-p, stream-json, stdio) or its command line cannot be read: its terminal may not be its input".into());
-        }
-        if live.waiting && matches!(act, Act::Steer(_)) {
-            return Err("it waits on a permission card: Enter would answer it · J jumps to it".into());
         }
     }
     let cmds = match (owner, act) {
@@ -519,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_is_typed_into_only_while_its_harness_runs_reads_the_terminal_and_has_no_card_up() {
+    fn a_pane_is_typed_into_only_while_its_harness_runs_and_reads_the_terminal() {
         let o = Owner::Pane(Pane::Rex { server: None, session: None, block: "b".into() });
         let steer = Act::Steer("hi".into());
         let gone = plan(&o, &steer, Liveness::default(), None).unwrap_err();
@@ -527,7 +524,7 @@ mod tests {
         let headless = plan(&o, &steer, Liveness { headless: true, ..LIVE }, None).unwrap_err();
         assert!(headless.contains("headless"), "{headless}");
         let card = Liveness { waiting: true, ..LIVE };
-        assert!(plan(&o, &steer, card, None).unwrap_err().contains("permission card"), "Enter would answer the card");
+        assert!(matches!(plan(&o, &steer, card, None), Ok(Plan::Run(_))), "a steer is sent even with a card up");
         assert!(plan(&o, &Act::Stop, card, None).is_ok(), "Esc on a card dismisses it, which is a stop");
         assert!(plan(&o, &Act::Jump, card, None).is_ok(), "jumping there is how the card gets answered");
     }

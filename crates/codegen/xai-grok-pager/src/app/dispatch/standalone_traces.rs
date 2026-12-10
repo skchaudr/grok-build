@@ -428,8 +428,23 @@ pub(crate) fn next_live(app: &mut AppView, back: bool) -> Vec<Effect> {
     }
 }
 
+/// The `grok-traces` binary beside this one when it is there (`~/.grok/bin` may not be on the Ask agent's PATH).
+fn grok_traces_bin() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("grok-traces")))
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "grok-traces".into())
+}
+
 /// What the Ask agent is told once, at the end of its first question.
-pub(crate) const ASK_IDENTITY: &str = "You answer questions about agent session traces. Each question names a session: its harness, title and transcript file. Read the transcript file to answer; it may still be growing. Quoted lines, when present, are what the question is about. Questions are unrelated unless they say otherwise. Be brief.";
+pub(crate) fn ask_identity() -> String {
+    let bin = grok_traces_bin();
+    format!(
+        "You answer questions about agent session traces. Each question names a session by its grok-traces session id. Read it with the `grok-traces` CLI ({bin}), not raw files: `grok-traces events <id> --json [--limit N] [--since-line N] [--noise]`, `grok-traces raw <id> <line>`, `grok-traces follow <id> --once --json`, `grok-traces live-json <id>`, `grok-traces list --json --roots`, `grok-traces search <query> --json`. Read only what the question needs; the session may still be growing. Quoted lines, when present, are what the question is about. Questions are unrelated unless they say otherwise. Be brief."
+    )
+}
 
 /// The folder the Ask session works in.
 fn ask_dir() -> std::path::PathBuf {
@@ -439,19 +454,18 @@ fn ask_dir() -> std::path::PathBuf {
     xai_grok_traces::default_db_path().parent().map(|p| p.join("ask")).unwrap_or_else(|| std::env::temp_dir().join("grok-traces-ask"))
 }
 
-/// A question as sent: the question first (the panel pins the first line), then the session and its transcript.
-pub(crate) fn ask_message(question: &str, row: &xai_grok_traces::SessionRow, local: Option<&Path>) -> String {
-    let transcript = match (local, &row.host) {
-        (Some(p), _) if row.source == "grok" => p.parent().unwrap_or(p).display().to_string(),
-        (Some(p), _) => p.display().to_string(),
-        (None, Some(host)) => format!("{host}:{} (not on this machine)", row.file_path.display()),
-        (None, None) => row.file_path.display().to_string(),
-    };
-    format!(
-        "{question}\n\nsession: {} · {}\ntranscript: {transcript}",
+/// A question as sent: the question first (the panel pins the first line), then the session and its id.
+pub(crate) fn ask_message(question: &str, row: &xai_grok_traces::SessionRow) -> String {
+    let mut m = format!(
+        "{question}\n\nsession: {} · {}\nsession id: {}",
         xai_grok_traces::source_label(&row.source),
-        crate::views::traces_modal::clean_name(row)
-    )
+        crate::views::traces_modal::clean_name(row),
+        row.id
+    );
+    if let Some(host) = &row.host {
+        m.push_str(&format!("\non {host}: ssh {host} grok-traces events {} --json", xai_grok_traces::remote::remote_id(host, &row.id)));
+    }
+    m
 }
 
 /// The F3 panel's Ask: the question, with the viewed trace, goes to the one Ask session (created on the pager's
@@ -460,12 +474,12 @@ pub(crate) fn ask(app: &mut AppView, question: String) -> Vec<Effect> {
     let ActiveView::Agent(view_id) = app.active_view else { return vec![] };
     let Some(view) = app.agents.get(&view_id) else { return vec![] };
     let Some(row) = view.trace_fresh_row() else { return vec![] };
-    let local = view.trace_row.as_ref().and_then(|(_, p)| p.clone());
-    let mut message = ask_message(&question, &row, local.as_deref());
+    let mut message = ask_message(&question, &row);
     let mut effects = Vec::new();
     let ask_id = match app.traces_ask_agent.filter(|id| app.agents.contains_key(id)) {
         Some(id) => id,
         None => {
+            let model_id = (!app.current_ui.traces_ask_model.is_empty()).then(|| acp::ModelId::new(app.current_ui.traces_ask_model.clone()));
             let folder = ask_dir();
             if let Err(e) = std::fs::create_dir_all(&folder) {
                 tracing::warn!(%e, "traces ask: folder");
@@ -474,7 +488,7 @@ pub(crate) fn ask(app: &mut AppView, question: String) -> Vec<Effect> {
             while app.agents.contains_key(&AgentId(app.next_agent_id)) {
                 app.next_agent_id += 1;
             }
-            let (id, created) = super::session::lifecycle::dispatch_new_session_inner_with_id(app, None, false);
+            let (id, created) = super::session::lifecycle::dispatch_new_session_inner_with_id(app, model_id, false);
             // The trace view has no session of its own to give up, and the Ask session works in its folder.
             effects.extend(created.into_iter().filter(|e| !matches!(e, Effect::UnregisterActiveSession { .. })).map(|mut e| {
                 if let Effect::CreateSession { cwd, .. } = &mut e {
@@ -488,7 +502,7 @@ pub(crate) fn ask(app: &mut AppView, question: String) -> Vec<Effect> {
             app.active_view = ActiveView::Agent(view_id);
             app.traces_ask_agent = Some(id);
             message.push_str("\n\n");
-            message.push_str(ASK_IDENTITY);
+            message.push_str(&ask_identity());
             id
         }
     };

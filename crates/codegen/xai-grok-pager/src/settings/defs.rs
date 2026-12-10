@@ -2951,5 +2951,21 @@ Manual /recap still works when the agent advertises sessionRecap.",
             hidden_in_minimal: false,
             external_only: true,
         },
+        SettingMeta {
+            key: "traces_ask_model",
+            category: SettingCategory::Models,
+            owner: SettingOwner::Shell,
+            label: "Traces Ask",
+            description: "Model for the Traces Ask (librarian) session. Empty = default model.",
+            keywords: &["traces", "ask", "librarian", "model"],
+            kind: SettingKind::DynamicEnum {
+                default: "",
+                source: DynamicEnumSource::ActiveModelCatalog,
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: false,
+            external_only: true,
+        },
     ]
 }

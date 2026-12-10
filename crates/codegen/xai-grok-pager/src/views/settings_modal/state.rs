@@ -824,6 +824,7 @@ impl SettingsModalState {
                     | "btw_model"
                     | "btw_model_2"
                     | "btw_model_3"
+                    | "traces_ask_model"
             ) {
                 return false;
             }
@@ -1469,6 +1470,13 @@ pub(super) fn action_for_string(
                 Some(Action::ClearBtwModel3)
             } else {
                 Some(Action::SetBtwModel3(value))
+            }
+        }
+        "traces_ask_model" => {
+            if value.is_empty() {
+                Some(Action::ClearTracesAskModel)
+            } else {
+                Some(Action::SetTracesAskModel(value))
             }
         }
 

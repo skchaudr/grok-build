@@ -275,6 +275,11 @@ pub(super) fn action_for_string(
         } else {
             Action::SetBtwModel3(value)
         }),
+        "traces_ask_model" => Some(if value.is_empty() {
+            Action::ClearTracesAskModel
+        } else {
+            Action::SetTracesAskModel(value)
+        }),
         _ => None,
     }
 }
@@ -300,6 +305,7 @@ pub(super) fn side_model_picker_action(key: SettingKey) -> Option<Action> {
             | "btw_model"
             | "btw_model_2"
             | "btw_model_3"
+            | "traces_ask_model"
     )
     .then_some(Action::OpenSideModelPicker { slot_key: key })
 }

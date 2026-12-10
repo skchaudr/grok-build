@@ -380,6 +380,10 @@ pub async fn set_btw_model_2(value: String) -> Result<()> {
     set_named_model_override("btw_model_2", value, |cfg, v| cfg.ui.btw_model_2 = v).await
 }
 
+pub async fn set_traces_ask_model(value: String) -> Result<()> {
+    set_named_model_override("traces_ask_model", value, |cfg, v| cfg.ui.traces_ask_model = v).await
+}
+
 pub async fn set_btw_model_3(value: String) -> Result<()> {
     set_named_model_override("btw_model_3", value, |cfg, v| cfg.ui.btw_model_3 = v).await
 }

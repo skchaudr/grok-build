@@ -1410,6 +1410,8 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::ClearBtwModel2 => set_model_slot(app, "btw_model_2", String::new()),
         Action::SetBtwModel3(v) => set_model_slot(app, "btw_model_3", v),
         Action::ClearBtwModel3 => set_model_slot(app, "btw_model_3", String::new()),
+        Action::SetTracesAskModel(v) => set_model_slot(app, "traces_ask_model", v),
+        Action::ClearTracesAskModel => set_model_slot(app, "traces_ask_model", String::new()),
         Action::OpenModelPicker => dispatch_open_model_picker(app),
         Action::OpenScopedModelsPicker => dispatch_open_scoped_models_picker(app),
         Action::OpenRecapModelPicker => dispatch_open_recap_model_picker(app),
