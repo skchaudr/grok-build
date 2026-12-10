@@ -250,7 +250,14 @@ pub(crate) fn fetch_spans(source: &str, file_name: &str, native_id: Option<&str>
         return Ok(Vec::new());
     }
     // Today's Pi emitter may stamp session.id as pi-<epoch>, so this key can miss. Receipts still open the rows.
-    phoenix::fetch_session_spans(phoenix::DEFAULT_BASE, source, &sid, PHOENIX_WAIT).map_err(|_| ())
+    let fetch = || phoenix::fetch_session_spans(phoenix::DEFAULT_BASE, source, &sid, PHOENIX_WAIT).map_err(|_| ());
+    // The client is reqwest's blocking one, which panics inside a tokio runtime (Enter on a live row opens the view
+    // on the UI task), so there it runs on its own thread; the wait is still bounded by PHOENIX_WAIT.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| s.spawn(fetch).join().unwrap_or(Err(())))
+    } else {
+        fetch()
+    }
 }
 
 pub(crate) fn to_feds(session_id: &str, pieces: &[Piece]) -> Vec<Fed> {
@@ -541,5 +548,11 @@ mod tests {
 
     fn done_input() -> Option<String> {
         Some(r#"{"command":"ls"}"#.into())
+    }
+
+    /// Enter on a live row fetches spans on the UI task; the blocking client used to abort the pager there.
+    #[tokio::test]
+    async fn fetching_spans_inside_the_runtime_does_not_panic() {
+        let _ = fetch_spans("claude", "6f1c2d3e-0000-0000-0000-000000000000.jsonl", None);
     }
 }
