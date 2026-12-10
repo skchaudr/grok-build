@@ -332,6 +332,13 @@ impl TraceIndex {
         self.branch_receipts(row, source, Some(native), &format!("AND r.id > {after}"))
     }
 
+    /// The receipts that name one call (`tool_use_id`), by `(at_ms, id)`: a call's start and end, with the end's duration.
+    pub(crate) fn call_receipts(&self, session_id: &str, tool_use_id: &str) -> Result<Vec<LiveReceipt>> {
+        let Some((source, id, native)) = self.receipt_keys(session_id)? else { return Ok(Vec::new()) };
+        let quoted = tool_use_id.replace('\'', "''");
+        self.branch_receipts(id.as_deref(), &source, native.as_deref(), &format!("AND r.tool_use_id = '{quoted}'"))
+    }
+
     /// Every receipt of a session by `(at_ms, id)`; the replay helper folds prefixes of this.
     pub fn session_receipts(&self, session_id: &str) -> Result<Vec<LiveReceipt>> {
         let Some((source, id, native)) = self.receipt_keys(session_id)? else { return Ok(Vec::new()) };

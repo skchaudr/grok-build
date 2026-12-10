@@ -6,7 +6,7 @@ expression: "draw(&mut agent, 110, 24)"
   /work/grok-build                    84K / 200K │ [Dashboard]  │ ───────────────────────────────────────────
                                                                 │  › add the side panel               4:00 PM
                                                                 │
-                                                                │ ◆ Bash  cargo test                     0.4s
+                                                                │ ◆ cargo test                           0.4s
                                                                 │ ◆ Read  src/views/s…  ✗ exit 1  no such fi…
                                                                 │
                                                                 │

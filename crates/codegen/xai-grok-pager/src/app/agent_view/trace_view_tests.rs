@@ -144,6 +144,8 @@ fn app() -> AppView {
 fn app_with(vim: bool) -> AppView {
     // Thinking blocks follow the machine's `[ui]` setting; the view is checked with them on.
     crate::appearance::cache::set_show_thinking_blocks(true);
+    // The process-wide collapse-edits flag is shared with other tests; pin it on so Edit rows render collapsed every run.
+    crate::appearance::cache::set_collapsed_edit_blocks(true);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = AppView::new(
         tx,
@@ -365,6 +367,21 @@ fn esc_goes_back_to_the_sessions_list_and_the_view_empties() {
     assert_eq!(a.scrollback.len(), 0);
     assert!(a.subagent_sessions.is_empty());
     assert_eq!(a.composer_route(), ComposerRoute::RootSession);
+}
+
+#[test]
+fn v_in_a_trace_view_asks_for_its_deck_and_leaves_the_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = opened(&tmp);
+    let v = Event::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+    let InputOutcome::Action(Action::TracesOpenDeck(row)) = app.handle_input(&v) else {
+        panic!("v in a trace view opens the session's deck")
+    };
+    assert_eq!(row.id, "claude:s1");
+    standalone_traces::open_deck(&mut app, *row);
+    let a = agent(&app);
+    assert!(a.trace_return.is_none(), "the read-only view is left");
+    assert!(matches!(a.active_modal, Some(ActiveModal::Traces { .. })), "back on the traces modal, where the deck opens");
 }
 
 #[test]

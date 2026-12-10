@@ -416,6 +416,15 @@ pub(crate) fn leave_view(app: &mut AppView) {
     agent.active_modal = Some(state);
 }
 
+/// `v` in a trace view: back to the list, then the session's follow deck (calls, timings, hooks, stats).
+pub(crate) fn open_deck(app: &mut AppView, row: xai_grok_traces::SessionRow) {
+    leave_view(app);
+    let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
+    if let Some(ActiveModal::Traces { state }) = agent.active_modal.as_mut() {
+        state.open_follow_row(row);
+    }
+}
+
 /// Tab in a trace view: back to the list, then the next running session on this machine, opened as Enter there opens it.
 pub(crate) fn next_live(app: &mut AppView, back: bool) -> Vec<Effect> {
     let Some(row) = super::ctx::get_active_agent_mut(app).and_then(|a| a.trace_next_live(back)) else { return vec![] };

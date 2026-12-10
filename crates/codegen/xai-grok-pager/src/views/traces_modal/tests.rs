@@ -2527,8 +2527,8 @@ fn enter_on_a_followed_call_opens_its_payload_and_esc_comes_back() {
     press(&mut state, KeyCode::Char('k'));
     assert!(modal_screen(&mut state, 100, 40).contains("│ ── result ──"), "an opened call stays open when the cursor moves off");
     press(&mut state, KeyCode::Char('j'));
-    press(&mut state, KeyCode::Left);
-    assert!(!modal_screen(&mut state, 100, 40).contains("── result ──"), "← closes it");
+    press(&mut state, KeyCode::Char('h'));
+    assert!(!modal_screen(&mut state, 100, 40).contains("── result ──"), "h closes it");
     press(&mut state, KeyCode::Enter);
     assert_eq!((state.mode, state.follow_return), (Mode::Inspector, true));
     let screen = modal_screen(&mut state, 100, 14);
@@ -2600,14 +2600,14 @@ fn live_row(id: &str, source: &str) -> SessionRow {
 }
 
 #[test]
-fn board_enter_and_f_open_grok_view_for_a_live_row_it_reads_and_the_deck_for_the_rest() {
+fn board_enter_opens_grok_view_for_a_live_row_it_reads_and_f_falls_back_to_it_without_an_index() {
     for key in [KeyCode::Enter, KeyCode::Char('f')] {
         let mut state = TracesModalState::open(None);
         state.set_shown_for_test(vec![live_row("claude:a", "claude")], HashMap::new());
         let out = handle_traces_key(&mut state, &KeyEvent::new(key, KeyModifiers::NONE));
         assert!(
             matches!(out, InputOutcome::Action(Action::TracesOpenClaude(ref r)) if r.id == "claude:a"),
-            "{key:?} on a live Claude row opens grok's view"
+            "{key:?} on a live Claude row opens grok's view when there is no index to build the deck from"
         );
         assert_eq!(state.mode, Mode::List, "no follow deck");
     }
@@ -2615,6 +2615,77 @@ fn board_enter_and_f_open_grok_view_for_a_live_row_it_reads_and_the_deck_for_the
     state.set_shown_for_test(vec![live_row("cursor:a", "cursor")], HashMap::new());
     let out = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(!matches!(out, InputOutcome::Action(_)), "grok's view cannot read Cursor");
+}
+
+#[test]
+fn f_opens_the_deck_for_an_ended_claude_row_and_enter_stays_grok_view() {
+    let (_tmp, mut state) = claude_fixture();
+    state.board = Some(board::Board::new());
+    let mut ended = state.selected_session().expect("row").clone();
+    ended.status = Status::Completed;
+    state.set_shown_for_test(vec![ended.clone()], HashMap::new());
+    let enter = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(enter, InputOutcome::Action(Action::TracesOpenClaude(_))), "Enter is grok's view");
+    assert_eq!(state.mode, Mode::List);
+    press(&mut state, KeyCode::Char('f'));
+    assert_eq!((state.mode, state.follow_view.as_ref().map(|f| f.root.id.clone())), (Mode::Follow, Some(ended.id.clone())));
+    // The deck's `v` goes to grok's view of the same session.
+    let v = handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+    match &v {
+        InputOutcome::Action(Action::TracesOpenClaude(r)) => assert_eq!(r.id, ended.id),
+        InputOutcome::Action(_) => panic!("other action"),
+        InputOutcome::Changed => panic!("changed: {:?}", state.status_line()),
+        InputOutcome::Unchanged => panic!("unchanged: mode {:?} follow {}", state.mode, state.follow_view.is_some()),
+        _ => panic!("other outcome"),
+    }
+}
+
+#[test]
+fn the_deck_draws_its_stats_band_and_o_asks_for_a_call_first() {
+    let (_tmp, mut state) = claude_fixture();
+    state.board = Some(board::Board::new());
+    let row = state.selected_session().expect("row").clone();
+    state.set_shown_for_test(vec![row], HashMap::new());
+    press(&mut state, KeyCode::Char('f'));
+    follow_settled(&mut state);
+    let screen = modal_screen(&mut state, 110, 36);
+    for want in ["perf", "calls", "errors", "system", "project", "files edited"] {
+        assert!(screen.contains(want), "missing {want:?}\n{screen}");
+    }
+    press(&mut state, KeyCode::Char('S'));
+    assert!(!modal_screen(&mut state, 110, 36).contains("project"), "S hides the band");
+    press(&mut state, KeyCode::Char('O'));
+    assert!(state.status_line().is_some_and(|s| s.contains("highlight a call")), "{:?}", state.status_line());
+    assert_eq!(state.mode, Mode::Follow);
+    // The keys are listed in ?.
+    press(&mut state, KeyCode::Char('?'));
+    let help = modal_screen(&mut state, 130, 40);
+    for want in ["stdout and stderr", "stats band", "files read and edited", "only calls of one tool", "previous / next trace", "one row per run"] {
+        assert!(help.contains(want), "? lists {want:?}\n{help}");
+    }
+}
+
+#[test]
+fn arrows_follow_the_neighbouring_traces_without_going_back_to_the_board() {
+    let (_tmp, mut state) = claude_fixture();
+    state.board = Some(board::Board::new());
+    state.set_shown_for_test(vec![live_row("claude:a", "claude"), live_row("claude:b", "claude"), live_row("claude:c", "claude")], HashMap::new());
+    press(&mut state, KeyCode::Char('j'));
+    press(&mut state, KeyCode::Char('f'));
+    let at = |s: &TracesModalState| s.follow_view.as_ref().map(|f| f.root.id.clone()).unwrap_or_default();
+    assert_eq!((state.mode, at(&state).as_str()), (Mode::Follow, "claude:b"));
+    press(&mut state, KeyCode::Right);
+    assert_eq!((state.mode, at(&state).as_str()), (Mode::Follow, "claude:c"), "→ follows the next trace on the board");
+    press(&mut state, KeyCode::Right);
+    assert_eq!(at(&state), "claude:c", "the last trace has no next");
+    press(&mut state, KeyCode::Left);
+    press(&mut state, KeyCode::Left);
+    assert_eq!(at(&state), "claude:a");
+    press(&mut state, KeyCode::Left);
+    assert_eq!((state.mode, at(&state).as_str()), (Mode::Follow, "claude:a"), "the first has no previous");
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Char('f'));
+    assert_eq!(at(&state), "claude:a", "Esc left the board on the row last followed");
 }
 
 #[test]

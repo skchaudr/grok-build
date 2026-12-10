@@ -1177,6 +1177,8 @@ pub enum Action {
     TracesOpenGrok(Box<xai_grok_traces::SessionRow>),
     /// Esc in that read-only view: back to the sessions list.
     TracesLeaveView,
+    /// `v` in that read-only view: back to the list, on this session's follow deck.
+    TracesOpenDeck(Box<xai_grok_traces::SessionRow>),
     /// Tab / Shift+Tab in that read-only view: the next running session on this machine.
     TracesNextLive {
         back: bool,

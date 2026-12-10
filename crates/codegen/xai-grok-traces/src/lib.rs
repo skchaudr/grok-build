@@ -12,6 +12,7 @@ mod cursor;
 pub mod dpi;
 pub mod follow;
 pub mod hook;
+mod hooks;
 mod index;
 mod insight;
 mod lines;
@@ -34,6 +35,7 @@ pub use query::{
     ACTIVE_GAP_CAP_MS, ACTIVE_WINDOW_MS, EventFilter, EventRow, Facets, RECEIPT_WINDOW_MS, SessionFilter, SessionRow, Sort, Stats, Status,
     TERMINAL_EVENTS, active_sql,
 };
+pub use hooks::{HookRun, hook_summary};
 pub use insight::{CallStat, ChatLine, FailKind, FileTouch, fail_kind};
 pub use links::{ClaudeChild, claude_children};
 pub use receipts::Receipt;

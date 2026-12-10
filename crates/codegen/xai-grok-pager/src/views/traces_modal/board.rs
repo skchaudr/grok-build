@@ -426,6 +426,17 @@ impl Board {
         }
     }
 
+    /// The session rows the board lists now, in the order they are drawn: what ←/→ walks in the deck.
+    pub(super) fn listed(&self, roots: &[SessionRow], kids: &HashMap<String, Vec<SessionRow>>) -> Vec<SessionRow> {
+        self.items(roots, kids)
+            .into_iter()
+            .filter_map(|i| match i {
+                It::Row { row, .. } => Some(row),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn selectable(items: &[It]) -> Vec<usize> {
         items.iter().enumerate().filter(|(_, it)| !matches!(it, It::Head(..))).map(|(i, _)| i).collect()
     }
@@ -624,9 +635,9 @@ pub(super) fn enter_follows(row: &SessionRow) -> bool {
     row.host.is_none() && row.status == Status::Active
 }
 
-/// `f`: grok's view for the harnesses it reads (`open`); the follow deck for the rest.
+/// `f`: the follow deck for any session, live or ended; `open` (Enter's route) only when there is no index to read.
 fn follow_row(state: &mut TracesModalState, row: SessionRow) -> InputOutcome {
-    if grok_action(row.clone()).is_none() && state.open_follow_row(row.clone()) {
+    if state.open_follow_row(row.clone()) {
         InputOutcome::Changed
     } else {
         open(state, row)

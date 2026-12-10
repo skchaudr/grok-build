@@ -24,7 +24,11 @@ use crate::scrollback::blocks::markdown_content::MarkdownContent;
 use crate::theme::Theme;
 use crate::views::modal_window;
 use crate::views::traces_body::{self, INLINE_MAX_LINES};
+use crate::views::traces_modal::stats::{duration_bar, fmt_ms, fmt_tokens, sparkline};
 use crate::views::traces_modal::{compose_body, continuation, continuation_source, norm, split_result};
+
+mod extra;
+use extra::{CMD_LINES, CallKey, DIFF_LINES, DeckData, Done, EditInput, Job, READS_PER_FRAME, Worker};
 
 /// Rows replayed when the screen opens (lookout's respawn replays the same).
 const BACKLOG: usize = 200;
@@ -60,6 +64,8 @@ pub(super) struct Call {
     pub no_result: bool,
     /// The session whose file holds `line`, when it is not the agent's own name (a child born from a receipt).
     pub session: Option<String>,
+    /// The call's compact argument in full (a shell command's text), when the item carried it.
+    pub cmd: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +94,8 @@ pub(super) struct Agent {
     pub id: String,
     pub model: Option<String>,
     pub label: Option<String>,
+    /// The child session's own title, read from the index when it has no label.
+    pub title: Option<String>,
     /// The `agent_start` item's time, ms.
     pub started: Option<i64>,
     pub ended: bool,
@@ -100,6 +108,7 @@ impl Agent {
         match (&self.label, &self.model) {
             _ if root => "root".to_string(),
             (Some(l), _) if !l.is_empty() => l.clone(),
+            _ if self.title.as_deref().is_some_and(|t| !t.is_empty()) => self.title.clone().unwrap_or_default(),
             (_, Some(m)) => short_model(m),
             // Never the whole id: it reads as noise beside a name.
             _ => format!("subagent {}", self.id.chars().take(8).collect::<String>()),
@@ -139,6 +148,30 @@ pub(super) struct Follow {
     /// (label, start time) of the subagent this follow is of, to put the cursor on the `Agent` row that spawned it
     /// once the first rows arrive.
     pub(super) want: Option<(String, Option<i64>)>,
+    /// The index the worker and the raw reads use; `None` for a screen with no index behind it.
+    db: Option<PathBuf>,
+    worker: Option<Worker>,
+    /// Full shell commands and edits read from calls' raw lines, by (session, line); `None` = read, nothing there.
+    cmds: HashMap<CallKey, Option<String>>,
+    edits: HashMap<CallKey, Option<EditInput>>,
+    /// Raw reads were left for the next frame.
+    pending_reads: bool,
+    /// Hook runs by call, once the worker has read them (an empty list: none, shown as nothing).
+    hooks: HashMap<CallKey, Vec<xai_grok_traces::HookRun>>,
+    hooks_asked: HashSet<CallKey>,
+    /// Call rows showing their hooks, one per run.
+    hooks_open: HashSet<usize>,
+    titles_asked: HashSet<String>,
+    /// Only calls of this tool, when set (`b` cycles).
+    tool_filter: Option<String>,
+    /// The slowest finished call `(row, ms)` this frame, for the bars' scale and `*`.
+    slow: Option<(usize, i64)>,
+    pub(super) stats_on: bool,
+    pub(super) files_on: bool,
+    data: DeckData,
+    data_asked_ms: i64,
+    /// `(sampled at ms, usage, cpu %)` of the harness process while it runs.
+    usage: Option<(i64, xai_grok_traces::live::ProcUsage, Option<f64>)>,
 }
 
 /// `0.4s`, `12s`, `2m05s`.
@@ -167,6 +200,7 @@ impl Follow {
         let (tx, tick_rx) = mpsc::channel::<i64>();
         let (out_tx, rx) = mpsc::channel::<Tick>();
         let seed = root.clone();
+        let db_path = db.clone();
         std::thread::spawn(move || {
             let mut follower = match TraceIndex::open_with(&db, Some(std::time::Duration::from_secs(2))) {
                 Ok(idx) => Follower::new(idx, user_roots(), seed, true, None).with_json(true).with_backlog(BACKLOG),
@@ -182,6 +216,7 @@ impl Follow {
             }
         });
         let mut f = Self::bare(root);
+        f.db = Some(db_path);
         f.tx = tx;
         f.rx = rx;
         // The first tick (the backlog) goes out now rather than at the next poll.
@@ -194,7 +229,7 @@ impl Follow {
         let (tx, _) = mpsc::channel();
         let (_, rx) = mpsc::channel();
         Self {
-            agents: vec![Agent { id: root.id.clone(), model: root.model.clone(), label: None, started: None, ended: false, end_ms: None }],
+            agents: vec![Agent { id: root.id.clone(), model: root.model.clone(), label: None, title: None, started: None, ended: false, end_ms: None }],
             root,
             rows: Vec::new(),
             filter: 0,
@@ -212,6 +247,22 @@ impl Follow {
             md: HashMap::new(),
             note: None,
             want: None,
+            db: None,
+            worker: None,
+            cmds: HashMap::new(),
+            edits: HashMap::new(),
+            pending_reads: false,
+            hooks: HashMap::new(),
+            hooks_asked: HashSet::new(),
+            hooks_open: HashSet::new(),
+            titles_asked: HashSet::new(),
+            tool_filter: None,
+            slow: None,
+            stats_on: true,
+            files_on: false,
+            data: DeckData::default(),
+            data_asked_ms: 0,
+            usage: None,
         }
     }
 
@@ -238,7 +289,72 @@ impl Follow {
             // shortcut: the tick rides the modal's 1 s poll; the `traces-wake` socket would wake it here.
             self.inflight = self.tx.send(now_ms).is_ok();
         }
-        redraw || self.has_open_call()
+        redraw |= self.poll_extra(now_ms);
+        redraw || self.has_open_call() || self.pending_reads
+    }
+
+    fn send(&mut self, job: Job) -> bool {
+        let Some(db) = self.db.clone() else { return false };
+        self.worker.get_or_insert_with(|| Worker::spawn(db)).send(job)
+    }
+
+    /// What the index worker found, the next stats and title requests, and the harness process's memory and CPU.
+    fn poll_extra(&mut self, now_ms: i64) -> bool {
+        let mut changed = false;
+        for done in self.worker.as_ref().map(Worker::drain).unwrap_or_default() {
+            changed = true;
+            match done {
+                Done::Hooks(key, runs) => {
+                    self.hooks.insert(key, runs);
+                }
+                Done::Stats(data) => self.data = data,
+                Done::Title(id, title) => {
+                    if let Some(a) = self.agents.iter_mut().find(|a| a.id == id) {
+                        a.title = Some(title).filter(|t| !t.is_empty());
+                    }
+                }
+            }
+        }
+        // A subagent with no label is named by its own session's title when the index has one.
+        let unnamed: Vec<String> = self
+            .agents
+            .iter()
+            .skip(1)
+            .filter(|a| a.label.as_deref().is_none_or(str::is_empty) && a.title.is_none() && !self.titles_asked.contains(&a.id))
+            .map(|a| a.id.clone())
+            .collect();
+        for id in unnamed {
+            if self.send(Job::Title { id: id.clone() }) {
+                self.titles_asked.insert(id);
+            }
+        }
+        // The context curve and the files touched: once for an ended session, every 3 s while it runs.
+        if self.stats_on && (self.data_asked_ms == 0 || (!self.ended && now_ms - self.data_asked_ms >= 3000)) {
+            let id = self.root.id.clone();
+            if self.send(Job::Stats { id }) {
+                self.data_asked_ms = now_ms.max(1);
+            }
+        }
+        changed | self.sample_usage(now_ms)
+    }
+
+    /// Memory and CPU of the harness process of a running local session, at most once a second. Read-only.
+    fn sample_usage(&mut self, now_ms: i64) -> bool {
+        use xai_grok_traces::live;
+        let Some(pid) = self.root.harness_pid.filter(|_| self.is_live() && self.root.host.is_none()) else {
+            return self.usage.take().is_some();
+        };
+        if self.usage.as_ref().is_some_and(|(at, ..)| now_ms - at < 1000) {
+            return false;
+        }
+        let alive = match self.root.harness_start {
+            Some(start) => live::alive(pid, start),
+            None => live::alive_pid(pid),
+        };
+        let Some(now) = alive.then(|| live::proc_usage(pid)).flatten() else { return self.usage.take().is_some() };
+        let cpu = self.usage.as_ref().and_then(|(at, before, _)| live::cpu_percent(*before, now, now_ms - at));
+        self.usage = Some((now_ms, now, cpu));
+        true
     }
 
     /// A call with no result, or a subagent still running (its `Agent` row counts up).
@@ -250,7 +366,7 @@ impl Follow {
 
     fn agent_mut(&mut self, id: &str) -> &mut Agent {
         let at = self.agents.iter().position(|a| a.id == id).unwrap_or_else(|| {
-            self.agents.push(Agent { id: id.to_string(), model: None, label: None, started: None, ended: false, end_ms: None });
+            self.agents.push(Agent { id: id.to_string(), model: None, label: None, title: None, started: None, ended: false, end_ms: None });
             self.agents.len() - 1
         });
         &mut self.agents[at]
@@ -282,6 +398,7 @@ impl Follow {
                     result: None,
                     no_result: false,
                     session: v["session"].as_str().map(str::to_string),
+                    cmd: v["cmd"].as_str().map(str::to_string),
                 }),
                 // The transcript caught up with a call a receipt opened: where its command and output are.
                 "link" => {
@@ -378,7 +495,11 @@ impl Follow {
     /// Indices of the rows the current agent filter shows.
     pub fn visible(&self) -> Vec<usize> {
         let only = self.filter.checked_sub(1).and_then(|i| self.agents.get(i)).map(|a| a.id.as_str());
-        (0..self.rows.len()).filter(|&i| only.is_none_or(|id| self.rows[i].agent == id)).collect()
+        let tool = self.tool_filter.as_deref();
+        (0..self.rows.len())
+            .filter(|&i| only.is_none_or(|id| self.rows[i].agent == id))
+            .filter(|&i| tool.is_none_or(|t| matches!(&self.rows[i].body, Body::Call(c) if c.tool == t)))
+            .collect()
     }
 
     pub fn is_live(&self) -> bool {
@@ -488,11 +609,61 @@ impl Follow {
             KeyCode::Tab => self.cycle_agent(false),
             KeyCode::BackTab => self.cycle_agent(true),
             KeyCode::Char('e') => self.next_error(),
-            KeyCode::Char('l') | KeyCode::Right => self.fold(true),
-            KeyCode::Char('h') | KeyCode::Left => self.fold(false),
+            KeyCode::Char('S') => {
+                self.stats_on = !self.stats_on;
+                true
+            }
+            KeyCode::Char('F') => {
+                self.files_on = !self.files_on;
+                self.stats_on |= self.files_on;
+                true
+            }
+            KeyCode::Char('H') => self.toggle_hooks(),
+            KeyCode::Char('b') => self.cycle_tool(),
+            KeyCode::Char('l') => self.fold(true),
+            KeyCode::Char('h') => self.fold(false),
             _ => false,
         };
         changed || cleared
+    }
+
+    /// `H`: show or hide the highlighted call's hooks, one row per run. False off a call.
+    pub fn toggle_hooks(&mut self) -> bool {
+        let Some(i) = self.cursor.filter(|&i| matches!(self.rows[i].body, Body::Call(_))) else { return false };
+        if !self.hooks_open.remove(&i) {
+            self.hooks_open.insert(i);
+        }
+        true
+    }
+
+    /// `b`: only calls of one tool (most used first), then every row again.
+    pub fn cycle_tool(&mut self) -> bool {
+        let tools = extra::tool_counts(self.rows.iter().filter_map(|r| match &r.body {
+            Body::Call(c) => Some(c.tool.as_str()),
+            _ => None,
+        }));
+        let next = match &self.tool_filter {
+            None => tools.first().cloned(),
+            Some(t) => tools.iter().position(|x| x == t).and_then(|p| tools.get(p + 1)).cloned(),
+        };
+        if next.is_none() && self.tool_filter.is_none() {
+            return false;
+        }
+        self.tool_filter = next;
+        self.cursor = None;
+        self.top = 0;
+        true
+    }
+
+    /// The highlighted call's hook runs, once the worker has read them.
+    pub fn selected_hooks(&self) -> Option<&[xai_grok_traces::HookRun]> {
+        let (session, c) = self.selected_call()?;
+        self.hooks.get(&(session.to_string(), c.line)).map(Vec::as_slice)
+    }
+
+    /// The text of the hook popup for the highlighted call: each run, its command, stdout and stderr.
+    pub fn hook_report(&self) -> Option<String> {
+        Some(extra::hook_report(self.selected_hooks()?)).filter(|t| !t.is_empty())
     }
 
     /// The subagent `f` opens: the highlighted row's agent when it is not the root, else the child a highlighted
@@ -680,8 +851,116 @@ impl Follow {
         out
     }
 
+    /// Reads, for the calls near the cursor (or the tail), the raw lines that hold a shell command or an edit, and asks
+    /// the worker for the hooks of the ones that finished. At most [`READS_PER_FRAME`] reads a frame; the rest wait.
+    fn prefetch(&mut self, vis: &[usize], index: Option<&TraceIndex>) {
+        self.pending_reads = false;
+        let at = self.at(vis).unwrap_or(0);
+        let (lo, hi) = (at.saturating_sub(40), (at + 40).min(vis.len()));
+        let mut reads = READS_PER_FRAME;
+        for pos in (lo..hi).rev() {
+            let Some((session, c)) = self.call_at(vis[pos]) else { continue };
+            let (session, c) = (session.to_string(), c.clone());
+            if c.line < 0 {
+                continue;
+            }
+            let key = (session.clone(), c.line);
+            let (shell, edit) = (language(&c.tool).is_some(), extra::is_edit(&c.tool));
+            if let Some(index) = index
+                && (shell || edit)
+                && !self.cmds.contains_key(&key)
+                && !self.edits.contains_key(&key)
+            {
+                if reads == 0 {
+                    self.pending_reads = true;
+                    continue;
+                }
+                reads -= 1;
+                let raw = index.raw_line(&session, c.line).ok().flatten();
+                if shell {
+                    self.cmds.insert(key.clone(), raw.as_deref().and_then(|r| extra::call_command(r, c.call_id.as_deref())));
+                } else {
+                    self.edits.insert(key.clone(), raw.as_deref().and_then(|r| extra::edit_input(r, c.call_id.as_deref())));
+                }
+            }
+            if (c.result.is_some() || c.no_result) && !self.hooks_asked.contains(&key) && self.send(Job::Hooks { key: key.clone(), call_id: c.call_id.clone(), tool: c.tool.clone() }) {
+                self.hooks_asked.insert(key);
+            }
+        }
+    }
+
+    /// The stats band: performance (calls, time, errors, context), system impact (the harness process, hook time) and
+    /// project impact (files touched), then the file list when `F` is on. Empty when `S` turned it off.
+    pub fn stats_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        if !self.stats_on {
+            return Vec::new();
+        }
+        let faint = Style::default().fg(theme.gray_dim);
+        let gray = Style::default().fg(theme.gray);
+        let bad = Style::default().fg(theme.accent_error);
+        let calls: Vec<&Call> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.body {
+                Body::Call(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        let errors = calls.iter().filter(|c| c.result.as_ref().is_some_and(|r| !r.ok)).count();
+        let (slow, total) = extra::timings(calls.iter().enumerate().filter_map(|(i, c)| c.result.as_ref().and_then(|r| r.ms).map(|m| (i, m))));
+        let label = |s: &str| Span::styled(format!("{s:<8}"), faint);
+        let mut perf = vec![label("perf"), Span::styled(format!("{} call{} · {} active · ", calls.len(), if calls.len() == 1 { "" } else { "s" }, fmt_ms(total)), gray)];
+        perf.push(Span::styled(format!("{errors} error{}", if errors == 1 { "" } else { "s" }), if errors > 0 { bad } else { gray }));
+        if errors > 0 {
+            perf.push(Span::styled(" (e)", faint));
+        }
+        if let Some((i, ms)) = slow {
+            perf.push(Span::styled(format!(" · slowest {} {}", fmt_ms(ms), truncate_str(first_line(&calls[i].what), 24)), gray));
+        }
+        let curve: Vec<i64> = self.data.ctx.iter().map(|(_, t)| *t).collect();
+        if let Some(last) = curve.last() {
+            perf.push(Span::styled(format!(" · ctx {} {}", sparkline(&curve, 16), fmt_tokens(*last)), gray));
+        }
+        let hook_runs: Vec<&xai_grok_traces::HookRun> = self.hooks.values().flatten().collect();
+        let hook_ms: i64 = hook_runs.iter().filter_map(|r| r.ms).sum();
+        let mut sys = vec![label("system")];
+        sys.push(Span::styled(
+            match (&self.usage, self.root.host.is_some(), self.ended) {
+                (Some((_, u, cpu)), ..) => format!("mem {} · cpu {}", extra::fmt_bytes(u.rss_bytes), cpu.map_or("…".to_string(), |c| format!("{c:.0}%"))),
+                (None, true, _) => "process not sampled (other machine)".to_string(),
+                (None, _, true) => "process ended".to_string(),
+                _ => "process not found".to_string(),
+            },
+            gray,
+        ));
+        if !hook_runs.is_empty() {
+            let failed = hook_runs.iter().filter(|r| !r.ok).count();
+            sys.push(Span::styled(format!(" · hooks {} runs {}", hook_runs.len(), fmt_ms(hook_ms)), gray));
+            if failed > 0 {
+                sys.push(Span::styled(format!(" ({failed} failed)"), bad));
+            }
+        }
+        let edited = self.data.files.iter().filter(|f| f.edits > 0).count();
+        let read = self.data.files.iter().filter(|f| f.edits == 0 && f.reads > 0).count();
+        let proj = vec![label("project"), Span::styled(format!("{edited} file{} edited · {read} read · F lists them", if edited == 1 { "" } else { "s" }), gray)];
+        let mut out: Vec<Line<'static>> = [perf, sys, proj].into_iter().map(|spans| truncate_line(Line::from(spans), width)).collect();
+        if self.files_on {
+            if self.data.files.is_empty() {
+                out.push(Line::from(Span::styled("  no files touched", faint)));
+            }
+            for f in self.data.files.iter().take(6) {
+                let line = format!("  edit {} · read {}  {}", f.edits, f.reads, f.path);
+                out.push(truncate_line(Line::from(Span::styled(line, if f.edits > 0 { gray } else { faint })), width));
+            }
+            if self.data.files.len() > 6 {
+                out.push(Line::from(Span::styled(format!("  … +{} files", self.data.files.len() - 6), faint)));
+            }
+        }
+        out
+    }
+
     /// `links` is [`Self::links`], computed once per frame.
-    fn row_lines(&self, i: usize, width: usize, now_ms: i64, theme: &Theme, body: Option<&[String]>, links: &HashMap<usize, usize>) -> Vec<Line<'static>> {
+    fn row_lines(&self, i: usize, width: usize, now_ms: i64, theme: &Theme, body: Option<&[String]>, diff: Option<&[Line<'static>]>, links: &HashMap<usize, usize>) -> Vec<Line<'static>> {
         let row = &self.rows[i];
         let ind = self.lead(i, width);
         let lead = self.lead_spans(i, width, theme);
@@ -811,15 +1090,17 @@ impl Follow {
                 }
                 out
             }
-            // grok's tool row: the diamond carries the outcome, the name and target stay quiet.
+            // grok's tool row: the diamond carries the outcome. A shell or python call shows its command, highlighted, one
+            // line per command; the tool's name steps back. A finished call ends with its duration bar, then its hooks badge.
             Body::Call(c) => {
                 let failed = c.result.as_ref().is_some_and(|r| !r.ok);
-                let name = format!("{}  ", c.tool);
+                let session = c.session.clone().unwrap_or_else(|| row.agent.clone());
                 let kid = links.get(&i).map(|&at| &self.agents[at]).filter(|_| !failed);
                 let (diamond, status, status_style) = match (kid, &c.result, c.no_result) {
                     // A dispatch call: the child's model, calls and state. A background agent's call has its result
                     // at launch, so only the child's end makes it `✓`.
                     (Some(a), _, _) => {
+                        let name_w = c.tool.width() + 2;
                         let calls = self.rows.iter().filter(|r| r.agent == a.id && matches!(r.body, Body::Call(_))).count();
                         let state = if a.ended {
                             a.end_ms.map_or_else(|| "✓".to_string(), |e| format!("✓ {}", took((e - c.started_ms).max(0))))
@@ -835,7 +1116,7 @@ impl Follow {
                             state,
                         ];
                         // The label keeps at least 12 columns: drop `N calls`, then the model.
-                        let fits = |s: &str| w.saturating_sub(2 + name.width() + s.width() + 2) >= 12;
+                        let fits = |s: &str| w.saturating_sub(2 + name_w + s.width() + 2) >= 12;
                         let pick = options.iter().find(|s| fits(s.as_str())).unwrap_or(&options[2]).clone();
                         let diamond = if a.ended {
                             blend_color(theme.bg_base, theme.accent_success, DIM_ACCENT).unwrap_or(theme.accent_success)
@@ -844,24 +1125,94 @@ impl Follow {
                         };
                         (diamond, pick, if a.ended { faint } else { gray })
                     }
-                    (None, Some(r), _) if r.ok => (
-                        blend_color(theme.bg_base, theme.accent_success, DIM_ACCENT).unwrap_or(theme.accent_success),
-                        r.ms.map_or_else(String::new, took),
-                        faint,
-                    ),
+                    (None, Some(r), _) if r.ok => (blend_color(theme.bg_base, theme.accent_success, DIM_ACCENT).unwrap_or(theme.accent_success), String::new(), faint),
                     (None, Some(r), _) => (theme.accent_error, format!("✗ {}", first_line(&r.error)).trim_end().to_string(), Style::default().fg(theme.accent_error)),
                     (None, None, true) => (theme.gray_dim, "no result".to_string(), faint),
                     (None, None, false) => (theme.accent_running, format!("… {}", span_text((now_ms - c.started_ms) / 1000)), gray),
                 };
                 let status = truncate_str(&status, w / 2);
-                let name_style = if failed { Style::default().fg(theme.accent_error) } else { gray }.add_modifier(Modifier::BOLD);
-                let room = w.saturating_sub(2 + name.width() + status.width() + 2);
-                let what = truncate_str(first_line(&c.what), room);
-                // Muted even when it is a command, as grok's collapsed rows are: prose stays the brightest thing.
-                let mut line = plain(vec![Span::styled("◆ ", Style::default().fg(diamond)), Span::styled(name, name_style), Span::styled(what, gray)]);
-                right_align(&mut line, Some(status).filter(|s| !s.is_empty()), width, status_style);
-                let mut lines = vec![line];
-                if let Some(rows) = body {
+                // The right edge: hooks badge, then the bar and duration of a finished call, else its status.
+                let mut right: Vec<Span<'static>> = Vec::new();
+                if let Some((badge, bad)) = self.hooks.get(&(session.clone(), c.line)).and_then(|r| extra::hook_badge(r)) {
+                    let style = if bad { Style::default().fg(theme.accent_error) } else { faint };
+                    right.push(Span::styled(badge, style));
+                    right.push(Span::raw("  "));
+                }
+                match (&c.result, kid) {
+                    (Some(r), None) if r.ok => {
+                        if let Some(ms) = r.ms {
+                            // Narrow screens keep the text; the bar needs the room.
+                            if width >= BAR_MIN_WIDTH {
+                                let max = self.slow.map_or(ms, |(_, m)| m);
+                                let bar_style = if self.slow.is_some_and(|(at, _)| at == i) { Style::default().fg(theme.accent_tool) } else { faint };
+                                right.push(Span::styled(duration_bar(Some(ms), max, BAR_W), bar_style));
+                                right.push(Span::raw(" "));
+                            }
+                            right.push(Span::styled(took(ms), faint));
+                        }
+                    }
+                    _ => right.push(Span::styled(status, status_style)),
+                }
+                let right_w: usize = right.iter().map(|s| s.content.width()).sum();
+                let room = w.saturating_sub(2 + right_w + 2);
+                let lang = language(&c.tool);
+                let cmd = lang.and_then(|_| self.cmds.get(&(session.clone(), c.line)).cloned().flatten().or_else(|| c.cmd.clone()));
+                let mut lines: Vec<Line<'static>> = Vec::new();
+                let mark = Span::styled("◆ ", Style::default().fg(diamond));
+                match cmd.filter(|_| kid.is_none()) {
+                    Some(cmd) => {
+                        let all: Vec<&str> = cmd.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+                        let mut hl = (lang == Some("python")).then(|| crate::syntax::get_syntect()).and_then(|sy| sy.highlight_lines_for_token("python").map(|h| (h, sy)));
+                        for (n, text) in all.iter().take(CMD_LINES).enumerate() {
+                            let spans = match &mut hl {
+                                Some((h, sy)) => highlight(h, text, &sy.syntax_set),
+                                None => crate::views::tasks_pane::highlight_bash_command(text),
+                            };
+                            let avail = if n == 0 { room } else { w.saturating_sub(2) };
+                            let spans = truncate_line(Line::from(spans), avail).spans;
+                            let mut line = plain(vec![if n == 0 { mark.clone() } else { Span::raw("  ") }]);
+                            line.spans.extend(spans);
+                            lines.push(line);
+                        }
+                        if all.len() > CMD_LINES {
+                            lines.push(plain(vec![Span::raw("  "), Span::styled(format!("… +{} lines", all.len() - CMD_LINES), faint)]));
+                        }
+                    }
+                    None => {
+                        // Not a shell call (or its command is not known): the tool's name, quiet, and its target.
+                        let name = if lang.is_some() && kid.is_none() { String::new() } else { format!("{}  ", c.tool) };
+                        let name_style = if failed { Style::default().fg(theme.accent_error).add_modifier(Modifier::BOLD) } else { faint };
+                        let room = room.saturating_sub(name.width());
+                        let what = truncate_str(first_line(&c.what), room);
+                        let mut spans = vec![mark, Span::styled(name, name_style), Span::styled(what, gray)];
+                        if let Some(e) = self.edits.get(&(session.clone(), c.line)).and_then(Option::as_ref) {
+                            let (add, del) = e.counts();
+                            spans.push(Span::styled(format!("  +{add}"), Style::default().fg(theme.accent_success)));
+                            spans.push(Span::styled(format!(" -{del}"), Style::default().fg(theme.accent_error)));
+                        }
+                        lines.push(plain(spans));
+                    }
+                }
+                if let Some(first) = lines.first_mut() {
+                    right_align_spans(first, right, width);
+                }
+                if self.hooks_open.contains(&i) {
+                    match self.hooks.get(&(session.clone(), c.line)).filter(|r| !r.is_empty()) {
+                        Some(runs) => {
+                            for (text, ok) in extra::hook_rows(runs) {
+                                let style = if ok { faint } else { Style::default().fg(theme.accent_error) };
+                                lines.push(plain(vec![Span::raw("    "), Span::styled(truncate_str(&text, w.saturating_sub(4)), style)]));
+                            }
+                        }
+                        None => lines.push(plain(vec![Span::raw("    "), Span::styled("no hooks recorded for this call", faint)])),
+                    }
+                }
+                if let Some(d) = diff {
+                    lines.extend(d.iter().cloned());
+                    if let Some(r) = c.result.as_ref().filter(|r| !r.ok) {
+                        lines.push(plain(vec![Span::raw("  "), Span::styled(format!("✗ {}", truncate_str(first_line(&r.error), w.saturating_sub(4))), Style::default().fg(theme.accent_error))]));
+                    }
+                } else if let Some(rows) = body {
                     lines.extend(body_lines(rows, &ind, &c.tool, failed, theme));
                 }
                 lines
@@ -901,7 +1252,7 @@ impl Follow {
         }
         let width = area.width as usize;
         let paused = self.paused().then(|| format!("paused · {} new · G live", self.rows.len().saturating_sub(self.paused_len)));
-        let status = [paused, self.filter_name().map(|n| format!("agent: {n}")), self.note.clone(), self.err.as_ref().map(|e| format!("index: {e}"))]
+        let status = [paused, self.filter_name().map(|n| format!("agent: {n}")), self.tool_filter.as_ref().map(|t| format!("tool: {t} (b)")), self.note.clone(), self.err.as_ref().map(|e| format!("index: {e}"))]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -920,9 +1271,36 @@ impl Follow {
             return;
         }
         let links = self.links();
+        self.slow = extra::timings(self.rows.iter().enumerate().filter_map(|(i, r)| match &r.body {
+            Body::Call(c) => c.result.as_ref().filter(|r| r.ok).and_then(|r| r.ms).filter(|m| *m > 0).map(|m| (i, m)),
+            _ => None,
+        }))
+        .0;
+        self.prefetch(&vis, index);
         let open: Vec<usize> = vis.iter().copied().filter(|i| self.open.contains(i)).collect();
+        // An opened edit is its diff; every other opened call is its command, a rule and its result.
+        let mut diffs: HashMap<usize, Vec<Line<'static>>> = HashMap::new();
+        for &i in &open {
+            let Some((session, c)) = self.call_at(i) else { continue };
+            let Some(Some(edit)) = self.edits.get(&(session.to_string(), c.line)) else { continue };
+            let pad = self.lead(i, width).width() + 2;
+            let mut lines: Vec<Line<'static>> = extra::diff_lines(edit, width.saturating_sub(pad).max(10), theme)
+                .into_iter()
+                .map(|mut l| {
+                    l.spans.insert(0, Span::raw(" ".repeat(pad)));
+                    l
+                })
+                .collect();
+            if lines.len() > DIFF_LINES {
+                let more = lines.len() - DIFF_LINES;
+                lines.truncate(DIFF_LINES);
+                lines.push(Line::from(Span::styled(format!("{}… +{more} lines", " ".repeat(pad)), Style::default().fg(theme.gray_dim))));
+            }
+            diffs.insert(i, lines);
+        }
         let bodies: HashMap<usize, Vec<String>> = open
             .into_iter()
+            .filter(|i| !diffs.contains_key(i))
             .filter_map(|i| {
                 let lead = self.lead(i, width).width();
                 Some((i, self.body_rows(i, index, width.saturating_sub(lead))?))
@@ -931,12 +1309,13 @@ impl Follow {
         // A row's lines, its leading gap (if any) as an empty first line.
         let lines_at = |me: &Self, pos: usize| {
             let i = vis[pos];
-            let mut lines = me.row_lines(i, width, now_ms, theme, bodies.get(&i).map(Vec::as_slice), &links);
+            let mut lines = me.row_lines(i, width, now_ms, theme, bodies.get(&i).map(Vec::as_slice), diffs.get(&i).map(Vec::as_slice), &links);
             if me.gap_before(&vis, pos) {
                 lines.insert(0, Line::default());
             }
             lines
         };
+        let diff_rows: HashSet<usize> = diffs.keys().copied().collect();
         let last = vis.len() - 1;
         match self.cursor.and_then(|c| vis.iter().position(|&i| i == c)) {
             Some(p) => {
@@ -973,7 +1352,9 @@ impl Follow {
                     return;
                 }
                 buf.set_line(body.x, y, &truncate_line(line, width), body.width);
-                if selected {
+                // An opened diff keeps its own add and remove bands: only the call's line takes the selection.
+                let diff_open = diff_rows.contains(&vis[pos]);
+                if selected && !(diff_open && n > usize::from(gap)) {
                     select_row(buf, Rect { x: body.x, y, width: body.width, height: 1 }, theme);
                 }
                 y += 1;
@@ -1018,6 +1399,25 @@ fn right_align(line: &mut Line<'static>, right: Option<String>, width: usize, st
     }
     line.spans.push(Span::styled(" ".repeat(width - used - right.width()), style));
     line.spans.push(Span::styled(right, style));
+}
+
+/// Columns of a call's duration bar.
+const BAR_W: usize = 6;
+/// Narrower than this a call row keeps its text and its time, and drops the bar.
+const BAR_MIN_WIDTH: usize = 70;
+
+/// `right_align` for several spans: they end at the line's right edge when they fit with two columns to spare.
+fn right_align_spans(line: &mut Line<'static>, right: Vec<Span<'static>>, width: usize) {
+    let rw: usize = right.iter().map(|s| s.content.width()).sum();
+    if rw == 0 {
+        return;
+    }
+    let used = line.width();
+    if used + rw + 2 > width {
+        return;
+    }
+    line.spans.push(Span::raw(" ".repeat(width - used - rw)));
+    line.spans.extend(right);
 }
 
 fn now_ms() -> i64 {
@@ -1152,7 +1552,7 @@ mod tests {
             "   then run the tests",
             "◆ Thought  the tokenizer",
             "I will patch",
-            "◆ Bash  run the tests",
+            "◆ run the tests",
             "0.4s",
             "✗ exit 1  no such file",
             "… 12s",
@@ -1166,7 +1566,7 @@ mod tests {
         let lines: Vec<&str> = screen.lines().collect();
         let text = lines.iter().position(|l| l.starts_with("I will patch")).unwrap();
         assert!(lines[text - 1].is_empty() && lines[text + 1].is_empty(), "agent text has air around it\n{screen}");
-        let bash = lines.iter().position(|l| l.starts_with("◆ Bash  run the tests")).unwrap();
+        let bash = lines.iter().position(|l| l.starts_with("◆ run the tests")).unwrap();
         assert!(lines[bash + 1].starts_with("◆ Agent"), "calls stay packed together\n{screen}");
     }
 
@@ -1325,7 +1725,7 @@ mod tests {
         let lines = draw(&mut f, 120, 16);
         assert!(lines.iter().any(|l| l.starts_with("↳ 1 U") && l.contains("◆ Read")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.starts_with("↳ 2 o") && l.contains("◆ Read")), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.starts_with("◆ Bash")), "root rows have no tag\n{lines:#?}");
+        assert!(lines.iter().any(|l| l.starts_with("◆ ls")), "root rows have no tag\n{lines:#?}");
         assert!(!lines.iter().any(|l| l.starts_with("0 ")), "{lines:#?}");
     }
 
@@ -1578,10 +1978,10 @@ mod tests {
             buf[(x, y)].fg
         };
         let done = blend_color(theme.bg_base, theme.accent_success, DIM_ACCENT).unwrap();
-        assert_eq!(fg("◆ Bash  run"), done, "a finished call's diamond is dimmed green");
+        assert_eq!(fg("◆ run the tests"), done, "a finished call's diamond is dimmed green");
         assert_eq!(fg("◆ Read"), theme.accent_error, "a failed call's diamond is red");
         assert_eq!(fg("I will patch"), theme.text_primary, "agent text is the brightest thing in the stream");
-        let (x, y) = at("◆ Bash  run the tests");
+        let (x, y) = at("◆ Read");
         assert_eq!(buf[(x + 8, y)].fg, theme.gray, "a call's target is muted");
     }
 
@@ -1664,5 +2064,195 @@ mod tests {
         assert!(lines[0].spans.len() > 2, "a gutter plus several coloured tokens, got {:?}", lines[0]);
         assert_eq!(lines.last().unwrap().spans.last().unwrap().content, "2");
         assert_eq!(body_lines(&rows, "", "Read", false, &theme)[0].spans.len(), 2, "no language: gutter and one plain span");
+    }
+
+    /// A Claude transcript with a multi-line Bash call (and two hooks on it), and an Edit call, in a tempdir index.
+    /// Returns the follow screen on it with both calls applied, and the index to render against.
+    fn fixture() -> (tempfile::TempDir, TraceIndex, Follow) {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("claude/-w");
+        std::fs::create_dir_all(&proj).unwrap();
+        let script = "cd /repo\ngit status\ncargo build\ncargo test\nrg todo\nls -la\nwc -l\ndu -sh";
+        let lines = [
+            json!({"type":"user","timestamp":"2026-10-01T00:00:01Z","cwd":"/w","message":{"role":"user","content":"do it"}}),
+            json!({"type":"assistant","timestamp":"2026-10-01T00:00:02Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":script}}]}}),
+            json!({"type":"attachment","timestamp":"2026-10-01T00:00:02Z","attachment":{"type":"hook_success","hookName":"PreToolUse:Bash","hookEvent":"PreToolUse","toolUseID":"t1","exitCode":"0","stdout":"fine","stderr":"","durationMs":"12","command":"rtk"}}),
+            json!({"type":"attachment","timestamp":"2026-10-01T00:00:02Z","attachment":{"type":"hook_non_blocking_error","hookName":"PostToolUse:Bash","hookEvent":"PostToolUse","toolUseID":"t1","exitCode":"1","stdout":"","stderr":"no good","durationMs":"30","command":"lint"}}),
+            json!({"type":"user","timestamp":"2026-10-01T00:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}}),
+            json!({"type":"assistant","timestamp":"2026-10-01T00:00:04Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/w/lib.rs","old_string":"fn old_name() {}","new_string":"fn new_name() {}\nfn extra() {}"}}]}}),
+            json!({"type":"user","timestamp":"2026-10-01T00:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"edited"}]}}),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(proj.join("11111111-2222-3333-4444-555555555555.jsonl"), text.join("\n") + "\n").unwrap();
+        let roots = [xai_grok_traces::Root { id: "claude-projects".into(), source: "claude".into(), path: tmp.path().join("claude"), format: xai_grok_traces::Format::Jsonl, file_name: None }];
+        let db = tmp.path().join("idx/t.sqlite");
+        let mut index = TraceIndex::open(&db).unwrap();
+        index.scan(&roots).unwrap();
+        let root = index.list_sessions(&Default::default()).unwrap().remove(0);
+        let calls: Vec<i64> = index.list_events(&root.id, &Default::default()).unwrap().into_iter().filter(|e| e.kind == "tool" && e.role.as_deref() == Some("tool")).map(|e| e.line).collect();
+        assert_eq!(calls.len(), 2, "two calls indexed");
+        let id = root.id.clone();
+        let mut f = Follow::bare(root);
+        f.db = Some(db);
+        f.apply(
+            &[
+                call(&id, 0, calls[0], "t1", "Bash", "run the build"),
+                done(&id, 0, calls[0] + 3, "t1", true, "", 800),
+                call(&id, 0, calls[1], "t2", "Edit", "/w/lib.rs"),
+                done(&id, 0, calls[1] + 1, "t2", true, "", 30),
+            ],
+            13_000,
+        );
+        (tmp, index, f)
+    }
+
+    fn draw_with(f: &mut Follow, index: &TraceIndex, w: u16, h: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        f.render(&mut buf, area, Some(index), &Theme::current(), 13_000);
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    /// Polls until the worker has answered `n` hook reads (or the wait runs out).
+    fn wait_for_hooks(f: &mut Follow, index: &TraceIndex, n: usize) {
+        for _ in 0..200 {
+            draw_with(f, index, 100, 30);
+            f.poll(13_000);
+            if f.hooks.len() >= n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("hooks never arrived: {:?}", f.hooks);
+    }
+
+    #[test]
+    fn a_multiline_command_is_the_row_one_line_each_and_the_tool_name_steps_back() {
+        let (_tmp, index, mut f) = fixture();
+        let screen = draw_with(&mut f, &index, 100, 30).join("\n");
+        for want in ["◆ cd /repo", "  git status", "  cargo build", "  cargo test", "  rg todo", "  ls -la", "… +2 lines"] {
+            assert!(screen.contains(want), "missing {want:?}\n{screen}");
+        }
+        assert!(!screen.contains("wc -l"), "past the cap the rest folds\n{screen}");
+        assert!(!screen.contains("Bash"), "a shell call does not show its tool name\n{screen}");
+        let first = screen.lines().find(|l| l.contains("◆ cd /repo")).unwrap();
+        assert!(first.trim_end().ends_with("0.8s") && first.contains('*'), "duration bar with * on the slowest, at the right\n{first}");
+        // The command is highlighted, not muted grey.
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        f.render(&mut buf, area, Some(&index), &Theme::current(), 13_000);
+        let y = (0..30u16).find(|&y| (0..100u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().contains("git status")).unwrap();
+        let theme = Theme::current();
+        assert_ne!(buf[(4, y)].fg, theme.gray, "the command row is not the muted grey of a call target");
+    }
+
+    #[test]
+    fn l_on_an_edit_shows_a_highlighted_diff_not_the_transcript_json() {
+        let (_tmp, index, mut f) = fixture();
+        draw_with(&mut f, &index, 100, 30);
+        assert!(draw_with(&mut f, &index, 100, 30).join("\n").contains("+2 -1"), "the row carries its added and removed lines");
+        f.key(KeyCode::Char('j'));
+        assert!(f.selected_call().is_some_and(|(_, c)| c.tool == "Edit"));
+        f.key(KeyCode::Char('l'));
+        let screen = draw_with(&mut f, &index, 100, 30).join("\n");
+        assert!(screen.contains("fn old_name() {}") && screen.contains("fn new_name() {}") && screen.contains("fn extra() {}"), "{screen}");
+        assert!(!screen.contains("parentUuid") && !screen.contains("old_string"), "{screen}");
+        // A removed line is on the removed band, an added one on the added band.
+        let theme = Theme::current();
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        f.render(&mut buf, area, Some(&index), &theme, 13_000);
+        let bg_of = |needle: &str| {
+            let y = (0..30u16).find(|&y| (0..100u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().contains(needle)).unwrap();
+            buf[(99, y)].bg
+        };
+        assert_eq!(bg_of("fn old_name() {}"), theme.diff_delete_bg);
+        assert_eq!(bg_of("fn extra() {}"), theme.diff_insert_bg);
+    }
+
+    #[test]
+    fn hooks_show_as_a_badge_expand_under_the_call_and_open_with_their_output() {
+        let (_tmp, index, mut f) = fixture();
+        wait_for_hooks(&mut f, &index, 2);
+        let screen = draw_with(&mut f, &index, 100, 30).join("\n");
+        let first = screen.lines().find(|l| l.contains("◆ cd /repo")).unwrap();
+        assert!(first.contains("2 hooks 42ms"), "{first}");
+        // A failed hook makes the badge red.
+        let theme = Theme::current();
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        f.render(&mut buf, area, Some(&index), &theme, 13_000);
+        let (x, y) = (0..30u16).find_map(|y| (0..100u16).find(|&x| buf[(x, y)].symbol() == "2" && buf[(x + 2, y)].symbol() == "h").map(|x| (x, y))).expect("badge drawn");
+        assert_eq!(buf[(x, y)].fg, theme.accent_error);
+        // Edit has no hooks: no badge on its row.
+        assert!(!screen.lines().any(|l| l.contains("Edit") && l.contains("hook")));
+        // H on the Bash call lists the runs; O's text has stderr.
+        f.key(KeyCode::Char('g'));
+        assert!(f.selected_call().is_some_and(|(_, c)| c.tool == "Bash"), "{:?}", f.cursor);
+        assert!(f.key(KeyCode::Char('H')));
+        let open = draw_with(&mut f, &index, 100, 30).join("\n");
+        assert!(open.contains("✓ PreToolUse:Bash (12ms)") && open.contains("✗ PostToolUse:Bash exit 1 (30ms)"), "{open}");
+        let report = f.hook_report().expect("report");
+        assert!(report.contains("--- stderr\nno good") && report.contains("--- stdout\nfine"), "{report}");
+        assert!(f.key(KeyCode::Char('H')));
+        assert!(!draw_with(&mut f, &index, 100, 30).join("\n").contains("✓ PreToolUse:Bash"));
+    }
+
+    #[test]
+    fn a_call_with_no_hook_records_shows_no_badge_and_says_so_when_asked() {
+        let mut f = Follow::bare(session());
+        f.apply(&stream(), 13_000);
+        f.step(-2);
+        f.hooks_open.insert(f.cursor.unwrap());
+        let screen = screen(&mut f, 70, 16);
+        assert!(!screen.contains(" hooks "), "{screen}");
+        assert!(f.hook_report().is_none());
+    }
+
+    #[test]
+    fn b_filters_to_one_tool_most_used_first_then_back_to_all() {
+        let mut f = Follow::bare(session());
+        f.apply(&stream(), 13_000);
+        assert!(f.cycle_tool());
+        assert_eq!(f.tool_filter.as_deref(), Some("Bash"));
+        assert!(f.visible().iter().all(|&i| matches!(&f.rows[i].body, Body::Call(c) if c.tool == "Bash")));
+        assert!(screen(&mut f, 70, 16).contains("tool: Bash (b)"));
+        assert!(f.cycle_tool() && f.tool_filter.as_deref() == Some("Agent"));
+        for _ in 0..2 {
+            f.cycle_tool();
+        }
+        assert_eq!(f.tool_filter, None, "the cycle ends on every row again");
+    }
+
+    #[test]
+    fn the_stats_band_counts_calls_errors_and_time_and_s_hides_it() {
+        let mut f = Follow::bare(session());
+        f.apply(&stream(), 13_000);
+        f.data = DeckData { ctx: vec![(1, 10_000), (2, 60_000), (3, 132_000)], files: vec![xai_grok_traces::FileTouch { path: "src/a.rs".into(), edits: 2, reads: 1 }] };
+        let text: Vec<String> = f.stats_lines(120, &Theme::current()).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert!(text[0].contains("calls") && text[0].contains("1 error") && text[0].contains("slowest 400ms") && text[0].contains("132k"), "{text:?}");
+        assert!(text[1].starts_with("system") && text[1].contains("process not found"), "{text:?}");
+        assert!(text[2].contains("1 file edited"), "{text:?}");
+        assert_eq!(text.len(), 3);
+        f.key(KeyCode::Char('F'));
+        let with_files = f.stats_lines(120, &Theme::current());
+        assert_eq!(with_files.len(), 4);
+        assert!(with_files[3].spans[0].content.contains("edit 2 · read 1  src/a.rs"));
+        f.key(KeyCode::Char('S'));
+        assert!(f.stats_lines(120, &Theme::current()).is_empty());
+    }
+
+    #[test]
+    fn a_running_process_shows_its_memory_and_cpu() {
+        let mut f = Follow::bare(SessionRow { harness_pid: Some(i64::from(std::process::id())), harness_start: None, ..session() });
+        assert!(f.poll_extra(10_000), "the first sample is a change");
+        assert!(f.usage.as_ref().is_some_and(|(_, u, cpu)| u.rss_bytes > 0 && cpu.is_none()));
+        assert!(!f.poll_extra(10_500), "sampled at most once a second");
+        f.poll_extra(11_500);
+        let text: Vec<String> = f.stats_lines(120, &Theme::current()).iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert!(text[1].contains("mem ") && text[1].contains("cpu "), "{text:?}");
+        f.ended = true;
+        f.poll_extra(20_000);
+        assert!(f.usage.is_none(), "an ended session is not sampled");
     }
 }

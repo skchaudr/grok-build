@@ -1196,7 +1196,9 @@ mod tests {
             .collect::<Vec<_>>();
         let at = |needle: &str| text.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle}: {text:#?}"));
         assert!(text[at("+2 lines")].contains("…"), "a 5-line prompt folds to 3 lines: {text:#?}");
-        assert_eq!(at("Read"), at("Bash") + 1, "calls sit on consecutive rows: {text:#?}");
+        // A shell call is its command (the tool's name steps back); calls still sit on consecutive rows.
+        assert_eq!(at("Read"), at("cargo test") + 1, "calls sit on consecutive rows: {text:#?}");
+        assert!(!text.iter().any(|l| l.contains("Bash")), "{text:#?}");
     }
 
     #[test]

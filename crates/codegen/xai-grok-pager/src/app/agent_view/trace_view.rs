@@ -82,6 +82,13 @@ impl AgentView {
             state.help = true;
             return Some(InputOutcome::Changed);
         }
+        // `v`: this session on the follow deck (the deck's `v` comes back).
+        if key.code == KeyCode::Char('v')
+            && key.modifiers.is_empty()
+            && let Some(row) = row.clone()
+        {
+            return Some(InputOutcome::Action(crate::app::actions::Action::TracesOpenDeck(Box::new(row))));
+        }
         // Running, open in acpx, or recently written: the same rows the list badges. Otherwise `J` stays the
         // scrollback's next turn.
         if !row.as_ref().is_some_and(|r| state.owner(r).is_some()) {

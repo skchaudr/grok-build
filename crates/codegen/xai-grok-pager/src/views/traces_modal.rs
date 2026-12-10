@@ -37,7 +37,7 @@ mod deck;
 mod help;
 mod inspect;
 mod standalone;
-mod stats;
+pub(crate) mod stats;
 mod summaries;
 mod views_popup;
 mod keys;
@@ -1065,7 +1065,7 @@ impl TracesModalState {
     }
 
     /// Tail `row` in process. A session on another machine stays on the list: Enter there copies it into grok's view.
-    pub(super) fn open_follow_row(&mut self, row: SessionRow) -> bool {
+    pub(crate) fn open_follow_row(&mut self, row: SessionRow) -> bool {
         if row.host.is_some() {
             self.set_status("follow runs on this machine only; open the row instead");
             return true;
@@ -1152,6 +1152,27 @@ impl TracesModalState {
         self.raw_source = fetch(call.line).ok().flatten();
         let body = compose_body(fetch(call.line), call.result.as_ref().filter(|r| r.line >= 0).map(|r| (fetch(r.line), !r.ok)));
         self.payload.open(Some(body), Shape::Call);
+        self.raw_scroll = 0;
+        self.follow_return = true;
+        self.mode = Mode::Inspector;
+        true
+    }
+
+    /// `O` in the deck: the highlighted call's hooks in the inspector, each run with its command, stdout and stderr.
+    /// Esc comes back to the deck.
+    pub(super) fn follow_hook_popup(&mut self) -> bool {
+        let Some(f) = self.follow_view.as_ref() else { return false };
+        if f.selected_call().is_none() {
+            self.set_status("O opens a call's hooks: highlight a call first");
+            return true;
+        }
+        let Some(text) = f.hook_report() else {
+            self.set_status("no hooks recorded for this call");
+            return true;
+        };
+        self.raw = Some(text.clone());
+        self.raw_source = None;
+        self.payload.open(Some(Ok(text)), Shape::Prose);
         self.raw_scroll = 0;
         self.follow_return = true;
         self.mode = Mode::Inspector;

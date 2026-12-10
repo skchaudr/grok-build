@@ -316,6 +316,66 @@ pub fn alive(pid: i64, start: i64) -> bool {
     }
 }
 
+// ---- what a running harness costs the machine ----
+
+/// A process's resident memory and the CPU time it has used so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcUsage {
+    pub rss_bytes: u64,
+    /// User plus system time, nanoseconds.
+    pub cpu_ns: u64,
+}
+
+/// `pid`'s memory and CPU time, or `None` when it is gone or cannot be read. Read-only: never signals the process.
+pub fn proc_usage(pid: i64) -> Option<ProcUsage> {
+    #[cfg(target_os = "macos")]
+    {
+        let pid32 = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+        // SAFETY: `proc_pidinfo` fills at most `size` bytes of the zeroed struct; `mach_timebase_info` fills its out struct.
+        let (info, tb) = unsafe {
+            let mut info: libc::proc_taskinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(pid32, libc::PROC_PIDTASKINFO, 0, std::ptr::addr_of_mut!(info).cast(), size);
+            if got != size {
+                return None;
+            }
+            let mut tb = libc::mach_timebase_info_data_t { numer: 0, denom: 0 };
+            libc::mach_timebase_info(&mut tb);
+            (info, tb)
+        };
+        // The task times are in Mach absolute units; the timebase turns them into nanoseconds (1/1 on Intel).
+        let ticks = info.pti_total_user.saturating_add(info.pti_total_system);
+        let cpu_ns = if tb.denom == 0 { ticks } else { (u128::from(ticks) * u128::from(tb.numer) / u128::from(tb.denom)) as u64 };
+        Some(ProcUsage { rss_bytes: info.pti_resident_size, cpu_ns })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+        let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Fields after the `)` that closes comm: state is the first, utime the 12th, stime the 13th.
+        let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+        let ticks: u64 = rest.get(11)?.parse::<u64>().ok()?.saturating_add(rest.get(12)?.parse().ok()?);
+        // SAFETY: `sysconf` only reads a system constant.
+        let (page, hz) = unsafe { (libc::sysconf(libc::_SC_PAGESIZE).max(1) as u64, libc::sysconf(libc::_SC_CLK_TCK).max(1) as u64) };
+        Some(ProcUsage { rss_bytes: pages * page, cpu_ns: ticks * 1_000_000_000 / hz })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// CPU use between two samples as a percentage of one core, `None` when time did not pass.
+pub fn cpu_percent(before: ProcUsage, after: ProcUsage, wall_ms: i64) -> Option<f64> {
+    if wall_ms <= 0 {
+        return None;
+    }
+    let used = after.cpu_ns.saturating_sub(before.cpu_ns) as f64;
+    Some(used / (wall_ms as f64 * 1_000_000.0) * 100.0)
+}
+
 // ---- receipts as the live signal ----
 
 /// One hook receipt as the live screen reads it.
@@ -1348,6 +1408,34 @@ mod tests {
 /// One test per row of the sequence table in `SPEC-live.md`. `@` times are seconds. Rows 7, 12, 20, 32, 37, 38,
 /// 46, 47 and 48 go through a real index in `tests/live.rs`; 40-45 and 53 belong to the remote tests.
 /// Row 52 is `tests::walk_skips_shells_by_basename`.
+#[cfg(test)]
+mod usage {
+    use super::*;
+
+    #[test]
+    fn this_process_has_memory_and_cpu_time() {
+        let me = i64::from(std::process::id());
+        let a = proc_usage(me).expect("own usage");
+        assert!(a.rss_bytes > 0);
+        // Burn a little CPU so a second sample can differ.
+        let mut x = 0u64;
+        for i in 0..5_000_000u64 {
+            x = x.wrapping_add(i * i);
+        }
+        std::hint::black_box(x);
+        let b = proc_usage(me).expect("own usage again");
+        assert!(b.cpu_ns >= a.cpu_ns);
+        assert_eq!(proc_usage(0), None);
+        assert_eq!(cpu_percent(a, b, 0), None);
+    }
+
+    #[test]
+    fn cpu_percent_is_cpu_time_over_wall_time() {
+        let (a, b) = (ProcUsage { rss_bytes: 1, cpu_ns: 0 }, ProcUsage { rss_bytes: 1, cpu_ns: 500_000_000 });
+        assert_eq!(cpu_percent(a, b, 1000), Some(50.0));
+    }
+}
+
 #[cfg(test)]
 mod seq {
     use super::*;

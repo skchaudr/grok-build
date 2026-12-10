@@ -163,6 +163,9 @@ pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
                 _ => InputOutcome::Unchanged,
             }
         }
+        KeyCode::Left => walk(state, true),
+        KeyCode::Right => walk(state, false),
+        KeyCode::Char('O') => changed(state.follow_hook_popup()),
         KeyCode::Char('f') => changed(state.follow_into()),
         KeyCode::Char('p') => changed(state.follow_parent()),
         KeyCode::Tab => jump(state, false),
@@ -175,6 +178,24 @@ pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
             }
         }
     }
+}
+
+/// ←/→: the trace listed before/after the followed one on the board, followed in place (no trip back to the board).
+fn walk(state: &mut TracesModalState, back: bool) -> InputOutcome {
+    let Some(current) = state.follow_view.as_ref().map(|f| f.root.id.clone()) else { return InputOutcome::Unchanged };
+    let Some(rows) = state.board.as_ref().map(|b| b.listed(&state.shown_roots, &state.shown_children)) else { return InputOutcome::Unchanged };
+    let at = rows.iter().position(|r| r.id == current);
+    let to = match (at, back) {
+        (Some(i), true) => i.checked_sub(1),
+        (Some(i), false) => Some(i + 1).filter(|&n| n < rows.len()),
+        (None, true) => rows.len().checked_sub(1),
+        (None, false) => (!rows.is_empty()).then_some(0),
+    };
+    let Some(row) = to.and_then(|i| rows.get(i)).cloned() else {
+        state.set_status(if back { "first trace" } else { "last trace" });
+        return InputOutcome::Changed;
+    };
+    changed(state.open_follow_row(row))
 }
 
 fn changed(did: bool) -> InputOutcome {
@@ -294,6 +315,10 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
     let status = state.status_line();
     let status_h = u16::from(status.is_some());
     let (stream_h, strip_h) = bands(area.height - status_h, others.len());
+    // The stats band sits under the header and takes only what the stream can spare.
+    let stats = state.follow_view.as_ref().map(|f| f.stats_lines(area.width.saturating_sub(4) as usize, &theme)).unwrap_or_default();
+    let stats_h = (stats.len() as u16).min(stream_h.saturating_sub(MIN_STREAM + 1));
+    let stream_h = stream_h - stats_h;
 
     render_header(
         buf,
@@ -317,9 +342,12 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
 
     // One row of air under the header, as grok's view leaves under its title bar, when the stream can spare it.
     let air = u16::from(stream_h > MIN_STREAM);
+    for (n, line) in stats.into_iter().take(stats_h as usize).enumerate() {
+        buf.set_line(area.x + 2, area.y + 1 + n as u16, &line, area.width.saturating_sub(4));
+    }
     let stream = Rect::new(
         area.x + 2,
-        area.y + 1 + air,
+        area.y + 1 + stats_h + air,
         area.width.saturating_sub(4),
         stream_h - air,
     );

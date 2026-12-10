@@ -250,6 +250,10 @@ pub fn json_event(ev: &EventRow, raw: Option<&str>, call_id: Option<&str>, agent
             v["call_id"] = json!(call_id);
             v["tool"] = json!(ev.title);
             v["what"] = json!(what);
+            // Additive (v stays 1): the call's compact argument in full (a shell command's text), when the index has one.
+            if let Some(cmd) = ev.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+                v["cmd"] = json!(cmd);
+            }
         }
         ("tool", Some("tool_result")) => {
             v["kind"] = json!("result");
@@ -596,6 +600,9 @@ impl Follower {
                     out.push(if self.json {
                         let mut v = item("call", &agent, depth, None, Some(r.at_ms));
                         (v["call_id"], v["tool"], v["what"]) = (json!(id), json!(tool), json!(what));
+                        if let Some(cmd) = r.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+                            v["cmd"] = json!(cmd);
+                        }
                         v.to_string()
                     } else {
                         format!("{}→ {tool}  {}", indent(depth), clip(what, CLIP)).trim_end().to_string()
@@ -1051,9 +1058,9 @@ mod tests {
     fn json_call_and_result() {
         let mut c = ev("tool", Some("tool"), "Bash", "cargo test");
         c.detail = Some("cargo test -p x".into());
-        assert_eq!(js(json_event(&c, None, Some("t1"), "a", 0)), r#"{"v":1,"kind":"call","agent":"a","depth":0,"line":1,"ts":null,"call_id":"t1","tool":"Bash","what":"cargo test -p x"}"#);
+        assert_eq!(js(json_event(&c, None, Some("t1"), "a", 0)), r#"{"v":1,"kind":"call","agent":"a","depth":0,"line":1,"ts":null,"call_id":"t1","tool":"Bash","what":"cargo test -p x","cmd":"cargo test -p x"}"#);
         c.intent = Some("run the tests".into());
-        assert!(js(json_event(&c, None, Some("t1"), "a", 0)).ends_with(r#""what":"run the tests"}"#));
+        assert!(js(json_event(&c, None, Some("t1"), "a", 0)).ends_with(r#""what":"run the tests","cmd":"cargo test -p x"}"#));
         c.intent = None;
         c.detail = None;
         assert!(js(json_event(&c, None, None, "a", 0)).ends_with(r#""call_id":null,"tool":"Bash","what":""}"#));

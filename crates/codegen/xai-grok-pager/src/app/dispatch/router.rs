@@ -1838,6 +1838,10 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::standalone_traces::leave_view(app);
             vec![]
         }
+        Action::TracesOpenDeck(row) => {
+            super::standalone_traces::open_deck(app, *row);
+            vec![]
+        }
         Action::TracesNextLive { back } => super::standalone_traces::next_live(app, back),
         Action::TracesAsk { text } => super::standalone_traces::ask(app, text),
         Action::TracesAskNew => {

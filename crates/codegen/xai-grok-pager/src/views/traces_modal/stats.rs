@@ -4,7 +4,7 @@ const EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '�
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// A bar `width` cells wide at most, `ms` against the longest call `max_ms`; `*` follows the slowest.
-pub(super) fn duration_bar(ms: Option<i64>, max_ms: i64, width: usize) -> String {
+pub(crate) fn duration_bar(ms: Option<i64>, max_ms: i64, width: usize) -> String {
     let Some(ms) = ms.filter(|m| *m > 0) else { return " ".repeat(width) };
     let max = max_ms.max(1);
     let eighths = ((ms as f64 / max as f64) * (width.saturating_sub(1) * 8) as f64).round() as usize;
@@ -23,7 +23,7 @@ pub(super) fn duration_bar(ms: Option<i64>, max_ms: i64, width: usize) -> String
 }
 
 /// One cell per bucket: the values are cut into `width` buckets (their mean), each scaled to the range seen.
-pub(super) fn sparkline(values: &[i64], width: usize) -> String {
+pub(crate) fn sparkline(values: &[i64], width: usize) -> String {
     if values.is_empty() || width == 0 {
         return String::new();
     }
@@ -46,7 +46,7 @@ pub(super) fn sparkline(values: &[i64], width: usize) -> String {
 }
 
 /// `1.2s`, `340ms`, `2m05s`.
-pub(super) fn fmt_ms(ms: i64) -> String {
+pub(crate) fn fmt_ms(ms: i64) -> String {
     match ms {
         ..1000 => format!("{ms}ms"),
         1000..60_000 => format!("{:.1}s", ms as f64 / 1000.0),
@@ -55,7 +55,7 @@ pub(super) fn fmt_ms(ms: i64) -> String {
 }
 
 /// `132k`, `1.4M`.
-pub(super) fn fmt_tokens(n: i64) -> String {
+pub(crate) fn fmt_tokens(n: i64) -> String {
     match n {
         ..1000 => n.to_string(),
         1000..1_000_000 => format!("{}k", n / 1000),
