@@ -3,53 +3,24 @@ import { agent, compute, defineWorkflow, idempotentEffect, shell } from "@osolma
 const REPO_CWD = "/Users/sab-mini/repos/grok-build-traces-wf";
 const BASE_COMMIT = "69bfec7a";
 const WF_CARGO_TARGET = "/Volumes/Mini-SSD/offload/repos/grok-build/.git/pi-grok-cargo-target";
+const BUILT_BIN_PATH = `${WF_CARGO_TARGET}/debug/xai-grok-pager`;
 const MAX_FIXES_PER_STAGE = 2;
 const MAX_REVIEW_ROUNDS = 1;
 const MAX_FINAL_FIXES = 1;
 const CARGO_EXEC_TIMEOUT_MS = 20 * 60_000;
 const CARGO_NODE_TIMEOUT_MS = 25 * 60_000;
+const BUILD_EXEC_TIMEOUT_MS = 60 * 60_000;
 
 const cargoEnv = (): Record<string, string> => ({
-  ...(Object.fromEntries(
+  ...Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  )),
+  ),
   CARGO_TARGET_DIR: WF_CARGO_TARGET,
   RUSTC_WRAPPER: "",
 });
 
-const AGY_READ_TOOLS = [
-  "read_file",
-  "run_command(rg)",
-  "run_command(git status)",
-  "run_command(git diff)",
-  "run_command(git log)",
-  "run_command(git show)",
-  "run_command(ls)",
-  "run_command(wc)",
-  "run_command(head)",
-  "run_command(tail)",
-];
-
-const CLAUDE_CODE_TOOLS = [
-  "Read",
-  "Edit",
-  "Write",
-  "Grep",
-  "Glob",
-  "Bash(cargo --config:*)",
-  "Bash(cargo check:*)",
-  "Bash(cargo test:*)",
-  "Bash(cargo clippy:*)",
-  "Bash(rg:*)",
-  "Bash(git status:*)",
-  "Bash(git diff:*)",
-  "Bash(git log:*)",
-  "Bash(ls:*)",
-  "Bash(wc:*)",
-  "Bash(head:*)",
-  "Bash(tail:*)",
-  "Bash(python3:*)",
-];
+const CLAUDE_READ_AND_DRIVE_TOOLS = ["Read", "Grep", "Glob", "Bash"];
+const CLAUDE_CODE_TOOLS = ["Read", "Edit", "Write", "Grep", "Glob", "Bash"];
 
 type CodingOutput = {
   changedFiles: string[];
@@ -91,7 +62,7 @@ function validateCodingOutput(output: unknown): CodingOutput {
   return {
     changedFiles: obj.changedFiles as string[],
     summary: obj.summary,
-    notesForNext: typeof obj.notesForNext === "string" ? obj.notesForNext : undefined,
+    ...(typeof obj.notesForNext === "string" ? { notesForNext: obj.notesForNext } : {}),
   };
 }
 
@@ -145,39 +116,12 @@ function commitScript(message: string): string {
   ].join("\n");
 }
 
-function liveScreenCaptureScript(): string {
+function buildPagerScript(): string {
   return [
     "set -euo pipefail",
-    'REX="/Users/sab-mini/.local/bin/rex"',
-    'if [ ! -x "$REX" ]; then REX="$(command -v rex)"; fi',
-    'cargo build -p xai-grok-pager-bin --bin xai-grok-pager',
-    `BIN="${WF_CARGO_TARGET}/debug/xai-grok-pager"`,
-    'if [ ! -x "$BIN" ]; then echo "ERROR: built binary missing at $BIN"; exit 2; fi',
-    'SESS="wf-traces-screen-$$"',
-    'cleanup() { "$REX" kill "$SESS" >/dev/null 2>&1 || true; }',
-    "trap cleanup EXIT",
-    '"$REX" new "$SESS" --cwd /Users/sab-mini/repos -- "$BIN" traces >/dev/null',
-    "sleep 2.5",
-    'echo "=== SCREEN 1: HOME ==="',
-    '"$REX" capture -s "$SESS" --trim | tail -n 50',
-    '"$REX" send -s "$SESS" "V"',
-    "sleep 0.8",
-    'echo "=== SCREEN 2: VIEWS & THEMES POPUP (V) ==="',
-    '"$REX" capture -s "$SESS" --trim | tail -n 50',
-    '"$REX" send-key -s "$SESS" escape',
-    "sleep 0.5",
-    '"$REX" send -s "$SESS" "f"',
-    "sleep 1.5",
-    'echo "=== SCREEN 3: DECK (f) ==="',
-    '"$REX" capture -s "$SESS" --trim | tail -n 50',
-    '"$REX" send -s "$SESS" "v"',
-    "sleep 1.5",
-    'echo "=== SCREEN 4: GROK VIEW (v) ==="',
-    '"$REX" capture -s "$SESS" --trim | tail -n 50',
-    '"$REX" send -s "$SESS" "?"',
-    "sleep 0.8",
-    'echo "=== SCREEN 5: HELP (?) ==="',
-    '"$REX" capture -s "$SESS" --trim | tail -n 50',
+    "cargo build -p xai-grok-pager-bin --bin xai-grok-pager",
+    `if [ ! -x ${JSON.stringify(BUILT_BIN_PATH)} ]; then echo "ERROR: built binary missing at ${BUILT_BIN_PATH}"; exit 2; fi`,
+    `ls -lh ${JSON.stringify(BUILT_BIN_PATH)}`,
   ].join("\n");
 }
 
@@ -208,9 +152,9 @@ Known open flaws to fix:
 - Fix [Dashboard] header inside trace views, and give Also live a real bordered panel (max 3 rows, focusable/scrollable, no per-poll glyph churn).
 
 Hard operational rules:
-- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to the shared Cargo cache on Mini-SSD).
+- When running cargo from Bash, ALWAYS pass: cargo --config 'build.rustc-wrapper=""' <check|test> ... (sccache socket is unavailable inside this environment; target symlink already points to the warm shared Cargo cache on Mini-SSD).
 - Do NOT run git commit — the workflow's deterministic verify and commit shell nodes check your working-tree diff and commit each stage after tests pass.
-- Never run release builds, cargo install, git push, git reset --hard, or live commands against real user sessions.
+- NEVER run release builds, cargo install, scripts/install-fork.sh (which installs over ~/.grok/bin on both Macs), git push, git reset --hard, or live commands that mutate real user sessions.
 - Keep all edits strictly inside ${REPO_CWD}. Do not leave scratch files behind.
 `.trim();
 
@@ -219,17 +163,16 @@ export default defineWorkflow({
   startAt: "scout_plan",
   nodes: {
     scout_plan: agent({
-      agent: "agy",
-      model: "claude-opus-5-5",
-      allowedTools: AGY_READ_TOOLS,
-      maxToolCalls: 40,
-      timeoutMs: 12 * 60_000,
-      statusDetail: "Opus 5.5 scouting exact code seams",
+      agent: "claude",
+      model: "opus",
+      allowedTools: CLAUDE_READ_AND_DRIVE_TOOLS,
+      timeoutMs: 15 * 60_000,
+      statusDetail: "Opus scouting exact code seams",
       prompt: () => `${COMMON_CONTEXT}
 
-Your job (strict read-only scout):
+Your job (read-only scout — do NOT edit any files):
 1. Read docs/traces/SPEC-views-2026-12-08.md completely.
-2. Inspect the exact code seams for all three implementation stages:
+2. Inspect the exact code seams (and verify live index/CLI shapes with grok-traces if helpful) for all three implementation stages:
    - Stage 1 (Librarian Ask + Steer permission-card fix):
      * crates/codegen/xai-grok-pager/src/app/dispatch/standalone_traces.rs (ASK_IDENTITY, ask_message, ask)
      * crates/codegen/xai-grok-pager/src/app/dispatch/settings/ui.rs (dispatch_open_side_model_picker / recap_model slot pattern) & config/settings registration
@@ -568,7 +511,7 @@ Submit JSON matching expectedOutput.`,
       parse: (r) => ({ ok: r.exitCode === 0, out: tailOutput(r.stdout, r.stderr, 2000) }),
     }),
 
-    // ======================== DIFF + LIVE SCREEN CAPTURE + REVIEW ========================
+    // ======================== DIFF + BUILD PAGER + INTERACTIVE REVIEW ========================
     capture_diff: shell({
       effect: idempotentEffect("git.capture_diff"),
       statusDetail: "Capture branch diff for review",
@@ -593,55 +536,63 @@ Submit JSON matching expectedOutput.`,
       }),
     }),
 
-    capture_screens: shell({
-      effect: idempotentEffect("rex.capture_screens"),
-      timeoutMs: CARGO_NODE_TIMEOUT_MS,
-      statusDetail: "Build debug binary & capture live Rex screens",
+    build_pager: shell({
+      effect: idempotentEffect("cargo.build_pager"),
+      timeoutMs: null,
+      statusDetail: "Build debug xai-grok-pager binary for interactive review",
       exec: () => ({
         command: "bash",
-        args: ["-c", liveScreenCaptureScript()],
+        args: ["-c", buildPagerScript()],
         cwd: REPO_CWD,
         env: cargoEnv(),
         allowNonZeroExit: true,
-        timeoutMs: CARGO_EXEC_TIMEOUT_MS,
+        timeoutMs: BUILD_EXEC_TIMEOUT_MS,
       }),
       parse: (r) => ({
         ok: r.exitCode === 0,
         exitCode: r.exitCode,
-        screens: tailOutput(r.stdout, r.stderr, 20_000),
+        binPath: BUILT_BIN_PATH,
+        tail: tailOutput(r.stdout, r.stderr, 8_000),
       }),
     }),
 
-    route_screens: compute({
+    route_build: compute({
       run: ({ outputs }) => {
-        const cap = outputs.capture_screens as { ok?: boolean } | undefined;
-        return { route: cap?.ok ? "ok" : "fail" };
+        const build = outputs.build_pager as { ok?: boolean } | undefined;
+        return { route: build?.ok ? "ok" : "fail" };
       },
     }),
 
     review_diff: agent({
-      agent: "agy",
-      model: "claude-opus-5-5",
-      allowedTools: AGY_READ_TOOLS,
-      maxToolCalls: 40,
-      timeoutMs: 12 * 60_000,
-      statusDetail: "Opus 5.5 reviewing diff & live Rex screen captures",
+      agent: "claude",
+      model: "opus",
+      allowedTools: CLAUDE_READ_AND_DRIVE_TOOLS,
+      timeoutMs: 20 * 60_000,
+      statusDetail: "Opus interactively testing built pager & reviewing diff",
       validate: validateReviewOutput,
       prompt: ({ outputs, state }) => `${COMMON_CONTEXT}
 
-Your job (strict independent read-only review — round ${countVisits(state, "review_diff") + 1}):
-Inspect BOTH the branch diff since ${BASE_COMMIT} (using \`git diff ${BASE_COMMIT}..HEAD -- ':!.pi/workflows'\`, \`git log\`, \`git show\`, and \`read_file\`) AND the live rendered Rex screen captures below against docs/traces/SPEC-views-2026-12-08.md (including commit 69bfec7a views/themes popup) and all 5 committed product decisions.
+Your job (independent interactive reviewer — round ${countVisits(state, "review_diff") + 1}; do NOT edit repo files):
+1. Review the full diff since ${BASE_COMMIT} (using \`git diff ${BASE_COMMIT}..HEAD -- ':!.pi/workflows'\`, \`git log\`, \`git show\`, and \`Read\`) against docs/traces/SPEC-views-2026-12-08.md (including commit 69bfec7a views/themes popup) and all 5 committed product decisions.
+2. Actually launch and interactively drive the freshly built debug binary in a disposable Rex session to verify the real UI on screen!
+   - Built binary path: \`${BUILT_BIN_PATH}\`
+   - Rex binary path: \`/Users/sab-mini/.local/bin/rex\` (or \`rex\` in PATH)
+
+MANDATORY REAL-SESSION SAFETY RULES (follow strictly):
+- Launch ONLY the built binary (\`${BUILT_BIN_PATH} traces\`), NEVER plain \`grok traces\`, which sends "traces" as a paid prompt.
+- NEVER press \`r\`, \`s\`, \`x\`, \`J\`, \`y\`, or \`S\` in the list or the deck, because they resume (a paid turn), steer, stop, jump, or copy real sessions.
+- Wait about 2.5 seconds after each key before capturing.
+- Use \`rex capture --format=vt\` to see colours, since the grey rows only show that way.
+- Always close your disposable Rex session/tab (\`rex kill <session>\`) when done (even if something fails).
+
+What to verify interactively on screen & in code:
+- Home page: Live/Wait sessions (not dropped into Today as ended), accurate running counts, noise rows hidden by default with toggle, Failed split, subagent labels (no raw UUIDs), scannable rows, and live lower inspector switching cleanly (Timeline + CTX sparkline, Chat + Subagents, File audit).
+- Views & Themes popup (\`V\`): opens cleanly, toggles compact/panels/Also live, cycles themes with live preview (note: do not leave user's theme mutated if you cycle; or restore original theme).
+- Deck (\`f\` on both a live session and an ended session): actually opens the Deck (not Grok's view), syntax-highlighted commands (verify with \`--format=vt\`, not muted grey "Bash Bash Bash"), multi-line scripts preserved, real highlighted diffs on an Edit call (\`l\`, not raw JSON), stats/duration/CTX/PID-mem strip, \`←\`/\`→\` traversal, and progressive hook disclosure.
+- Grok's view (\`v\` / \`Enter\`): no \`[Dashboard]\` header, bordered capped \`Also live\` panel without per-poll churn, \`?\` help accurate, F3 Ask uses \`grok-traces\` CLI + session ID + native model picker, and Steer permission-card refusal removed.
 
 Branch diff summary:
 ${JSON.stringify(outputs.capture_diff, null, 2)}
-
-Live Rex screen captures from the built binary:
-${JSON.stringify(outputs.capture_screens, null, 2)}
-
-Check strictly for:
-1. Visual & functional truth from the captured screens: does Home actually show clean rows + Live/Wait + lower inspector, does 'V' open the Views & Themes popup with live theme cycling, does 'f' actually open the Deck (not Grok's view), does 'v' switch to Grok's view without [Dashboard] and with a bordered Also live panel, and does '?' list the keys cleanly?
-2. Missing requirements or stubbed/fake wiring (Ask CLI + model picker, Steer permission-card fix, Edit diffs via diff_hunks_from_strings + render_diff_hunks_highlighted, Failed split, noise filter, live PID memory/CPU, progressive hook disclosure).
-3. Regressions, unsafe error handling, or stray scratch files.
 
 Only put real bugs, broken screens, or missing spec items in \`blockingIssues\`. Put nice-to-have polish in \`suggestions\`.
 Submit JSON matching expectedOutput.`,
@@ -662,11 +613,11 @@ Submit JSON matching expectedOutput.`,
       model: "sonnet",
       allowedTools: CLAUDE_CODE_TOOLS,
       timeoutMs: null,
-      statusDetail: "Sonnet addressing Opus 5.5 review findings",
+      statusDetail: "Sonnet addressing Opus interactive review findings",
       validate: validateCodingOutput,
       prompt: ({ outputs }) => `${COMMON_CONTEXT}
 
-Opus 5.5 reviewed the branch diff and live Rex screen captures and requested fixes for the blocking issues below. Fix every blocking issue cleanly, add tests for them, and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\` and \`cargo --config 'build.rustc-wrapper=""' check -p xai-grok-pager-bin --bin xai-grok-pager\`.
+Opus reviewed the branch diff and drove the built pager live in Rex, and requested fixes for the blocking issues below. Fix every blocking issue cleanly, add tests for them, and verify with \`cargo --config 'build.rustc-wrapper=""' test ...\` and \`cargo --config 'build.rustc-wrapper=""' check -p xai-grok-pager-bin --bin xai-grok-pager\`.
 
 Review findings:
 ${JSON.stringify(outputs.review_diff, null, 2)}
@@ -733,7 +684,7 @@ Submit JSON matching expectedOutput.`,
       statusDetail: "Commit review fixes locally before re-review",
       exec: () => ({
         command: "bash",
-        args: ["-c", commitScript("fix(traces): address Opus 5.5 review findings")],
+        args: ["-c", commitScript("fix(traces): address Opus interactive review findings")],
         cwd: REPO_CWD,
         allowNonZeroExit: false,
         timeoutMs: 60_000,
@@ -746,8 +697,8 @@ Submit JSON matching expectedOutput.`,
       run: ({ outputs }) => {
         const failedStage = outputs.verify_final
           ? "verify_final"
-          : outputs.capture_screens && !(outputs.capture_screens as { ok?: boolean }).ok
-            ? "capture_screens"
+          : outputs.build_pager && !(outputs.build_pager as { ok?: boolean }).ok
+            ? "build_pager"
             : outputs.verify_stage3
               ? "verify_stage3"
               : outputs.verify_stage2
@@ -764,12 +715,12 @@ Submit JSON matching expectedOutput.`,
         status: "completed",
         repo: REPO_CWD,
         branch: "feat/traces-views-wf",
+        builtBinary: BUILT_BIN_PATH,
         commits: outputs.capture_diff ?? null,
-        screens: outputs.capture_screens ?? null,
         review: outputs.review_diff ?? null,
         reviewFixes: outputs.apply_review_fixes ?? null,
         nextSteps:
-          "Inspect live screens and diff, then push feat/traces-views-wf or merge to main manually when satisfied.",
+          "Inspect commits and Opus interactive review notes, then push feat/traces-views-wf or merge to main manually when satisfied.",
       }),
     }),
   },
@@ -824,10 +775,10 @@ Submit JSON matching expectedOutput.`,
     { from: "fix_stage3", to: "verify_stage3" },
     { from: "commit_stage3", to: "capture_diff" },
 
-    { from: "capture_diff", to: "capture_screens" },
-    { from: "capture_screens", to: "route_screens" },
+    { from: "capture_diff", to: "build_pager" },
+    { from: "build_pager", to: "route_build" },
     {
-      from: "route_screens",
+      from: "route_build",
       switch: {
         on: "$.route",
         cases: {
