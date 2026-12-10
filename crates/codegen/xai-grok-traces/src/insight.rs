@@ -155,7 +155,7 @@ impl TraceIndex {
                 context_tokens: r.get(7)?,
             })
         })?;
-        let mut calls: Vec<CallStat> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut calls = dedupe_calls(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         // A result row carries no id of its own: each call takes the first unclaimed result after it.
         if let Some(first) = calls.first().map(|c| c.line) {
             let mut stmt = self.conn().prepare(&format!(
@@ -190,9 +190,33 @@ impl TraceIndex {
     }
 }
 
+/// Claude's `api-request-blob` lines repeat the assistant's tool_use: one call per id, the first line, filled from the repeat.
+fn dedupe_calls(all: Vec<CallStat>) -> Vec<CallStat> {
+    let mut calls: Vec<CallStat> = Vec::with_capacity(all.len());
+    for c in all {
+        match c.call_id.as_ref().and_then(|id| calls.iter_mut().find(|k| k.call_id.as_ref() == Some(id))) {
+            Some(k) => {
+                k.duration_ms = k.duration_ms.or(c.duration_ms);
+                k.context_tokens = k.context_tokens.or(c.context_tokens);
+                k.is_error |= c.is_error;
+            }
+            None => calls.push(c),
+        }
+    }
+    calls
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_tool_use_is_one_call() {
+        let call = |line, id: Option<&str>, ms| CallStat { line, call_id: id.map(str::to_string), duration_ms: ms, ..Default::default() };
+        let out = dedupe_calls(vec![call(23, Some("a"), None), call(24, None, None), call(28, Some("a"), Some(40)), call(30, None, None)]);
+        assert_eq!(out.iter().map(|c| c.line).collect::<Vec<_>>(), [23, 24, 30]);
+        assert_eq!(out[0].duration_ms, Some(40));
+    }
 
     fn failed(now: &str, receipt: Option<&str>) -> SessionRow {
         SessionRow { failed: true, now: Some(now.into()), last_receipt_event: receipt.map(str::to_string), ..Default::default() }

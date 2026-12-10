@@ -10,6 +10,7 @@ pub fn wants_esc(state: &TracesModalState) -> bool {
         || state.cass.is_some()
         || state.steering()
         || state.help
+        || state.board.as_ref().is_some_and(|b| b.popup.is_some())
 }
 
 /// Mouse in the list and the trajectory. A click selects; a click on the selected row (a double-click)

@@ -757,6 +757,8 @@ struct Run {
     open_tools: Vec<OpenTool>,
     open_children: Vec<String>,
     last: Option<(Ev, i64)>,
+    /// `last` as it stood when the open compaction began.
+    before_compact: Option<(Ev, i64)>,
     ask: Option<AskRun>,
     /// The newest boundary is an `End`.
     ended: bool,
@@ -839,7 +841,20 @@ fn run(items: &[(Ev, &LiveReceipt)], strict: bool) -> Run {
                 }
                 a.note = r.detail.clone().unwrap_or_else(|| r.event.clone());
             }
-            Ev::Tick | Ev::CompactStart | Ev::CompactEnd | Ev::ChildStart | Ev::ChildStop => {}
+            Ev::CompactStart => {
+                if !matches!(s.last, Some((Ev::CompactStart, _))) {
+                    s.before_compact = s.last;
+                }
+            }
+            // A manual /compact at an idle prompt leaves the session at that prompt.
+            Ev::CompactEnd => {
+                if let Some(idle @ (Ev::Idle { .. }, _)) = s.before_compact.take() {
+                    s.last = Some(idle);
+                    s.ask = None;
+                    continue;
+                }
+            }
+            Ev::Tick | Ev::ChildStart | Ev::ChildStop => {}
         }
         if *ev != Ev::Ask {
             s.ask = None;
@@ -1181,6 +1196,32 @@ mod tests {
         assert_eq!(harness_in_chain(&chain(&["claude"])), Some(100));
         assert_eq!(harness_in_chain(&chain(&["sh", "-bash", "fish"])), None);
         assert_eq!(harness_in_chain(&[]), None);
+    }
+
+    #[test]
+    fn manual_compact_at_an_idle_prompt_returns_to_the_prompt() {
+        let rs: Vec<LiveReceipt> = [("Stop", 1000), ("PreCompact", 5000), ("SessionStart", 6000), ("PostCompact", 7000)]
+            .iter()
+            .enumerate()
+            .map(|(i, (e, at))| LiveReceipt {
+                id: i as i64,
+                event: (*e).into(),
+                detail: (*e == "SessionStart").then(|| "compact".to_string()),
+                at_ms: *at,
+                ..Default::default()
+            })
+            .collect();
+        let items = prepare("claude", &rs, None);
+        let s = run(&items, false);
+        assert_eq!(state_of(&s, 100_000, "").0, LiveState::Prompt);
+        // Mid-compaction it is still compacting; a compaction inside a turn leaves it working.
+        let mid = run(&prepare("claude", &rs[..2], None), false);
+        assert_eq!(state_of(&mid, 100_000, "").0, LiveState::Compacting);
+        let mut in_turn = rs.clone();
+        in_turn.insert(0, LiveReceipt { id: 9, event: "UserPromptSubmit".into(), at_ms: 500, ..Default::default() });
+        in_turn[1].event = "PreToolUse".into();
+        let s = run(&prepare("claude", &in_turn, None), false);
+        assert_eq!(state_of(&s, 100_000, "").0, LiveState::Tool);
     }
 
     #[test]

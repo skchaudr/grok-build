@@ -2949,9 +2949,11 @@ fn v_opens_the_views_popup_and_esc_leaves_the_board_as_it_was() {
     press(&mut state, KeyCode::Char('V'));
     let scr = screen(&mut state, 120, 40);
     assert!(scr.contains("Views & themes") && scr.contains("[x] ") && scr.contains("Theme"), "{scr}");
+    assert!(keys::wants_esc(&state), "Esc belongs to the popup, not the router");
     press(&mut state, KeyCode::Char(' '));
     assert!(state.board.as_ref().unwrap().prefs.compact);
     press(&mut state, KeyCode::Esc);
+    assert!(!keys::wants_esc(&state));
     assert!(!state.board.as_ref().unwrap().prefs.compact);
     assert!(!screen(&mut state, 120, 40).contains("Views & themes"));
 }

@@ -185,11 +185,12 @@ fn walk(state: &mut TracesModalState, back: bool) -> InputOutcome {
     let Some(current) = state.follow_view.as_ref().map(|f| f.root.id.clone()) else { return InputOutcome::Unchanged };
     let Some(rows) = state.board.as_ref().map(|b| b.listed(&state.shown_roots, &state.shown_children)) else { return InputOutcome::Unchanged };
     let at = rows.iter().position(|r| r.id == current);
+    let followable = |r: &&SessionRow| r.host.is_none();
     let to = match (at, back) {
-        (Some(i), true) => i.checked_sub(1),
-        (Some(i), false) => Some(i + 1).filter(|&n| n < rows.len()),
-        (None, true) => rows.len().checked_sub(1),
-        (None, false) => (!rows.is_empty()).then_some(0),
+        (Some(i), true) => rows[..i].iter().rposition(|r| followable(&r)),
+        (Some(i), false) => rows[i + 1..].iter().position(|r| followable(&r)).map(|n| i + 1 + n),
+        (None, true) => rows.iter().rposition(|r| followable(&r)),
+        (None, false) => rows.iter().position(|r| followable(&r)),
     };
     let Some(row) = to.and_then(|i| rows.get(i)).cloned() else {
         state.set_status(if back { "first trace" } else { "last trace" });

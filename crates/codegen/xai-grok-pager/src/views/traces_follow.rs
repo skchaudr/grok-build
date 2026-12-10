@@ -132,6 +132,8 @@ pub(super) struct Follow {
     /// First drawn row, as a position in the visible rows.
     top: usize,
     ended: bool,
+    /// The stored harness process is alive: a session idle at its prompt is live although its stream ended a turn.
+    proc_alive: bool,
     connected: bool,
     err: Option<String>,
     tx: mpsc::Sender<i64>,
@@ -237,6 +239,7 @@ impl Follow {
             paused_len: 0,
             top: 0,
             ended: false,
+            proc_alive: false,
             connected: false,
             err: None,
             tx,
@@ -341,7 +344,7 @@ impl Follow {
     /// Memory and CPU of the harness process of a running local session, at most once a second. Read-only.
     fn sample_usage(&mut self, now_ms: i64) -> bool {
         use xai_grok_traces::live;
-        let Some(pid) = self.root.harness_pid.filter(|_| self.is_live() && self.root.host.is_none()) else {
+        let Some(pid) = self.root.harness_pid.filter(|_| self.root.host.is_none()) else {
             return self.usage.take().is_some();
         };
         if self.usage.as_ref().is_some_and(|(at, ..)| now_ms - at < 1000) {
@@ -351,6 +354,7 @@ impl Follow {
             Some(start) => live::alive(pid, start),
             None => live::alive_pid(pid),
         };
+        self.proc_alive = alive;
         let Some(now) = alive.then(|| live::proc_usage(pid)).flatten() else { return self.usage.take().is_some() };
         let cpu = self.usage.as_ref().and_then(|(at, before, _)| live::cpu_percent(*before, now, now_ms - at));
         self.usage = Some((now_ms, now, cpu));
@@ -502,8 +506,9 @@ impl Follow {
             .collect()
     }
 
+    /// Still running: the stream has not ended, or the harness process that wrote it is alive (waiting at its prompt).
     pub fn is_live(&self) -> bool {
-        !self.ended
+        !self.ended || self.proc_alive
     }
 
     pub fn paused(&self) -> bool {
@@ -935,7 +940,11 @@ impl Follow {
         ));
         if !hook_runs.is_empty() {
             let failed = hook_runs.iter().filter(|r| !r.ok).count();
-            sys.push(Span::styled(format!(" · hooks {} runs {}", hook_runs.len(), fmt_ms(hook_ms)), gray));
+            // Hooks are read per call as calls scroll into view: say how many of the calls the sum covers.
+            let done = calls.iter().filter(|c| c.result.is_some() || c.no_result).count();
+            let covered = self.hooks.len().min(done);
+            let part = if covered < done { format!(" of {covered}/{done} calls") } else { String::new() };
+            sys.push(Span::styled(format!(" · hooks {} runs {}{part}", hook_runs.len(), fmt_ms(hook_ms)), gray));
             if failed > 0 {
                 sys.push(Span::styled(format!(" ({failed} failed)"), bad));
             }
@@ -1627,6 +1636,16 @@ mod tests {
     }
 
     #[test]
+    fn a_live_harness_process_keeps_an_ended_stream_live() {
+        let mut f = Follow::bare(session());
+        f.apply(&stream(), 13_000);
+        f.apply(&[item("agent_end", "root", 0, json!({}))], 14_000);
+        assert!(!f.is_live());
+        f.proc_alive = true;
+        assert!(f.is_live(), "idle at its prompt with its process alive is live");
+    }
+
+    #[test]
     fn a_model_item_is_a_row_only_when_the_model_changed() {
         let mut f = Follow::bare(session());
         f.apply(&[item("model", "root", 0, json!({"model": "claude-sonnet-5-5"}))], 0);
@@ -2253,6 +2272,9 @@ mod tests {
         assert!(text[1].contains("mem ") && text[1].contains("cpu "), "{text:?}");
         f.ended = true;
         f.poll_extra(20_000);
-        assert!(f.usage.is_none(), "an ended session is not sampled");
+        assert!(f.usage.is_some() && f.is_live(), "a stream that ended at a live prompt is still sampled");
+        f.root.harness_start = Some(1);
+        f.poll_extra(30_000);
+        assert!(f.usage.is_none() && !f.is_live(), "a process that is gone is not sampled");
     }
 }
