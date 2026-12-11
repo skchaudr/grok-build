@@ -44,6 +44,7 @@ mod keys;
 mod live_list;
 mod render;
 
+pub(crate) use self::control::warning_line;
 pub(crate) use self::help::{render_help, trace_view_hints};
 pub use self::keys::*;
 pub use self::live_list::*;
@@ -124,8 +125,6 @@ pub struct TracesModalState {
     status_at: Option<Instant>,
     /// The resume command `r` just sent to `TracesCopy`; names the copy in the status line.
     copy_note: Option<String>,
-    /// The row a first `r` armed: resuming in grok can start a model turn, so the second `r` does it.
-    resume_armed: Option<String>,
     /// The Rex session this pager runs in (`$REX_SESSION`): `r` opens a harness's own resume in a tab of it.
     rex: Option<String>,
     /// Jump, stop and steer (`control.rs`).
@@ -478,7 +477,7 @@ pub fn resume_command(row: &SessionRow) -> Option<String> {
 
 /// How `r` resumes a row: in grok, by running this (a new Rex tab), or by copying this (no Rex to open a tab in).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Resume {
+pub(super) enum Resume {
     Grok(ResumeTarget),
     Tab(Vec<String>),
     Copy(String),
@@ -519,7 +518,6 @@ impl TracesModalState {
             status: index.is_none().then(|| "trace index unavailable".to_string()),
             status_at: index.is_none().then(Instant::now),
             copy_note: None,
-            resume_armed: None,
             rex: if cfg!(test) { None } else { std::env::var("REX_SESSION").ok().filter(|s| !s.is_empty()) },
             ctl: control::Control::default(),
             help: false,
@@ -2128,8 +2126,8 @@ impl TracesModalState {
 
     /// `r`: resume the session where it can run. claude, codex and grok sessions on this machine resume in grok;
     /// another harness's own resume opens in a new Rex tab; a session on another machine resumes there, over ssh
-    /// in a new Rex tab. Outside Rex the command is copied instead. Anything that starts a harness asks for a
-    /// second `r`; a running session is never resumed (a second writer).
+    /// in a new Rex tab. Outside Rex the command is copied instead. Anything that starts a harness raises a warning
+    /// first; a running session is never resumed (a second writer).
     fn resume(&mut self, row: Option<SessionRow>) -> InputOutcome {
         let Some(row) = row else { return InputOutcome::Unchanged };
         if row.status == Status::Active || self.running(&row) {
@@ -2145,20 +2143,24 @@ impl TracesModalState {
             self.copy_note = Some(text.clone());
             return InputOutcome::Action(Action::TracesCopy { text });
         }
-        if self.resume_armed.take().as_deref() != Some(row.id.as_str()) {
-            self.resume_armed = Some(row.id.clone());
-            let where_ = match &how {
-                Resume::Grok(_) => "in grok, which can start a model turn".to_string(),
-                Resume::Tab(_) if row.host.is_some() => format!("on {} over ssh, in a new Rex tab", row.host.as_deref().unwrap_or_default()),
-                _ => format!("in {} in a new Rex tab", source_label(&row.source)),
-            };
-            self.set_status(format!("r again resumes it {where_}"));
-            return InputOutcome::Changed;
-        }
+        let name = clean_name(&row);
+        let ask = match &how {
+            Resume::Grok(_) => format!("Resume \"{name}\" in grok? It can start a model turn."),
+            Resume::Tab(_) if row.host.is_some() => format!("Resume \"{name}\" on {} over ssh, in a new Rex tab?", row.host.as_deref().unwrap_or_default()),
+            _ => format!("Resume \"{name}\" in {}, in a new Rex tab?", source_label(&row.source)),
+        };
+        self.warn(control::Confirm::Resume(row, how), 'r', ask, "resume")
+    }
+
+    /// A confirmed resume.
+    pub(super) fn do_resume(&mut self, row: &SessionRow, how: Resume) -> InputOutcome {
         match how {
             Resume::Grok(t) => InputOutcome::Action(Action::TracesResume { source: t.source, native_id: t.native_id }),
-            Resume::Tab(cmd) => self.run_cmds(vec![cmd], format!("resumed {} in a new Rex tab", clean_name(&row))),
-            Resume::Copy(_) => unreachable!("copied above"),
+            Resume::Tab(cmd) => self.run_cmds(vec![cmd], format!("resumed {} in a new Rex tab", clean_name(row))),
+            Resume::Copy(text) => {
+                self.copy_note = Some(text.clone());
+                InputOutcome::Action(Action::TracesCopy { text })
+            }
         }
     }
 

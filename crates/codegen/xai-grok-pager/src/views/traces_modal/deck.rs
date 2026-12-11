@@ -346,9 +346,13 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
     let footer_y = area.y + area.height - 1;
     render_footer(buf, Rect::new(area.x, footer_y, area.width, 1));
     if let Some(msg) = status {
-        let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
         let w = area.width.saturating_sub(4);
-        buf.set_line(area.x + 2, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        if state.confirming() {
+            buf.set_line(area.x + 2, footer_y - 1, &super::control::warning_line(&msg, w as usize, &theme), w);
+        } else {
+            let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
+            buf.set_line(area.x + 2, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        }
     }
 
     // One row of air under the header, as grok's view leaves under its title bar, when the stream can spare it.

@@ -67,7 +67,9 @@ impl AgentView {
         let state = self.parked_traces_mut()?;
         // The list's copy is current: the view's row was taken when it opened.
         let row = row.map(|r| state.fresh(r));
-        state.disarm_stop(key);
+        if state.confirming() {
+            return Some(state.confirm_key(key));
+        }
         if state.steering() {
             return Some(state.steer_key(key));
         }
@@ -75,9 +77,7 @@ impl AgentView {
             state.help = false;
             return Some(InputOutcome::Changed);
         }
-        // Ctrl+x stops a running session's turn, as `x` does; elsewhere it stays the shortcuts list.
-        let ctrl_x = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('x');
-        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !ctrl_x {
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return None;
         }
         if key.code == KeyCode::Char('?') {
@@ -97,6 +97,11 @@ impl AgentView {
             return None;
         }
         state.control_key(row, key)
+    }
+
+    /// A warning that a key would act on the session is up (drawn as a bar, not a status line).
+    pub(crate) fn trace_confirming(&self) -> bool {
+        self.parked_traces().is_some_and(|s| s.confirming())
     }
 
     /// The steer line being typed, or what the last jump, stop or steer said, for the row above the "Also live" strip.

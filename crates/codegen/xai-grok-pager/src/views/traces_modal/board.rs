@@ -760,8 +760,12 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
     let items = state.board.as_mut().expect("board").items(&state.shown_roots, &state.shown_children);
     render_header(buf, Rect::new(x, area.y, w, 1), state, &theme);
     if let Some(msg) = status {
-        let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
-        buf.set_line(x, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        if state.confirming() {
+            buf.set_line(x, footer_y - 1, &super::control::warning_line(&msg, w as usize, &theme), w);
+        } else {
+            let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
+            buf.set_line(x, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        }
     }
     render_footer(buf, Rect::new(area.x, footer_y, area.width, 1));
 

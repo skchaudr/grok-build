@@ -1,6 +1,8 @@
 //! `J` jump, `x` stop, `s` steer and `S` interrupt, on the board, the follow deck and grok's trace view.
 //! Who can act on a row and the commands come from `xai_grok_traces::control`; this runs them off the UI thread
-//! and reports what happened on the status line (a toast in grok's view).
+//! and reports what happened on the status line (a toast in grok's view). A key that acts on a session (stop,
+//! steer, resume) first raises a warning naming what and whom; Enter or the same key confirms, anything else
+//! dismisses it.
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -13,8 +15,6 @@ use super::*;
 /// when they are older than [`ACPX_KEY_TTL`], so an action never works from a stale record.
 const ACPX_TTL: Duration = Duration::from_secs(30);
 const ACPX_KEY_TTL: Duration = Duration::from_secs(1);
-/// How long a first `x` stays armed.
-const STOP_ARM: Duration = Duration::from_secs(3);
 
 /// The steer line being typed.
 pub(crate) struct Steer {
@@ -24,11 +24,26 @@ pub(crate) struct Steer {
     pub word: &'static str,
 }
 
+/// What a confirmed warning does.
+pub(crate) enum Confirm {
+    Stop(SessionRow),
+    /// Opens the steer line.
+    Steer(SessionRow),
+    Resume(SessionRow, Resume),
+}
+
+/// A warning up: what it does on confirm, the key that confirms besides Enter, and its text.
+pub(crate) struct Pending {
+    what: Confirm,
+    key: char,
+    text: String,
+}
+
 pub(crate) struct Control {
     acpx: AcpxIndex,
     acpx_at: Option<Instant>,
-    /// The row a first `x` armed, and when; a second `x` on it within [`STOP_ARM`] stops it.
-    armed_stop: Option<(String, Instant)>,
+    /// The warning raised by a key that would act on a session, until confirmed or dismissed.
+    pending: Option<Pending>,
     pub(crate) steer: Option<Steer>,
     /// The last thing jump, stop or steer said, and when: grok's view shows only these, not the list's status.
     note: Option<(String, Instant)>,
@@ -45,7 +60,7 @@ impl Default for Control {
         Control {
             acpx: AcpxIndex::default(),
             acpx_at: None,
-            armed_stop: None,
+            pending: None,
             steer: None,
             note: None,
             tx,
@@ -70,6 +85,33 @@ impl Control {
         self.acpx = acpx;
         self.acpx_at = Some(Instant::now() + Duration::from_secs(3600));
     }
+}
+
+/// Between a warning's question and its keys.
+const KEYS_GAP: &str = "   ";
+
+/// A warning as drawn: one bar across `w` in the warning colour, bold, so it cannot be missed.
+pub(crate) fn warning_line(text: &str, w: usize, theme: &crate::theme::Theme) -> ratatui::text::Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    // A narrow screen shortens the question, never the keys that answer it.
+    let (ask, keys) = text.rsplit_once(KEYS_GAP).unwrap_or((text, ""));
+    let keys = if keys.is_empty() { String::new() } else { format!("{KEYS_GAP}{keys}") };
+    let room = w.saturating_sub(keys.width()).max(8);
+    let mut ask = format!(" ⚠  {ask}");
+    // Too long: the quoted session name gives way first, so the question still reads whole.
+    if ask.width() > room
+        && let (Some(a), Some(b)) = (ask.find('"'), ask.rfind('"'))
+        && b > a
+    {
+        let name = &ask[a + 1..b];
+        let keep = name.width().saturating_sub(ask.width() - room).max(8);
+        ask = format!("{}{}{}", &ask[..=a], crate::render::line_utils::truncate_str(name, keep), &ask[b..]);
+    }
+    let ask = crate::render::line_utils::truncate_str(&ask, room);
+    let body = crate::render::line_utils::truncate_str(&format!("{ask}{keys}"), w);
+    let pad = w.saturating_sub(body.width());
+    let style = ratatui::style::Style::default().fg(theme.bg_base).bg(theme.warning).add_modifier(ratatui::style::Modifier::BOLD);
+    ratatui::text::Line::from(ratatui::text::Span::styled(format!("{body}{}", " ".repeat(pad)), style))
 }
 
 fn act_word(act: &Act) -> &'static str {
@@ -166,36 +208,76 @@ impl TracesModalState {
             return None;
         }
         let Some(row) = row else { return Some(InputOutcome::Unchanged) };
+        // A held key repeats: only a fresh press raises a warning.
+        if key.kind == KeyEventKind::Repeat {
+            return Some(InputOutcome::Unchanged);
+        }
         let row = self.fresh(row);
         self.ctl.refresh_acpx(ACPX_KEY_TTL);
-        let armed = self.ctl.armed_stop.take().is_some_and(|(id, at)| id == row.id && at.elapsed() < STOP_ARM);
+        let name = clean_name(&row);
         Some(match code {
             KeyCode::Char('J') => self.act(&row, Act::Jump),
-            // A held key repeats: only a fresh press arms or fires.
-            KeyCode::Char('x') if key.kind == KeyEventKind::Repeat => InputOutcome::Unchanged,
-            KeyCode::Char('x') if armed => self.act(&row, Act::Stop),
             KeyCode::Char('x') => match self.check(&row, &Act::Stop, false) {
                 Err(why) => self.say(why),
-                Ok(_) => {
-                    self.ctl.armed_stop = Some((row.id.clone(), Instant::now()));
-                    self.say(format!("x again stops {}'s running turn", clean_name(&row)))
-                }
+                Ok(_) => self.warn(Confirm::Stop(row), 'x', format!("Stop the running turn of \"{name}\"?"), "stop"),
             },
             _ => match self.check(&row, &Act::Steer(String::new()), false) {
                 Err(why) => self.say(why),
                 Ok(_) => {
-                    let word = self.owner(&row).map_or("steer", |o| control::steer_word(&o));
-                    self.ctl.steer = Some(Steer { row, text: String::new(), word });
-                    InputOutcome::Changed
+                    let queue = self.owner(&row).is_some_and(|o| control::steer_word(&o) == "queue");
+                    let ask = if queue {
+                        format!("Queue a message for \"{name}\" after its turn (via acpx)?")
+                    } else {
+                        format!("Type a message into the running turn of \"{name}\"?")
+                    };
+                    self.warn(Confirm::Steer(row), 's', ask, "write it")
                 }
             },
         })
     }
 
-    /// Any key but `x` disarms a first `x`.
-    pub(crate) fn disarm_stop(&mut self, key: &KeyEvent) {
-        if key.code != KeyCode::Char('x') {
-            self.ctl.armed_stop = None;
+    /// Raises the warning `ask`; Enter or `key` does `what` (`verb` names it in the keys shown).
+    pub(crate) fn warn(&mut self, what: Confirm, key: char, ask: String, verb: &str) -> InputOutcome {
+        let text = format!("{ask}{KEYS_GAP}Enter/{key}: {verb}  ·  Esc: cancel");
+        self.ctl.pending = Some(Pending { what, key, text });
+        InputOutcome::Changed
+    }
+
+    /// A warning is up: every key goes to it.
+    pub(crate) fn confirming(&self) -> bool {
+        self.ctl.pending.is_some()
+    }
+
+    /// The warning's text, while one is up.
+    pub(crate) fn warning(&self) -> Option<&str> {
+        self.ctl.pending.as_ref().map(|p| p.text.as_str())
+    }
+
+    /// A key while a warning is up. Enter or its own key (Ctrl+x too, for a stop) confirms and does exactly that one
+    /// thing; Esc or any other key dismisses it and does nothing else. A release or a held key's repeat is ignored.
+    pub(crate) fn confirm_key(&mut self, key: &KeyEvent) -> InputOutcome {
+        if key.kind != KeyEventKind::Press {
+            return InputOutcome::Unchanged;
+        }
+        let Some(p) = self.ctl.pending.take() else { return InputOutcome::Unchanged };
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let own = key.code == KeyCode::Char(p.key) && (plain || (p.key == 'x' && key.modifiers == KeyModifiers::CONTROL));
+        let enter = key.code == KeyCode::Enter && key.modifiers.is_empty();
+        if !(own || enter) {
+            return InputOutcome::Changed;
+        }
+        match p.what {
+            Confirm::Stop(row) => {
+                let row = self.fresh(row);
+                self.act(&row, Act::Stop)
+            }
+            Confirm::Steer(row) => {
+                let row = self.fresh(row);
+                let word = self.owner(&row).map_or("steer", |o| control::steer_word(&o));
+                self.ctl.steer = Some(Steer { row, text: String::new(), word });
+                InputOutcome::Changed
+            }
+            Confirm::Resume(row, how) => self.do_resume(&row, how),
         }
     }
 
@@ -312,14 +394,14 @@ impl TracesModalState {
         Some(format!("{} {}{how}: {}▏", s.word, clean_name(&s.row), s.text))
     }
 
-    /// What the status row shows: the steer line while typed, else the status.
+    /// What the status row shows: a warning while one is up, the steer line while typed, else the status.
     pub(crate) fn status_line(&self) -> Option<String> {
-        self.steer_line().or_else(|| self.status.clone())
+        self.warning().map(str::to_string).or_else(|| self.steer_line()).or_else(|| self.status.clone())
     }
 
-    /// The steer line while typed, else the last control note: what grok's view shows above its strip.
+    /// A warning, else the steer line while typed, else the last control note: what grok's view shows above its strip.
     pub(crate) fn control_line(&self) -> Option<String> {
-        self.steer_line().or_else(|| self.ctl.note.as_ref().map(|(m, _)| m.clone()))
+        self.warning().map(str::to_string).or_else(|| self.steer_line()).or_else(|| self.ctl.note.as_ref().map(|(m, _)| m.clone()))
     }
 
     /// Takes results of finished commands (the last one is said) and expires the note. True when either changed.

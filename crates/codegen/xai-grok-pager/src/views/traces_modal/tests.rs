@@ -93,12 +93,12 @@ fn r_on_a_claude_row_asks_first_and_y_copies_its_command() {
     state.sessions[0].cwd = Some("/w".into());
     state.rebuild_ledger();
     let key = |state: &mut TracesModalState, c: char| handle_traces_key(state, &KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
-    assert!(matches!(key(&mut state, 'r'), InputOutcome::Changed), "the first r only arms");
-    assert!(state.status.as_deref().is_some_and(|s| s.contains("r again") && s.contains("model turn")), "{:?}", state.status);
+    assert!(matches!(key(&mut state, 'r'), InputOutcome::Changed), "the first r only warns");
+    assert!(state.warning().is_some_and(|s| s.contains("in grok") && s.contains("model turn")), "{:?}", state.warning());
     assert!(matches!(key(&mut state, 'r'), InputOutcome::Action(Action::TracesResume { .. })), "the second r resumes");
     key(&mut state, 'r');
     key(&mut state, 'j');
-    assert!(matches!(key(&mut state, 'r'), InputOutcome::Changed), "any other key disarms");
+    assert!(state.warning().is_none(), "any other key dismisses the warning");
     match key(&mut state, 'y') {
         InputOutcome::Action(Action::TracesCopy { text }) => {
             assert!(text.contains("Id: 3a680ac6-2551-4c67-88d3-a18d8b3bbe73") && text.contains("Project: /w"), "{text}")
@@ -2770,6 +2770,7 @@ fn a_session_on_a_permission_card_is_typed_into_jumped_to_and_stopped() {
     state.set_live(vec![card], vec![]);
     state.set_shown_for_test(vec![row], HashMap::new());
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     assert!(state.steering(), "a steer is taken on a card too: {:?}", state.status);
     assert!(!state.status.as_deref().is_some_and(|s| s.contains("permission card")), "{:?}", state.status);
     press(&mut state, KeyCode::Esc);
@@ -2802,6 +2803,7 @@ fn a_steer_on_a_permission_card_read_from_receipts_is_sent() {
     state.set_shown_for_test(vec![row], HashMap::new());
     assert!(state.live_rows.is_empty(), "the board, not the Live screen");
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     press(&mut state, KeyCode::Char('y'));
     press(&mut state, KeyCode::Enter);
     assert!(!state.ctl.ran.is_empty(), "the steer is sent: {:?}", state.status);
@@ -2838,6 +2840,8 @@ fn a_paste_while_steering_goes_into_the_line() {
     state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
     assert!(!state.steer_paste("lost"), "no line open");
     press(&mut state, KeyCode::Char('s'));
+    assert!(!state.steer_paste("lost"), "a warning is up, no line yet");
+    press(&mut state, KeyCode::Char('s'));
     assert!(state.steer_paste("two\nlines"));
     press(&mut state, KeyCode::Enter);
     assert_eq!(state.ctl.ran[0][0], argv(&["rex", "send", "-b", "b1", "--", "two lines"]));
@@ -2851,12 +2855,13 @@ fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
     press(&mut state, KeyCode::Char('J'));
     assert_eq!(state.ctl.ran, [vec![argv(&["rex", "block", "focus", "-s", "s1", "b1"])]]);
     press(&mut state, KeyCode::Char('x'));
-    assert_eq!(state.ctl.ran.len(), 1, "the first x only arms");
-    assert!(state.status.as_deref().is_some_and(|s| s.contains("x again")), "{:?}", state.status);
+    assert_eq!(state.ctl.ran.len(), 1, "the first x only warns");
+    assert!(state.warning().is_some_and(|s| s.contains("Stop the running turn of \"claude:a\"")), "{:?}", state.warning());
     press(&mut state, KeyCode::Char('x'));
     assert_eq!(state.ctl.ran[1], [argv(&["rex", "send-key", "-b", "b1", "escape"])]);
 
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     for c in "go on".chars() {
         press(&mut state, KeyCode::Char(c));
     }
@@ -2867,11 +2872,13 @@ fn a_session_in_a_rex_pane_is_jumped_to_stopped_on_the_second_x_and_steered() {
     assert!(!state.steering());
 
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     press(&mut state, KeyCode::Esc);
     assert!(!state.steering() && state.ctl.ran.len() == 3, "Esc drops the line");
     // Any harness in a pane is steered the same way: typed text and Enter is its input.
     state.set_shown_for_test(vec![rex_row("codex:a", "codex")], HashMap::new());
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     press(&mut state, KeyCode::Char('k'));
     press(&mut state, KeyCode::Enter);
     assert_eq!(state.ctl.ran[3][0], argv(&["rex", "send", "-b", "b1", "--", "k"]), "{:?}", state.status);
@@ -2998,6 +3005,7 @@ fn x_and_s_on_a_remote_row_run_there_over_ssh() {
     let ssh = |cmd: &str| argv(&["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "sab@sab-air", cmd]);
     assert_eq!(state.ctl.ran, [vec![ssh("rex send-key -b b1 escape")]], "{:?}", state.status);
     press(&mut state, KeyCode::Char('s'));
+    press(&mut state, KeyCode::Enter);
     for c in "go".chars() {
         press(&mut state, KeyCode::Char(c));
     }
@@ -3013,7 +3021,7 @@ fn r_resumes_another_harness_in_a_new_rex_tab_after_asking() {
     state.rex = Some("S1".into());
     let r = |state: &mut TracesModalState| handle_traces_key(state, &KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
     assert!(matches!(r(&mut state), InputOutcome::Changed));
-    assert!(state.status.as_deref().is_some_and(|s| s.contains("r again") && s.contains("new Rex tab")), "{:?}", state.status);
+    assert!(state.warning().is_some_and(|s| s.contains("in Pi, in a new Rex tab")), "{:?}", state.warning());
     assert!(state.ctl.ran.is_empty(), "the first r only asks");
     r(&mut state);
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -3036,7 +3044,7 @@ fn r_resumes_a_remote_session_on_its_machine_over_ssh() {
     }
     state.rex = Some("S1".into());
     r(&mut state);
-    assert!(state.status.as_deref().is_some_and(|s| s.contains("on sab-air over ssh")), "{:?}", state.status);
+    assert!(state.warning().is_some_and(|s| s.contains("on sab-air over ssh")), "{:?}", state.warning());
     r(&mut state);
     let cmd = &state.ctl.ran[0][0];
     assert_eq!(cmd[cmd.len() - 4..], argv(&["ssh", "-t", "sab@sab-air", "exec \"$SHELL\" -l -c 'cd /w && claude --resume 3a680ac6-2551-4c67-88d3-a18d8b3bbe73'"]));
@@ -3068,4 +3076,110 @@ fn y_on_the_board_copies_the_session_not_a_command() {
         }
         _ => panic!("y copies the session"),
     }
+}
+
+/// Each key that acts on a running session raises a warning naming the act and the session; nothing runs until
+/// Enter or the same key confirms it, and then exactly one thing runs. Esc or any other key dismisses it.
+#[test]
+fn stop_and_steer_warn_first_and_run_only_on_confirm() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude"), live_row("claude:b", "claude")], HashMap::new());
+    let stop = argv(&["rex", "send-key", "-b", "b1", "escape"]);
+    let key = |state: &mut TracesModalState, k: KeyEvent| handle_traces_key(state, &k);
+    let plain = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
+    // x, Ctrl+x and s each warn and do nothing more.
+    for k in [plain('x'), ctrl_x(), plain('s')] {
+        key(&mut state, k);
+        let w = state.warning().map(str::to_string).unwrap_or_default();
+        assert!(w.contains("\"claude:a\"") && w.contains("Esc: cancel"), "{k:?}: {w}");
+        assert!(state.ctl.ran.is_empty() && !state.steering(), "{k:?} ran something before a confirm");
+        assert!(wants_esc(&state), "the app leaves Esc to the warning instead of closing traces");
+        // The warning is drawn as the bar above the footer.
+        let scr = screen(&mut state, 120, 14);
+        assert!(scr.contains("⚠") && scr.contains("Esc: cancel"), "{scr}");
+        key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.warning().is_none() && state.ctl.ran.is_empty() && !state.steering(), "Esc dismisses {k:?}");
+    }
+    assert_eq!(state.mode, Mode::List, "Esc on a warning does not close the list");
+
+    // Any other key dismisses and does only that: j does not move the selection.
+    let marked = |state: &mut TracesModalState| screen(state, 120, 14).lines().find(|l| l.contains('▶')).unwrap_or_default().to_string();
+    let before = marked(&mut state);
+    key(&mut state, plain('x'));
+    key(&mut state, plain('j'));
+    assert!(state.warning().is_none() && state.ctl.ran.is_empty());
+    assert_eq!(marked(&mut state), before, "the dismissing key does nothing else");
+    key(&mut state, plain('j'));
+    assert_ne!(marked(&mut state), before, "j moves once no warning is up");
+    key(&mut state, plain('k'));
+
+    // A held key's repeat neither confirms nor dismisses.
+    key(&mut state, plain('x'));
+    let mut held = plain('x');
+    held.kind = KeyEventKind::Repeat;
+    key(&mut state, held);
+    assert!(state.warning().is_some() && state.ctl.ran.is_empty());
+
+    // Enter confirms; then the same key; then Ctrl+x on Ctrl+x. Each confirm runs exactly one stop.
+    key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(state.ctl.ran, [vec![stop.clone()]]);
+    key(&mut state, plain('x'));
+    key(&mut state, plain('x'));
+    key(&mut state, ctrl_x());
+    key(&mut state, ctrl_x());
+    assert_eq!(state.ctl.ran, [vec![stop.clone()], vec![stop.clone()], vec![stop]]);
+    assert!(state.warning().is_none());
+
+    // s confirmed opens the steer line; nothing is sent until the line's own Enter.
+    key(&mut state, plain('s'));
+    key(&mut state, plain('s'));
+    assert!(state.steering() && state.ctl.ran.len() == 3);
+}
+
+#[test]
+fn r_warns_first_and_esc_or_another_key_does_nothing() {
+    let mut state = list_state("pi", PI_PATH, vec![]);
+    state.rebuild_ledger();
+    state.rex = Some("S1".into());
+    let key = |state: &mut TracesModalState, code: KeyCode| handle_traces_key(state, &KeyEvent::new(code, KeyModifiers::NONE));
+    for dismiss in [KeyCode::Esc, KeyCode::Char('j'), KeyCode::Char('x')] {
+        key(&mut state, KeyCode::Char('r'));
+        assert!(state.warning().is_some_and(|w| w.contains("Resume") && w.contains("Enter/r: resume")), "{:?}", state.warning());
+        key(&mut state, dismiss);
+        assert!(state.warning().is_none() && state.ctl.ran.is_empty(), "{dismiss:?} dismisses and runs nothing");
+    }
+    key(&mut state, KeyCode::Char('r'));
+    key(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran.len(), 1, "Enter confirms one resume");
+}
+
+#[test]
+fn the_deck_warns_before_a_stop_too() {
+    let mut state = TracesModalState::open(None);
+    let row = rex_row("claude:a", "claude");
+    state.set_shown_for_test(vec![row.clone()], HashMap::new());
+    state.follow_view = Some(Follow::bare(row));
+    state.mode = Mode::Follow;
+    handle_traces_key(&mut state, &ctrl_x());
+    let scr = screen(&mut state, 120, 20);
+    assert!(scr.contains("⚠") && scr.contains("Stop the running turn of \"claude:a\"?"), "{scr}");
+    assert!(state.ctl.ran.is_empty());
+    handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!((state.mode, state.ctl.ran.len()), (Mode::Follow, 0), "Esc dismisses the warning, not the deck");
+    handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(state.ctl.ran, [vec![argv(&["rex", "send-key", "-b", "b1", "escape"])]]);
+}
+
+#[test]
+fn a_narrow_warning_shortens_the_name_and_keeps_its_keys() {
+    let mut state = TracesModalState::open(None);
+    let mut row = rex_row("claude:a", "claude");
+    row.label = Some("A very long session title that will never fit on a narrow terminal next to its keys".into());
+    state.set_shown_for_test(vec![row], HashMap::new());
+    handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    let scr = screen(&mut state, 100, 14);
+    let bar = scr.lines().find(|l| l.contains('⚠')).unwrap_or_default();
+    assert!(bar.contains("running turn of \"A very") && bar.contains("…\"?") && bar.contains("Enter/s: write it  ·  Esc: cancel"), "{scr}");
 }

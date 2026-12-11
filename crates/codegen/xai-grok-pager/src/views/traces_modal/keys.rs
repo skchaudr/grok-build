@@ -9,6 +9,7 @@ pub fn wants_esc(state: &TracesModalState) -> bool {
         || !state.query.is_empty()
         || state.cass.is_some()
         || state.steering()
+        || state.confirming()
         || state.help
         || state.board.as_ref().is_some_and(|b| b.popup.is_some())
 }
@@ -61,10 +62,10 @@ pub(super) fn traces_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
     if key.kind == KeyEventKind::Release {
         return InputOutcome::Unchanged;
     }
-    if key.code != KeyCode::Char('r') {
-        state.resume_armed = None;
+    // A warning that a key would act on a session takes every key until confirmed or dismissed.
+    if state.confirming() {
+        return state.confirm_key(key);
     }
-    state.disarm_stop(key);
     if state.steering() {
         return state.steer_key(key);
     }
