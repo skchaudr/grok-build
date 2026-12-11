@@ -20,7 +20,7 @@ pub(super) fn board_hints() -> Vec<HintItem> {
         hint(key!('?'), "keys", "This list"),
         hint(key!('f'), "deck", "Open the deck for any session, live or ended: calls, timings, hooks, stats (Enter opens grok's view)"),
         hint(key!('J'), "jump", "Bring a running session's terminal pane to the front"),
-        hint(key!('x'), "stop", "Stop a running session's turn (press twice)"),
+        hint(key!('x'), "stop", "Stop a running session's turn (press twice; Ctrl+x too)"),
         hint(key!('s'), "steer", "Send a running session a message into its turn (acpx sessions: queued after it)"),
         hint(key!('e'), "subagents", "Show or fold the session's subagents"),
         hint(key!(Tab), "view", "Next view: Live, Longest, Failed (session / last call), Projects, Harness"),
@@ -32,8 +32,8 @@ pub(super) fn board_hints() -> Vec<HintItem> {
         shown("[ ]", "scroll", "Scroll the inspector"),
         hint(key!('n'), "noise", "Show or hide helper sessions (title generators, empty runs)"),
         hint(key!('c'), "compact", "One line per session"),
-        hint(key!('r'), "resume", "Resume an ended session in grok (press twice)"),
-        hint(key!('y'), "copy resume", "Copy the harness's own resume command"),
+        hint(key!('r'), "resume", "Resume an ended session (press twice): in grok, else in its harness or on its machine in a new Rex tab"),
+        hint(key!('y'), "copy", "Copy the session: title, harness, model, project, id, state, path"),
         hint(key!('/'), "search", "Search titles; Enter searches events too"),
         hint(key!('S'), "cass search", "Search the cass index on another machine"),
         shown("Enter", "open", "Open the session"),
@@ -46,6 +46,17 @@ pub(super) fn board_hints() -> Vec<HintItem> {
     ]
 }
 
+/// The board's footer: the few keys that matter. `?` lists every one.
+pub(super) fn board_footer() -> Vec<HintItem> {
+    vec![
+        shown("Enter", "open", "Open the session"),
+        hint(key!('f'), "deck", "Open the deck"),
+        hint(key!('r'), "resume", "Resume the session"),
+        hint(key!(Tab), "view", "Next view"),
+        hint(key!('?'), "keys", "Every key"),
+    ]
+}
+
 /// The follow deck's keys. `Esc:back` leads so the way out always shows.
 pub(super) fn deck_hints() -> Vec<HintItem> {
     vec![
@@ -53,8 +64,9 @@ pub(super) fn deck_hints() -> Vec<HintItem> {
         hint(key!('?'), "keys", "This list"),
         hint(key!(Tab), "next live", "Follow the next running session (Shift+Tab: previous)"),
         hint(key!('J'), "jump", "Bring the session's terminal pane to the front"),
-        hint(key!('x'), "stop", "Stop its running turn (press twice)"),
+        hint(key!('x'), "stop", "Stop its running turn (press twice; Ctrl+x too)"),
         hint(key!('s'), "steer", "Send it a message into its turn (acpx sessions: queued after it)"),
+        hint(key!('y'), "copy", "Copy the highlighted row: a call's command and output, an edit's diff, a message"),
         hint(key!('v'), "grok view", "Open the session in grok's view (v there comes back to this deck)"),
         shown("←/→", "traces", "Follow the previous / next trace on the board, without going back to it"),
         hint(key!('H'), "hooks", "Show or hide the highlighted call's hooks, one row per run"),
@@ -82,7 +94,7 @@ pub(crate) fn trace_view_hints() -> Vec<HintItem> {
         hint(key!(Esc), "back", "Back to traces"),
         hint(key!(Tab), "next live", "The next running session (Shift+Tab: previous)"),
         hint(key!('J'), "jump", "Bring the session's terminal pane to the front"),
-        hint(key!('x'), "stop", "Stop its running turn (press twice)"),
+        hint(key!('x'), "stop", "Stop its running turn (press twice; Ctrl+x too)"),
         hint(key!('s'), "steer", "Send it a message into its turn (acpx sessions: queued after it)"),
         hint(key!('?'), "keys", "This list"),
         hint(key!('v'), "deck", "This session's deck: calls, timings, hooks, stats (replaces the editor key here)"),
@@ -91,7 +103,7 @@ pub(crate) fn trace_view_hints() -> Vec<HintItem> {
         shown("Enter", "open", "Open the selected block"),
         shown("j/k", "nav", "Move between blocks"),
         shown("Shift+l/h", "turn", "Next or previous turn"),
-        shown("Ctrl+x", "shortcuts", "Every scrollback shortcut"),
+        shown("Ctrl+x", "shortcuts", "Every scrollback shortcut (on a running session: stop, as x)"),
     ]
 }
 

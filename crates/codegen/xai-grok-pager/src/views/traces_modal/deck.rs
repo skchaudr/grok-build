@@ -165,6 +165,16 @@ pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
         }
         KeyCode::Left => walk(state, true),
         KeyCode::Right => walk(state, false),
+        KeyCode::Char('y') => {
+            let index = state.index.as_ref();
+            match state.follow_view.as_mut().and_then(|f| f.copy_selected(index)) {
+                Some(text) => InputOutcome::Action(crate::app::actions::Action::TracesCopy { text }),
+                None => {
+                    state.set_status("highlight a row to copy it (↑/↓)");
+                    InputOutcome::Changed
+                }
+            }
+        }
         KeyCode::Char('O') => changed(state.follow_hook_popup()),
         KeyCode::Char('f') => changed(state.follow_into()),
         KeyCode::Char('p') => changed(state.follow_parent()),

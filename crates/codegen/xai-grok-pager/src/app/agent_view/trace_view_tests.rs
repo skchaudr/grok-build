@@ -642,6 +642,12 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     assert!(shown.contains("x again stops"), "the status shows above the strip\n{shown}");
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(parked(&mut app).ran_for_test().len(), 2);
+    // Ctrl+x stops as x does: twice.
+    let ctrl_x = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+    app.handle_input(&ctrl_x);
+    app.handle_input(&ctrl_x);
+    assert_eq!(parked(&mut app).ran_for_test().len(), 3, "Ctrl+x twice stops");
+    assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send-key", "-b", "b9", "escape"].map(String::from));
 
     press(&mut app, KeyCode::Char('s'));
     for c in "hi".chars() {
@@ -650,7 +656,7 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     let shown = draw(agent_mut(&mut app), 100);
     assert!(shown.contains("steer") && shown.contains(": hi"), "{shown}");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "--", "hi"].map(String::from));
+    assert_eq!(parked(&mut app).ran_for_test()[3][0], ["rex", "send", "-b", "b9", "--", "hi"].map(String::from));
     press(&mut app, KeyCode::Char('s'));
     assert!(!matches!(press(&mut app, KeyCode::Esc), InputOutcome::Action(Action::TracesLeaveView)), "Esc drops the steer line first");
     assert!(!parked(&mut app).steering() && agent(&app).trace_return.is_some());

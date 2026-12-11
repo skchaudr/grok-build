@@ -1065,6 +1065,8 @@ mod tests {
         let t = normalize(&json!({"type": "session/title", "data": {"title": "Read the spec\nmore"}}));
         assert_eq!((t.noise, t.session_title.as_deref()), (true, Some("Read the spec")));
         assert_eq!(normalize(&json!({"type": "ai-title", "aiTitle": "Fix parser"})).session_title.as_deref(), Some("Fix parser"));
+        // Claude's `tools-used` list is bookkeeping, not a call named "Tool".
+        assert!(normalize(&json!({"type": "tools-used", "tools": ["Bash", "Read"], "sessionId": "s"})).noise);
         // Cursor: an abort carries an error field but is not a failure.
         assert!(!normalize(&json!({"type": "turn_ended", "status": "aborted", "error": "User aborted"})).is_error());
         assert!(normalize(&json!({"type": "turn_ended", "status": "error"})).is_error());

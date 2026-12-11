@@ -83,6 +83,8 @@ impl RowState {
 pub(super) struct LiveView {
     map: HashMap<String, LiveState>,
     folded: bool,
+    /// Other machines whose own live fold has arrived: a row of theirs it left out is not live.
+    hosts_folded: HashSet<String>,
 }
 
 impl LiveView {
@@ -99,6 +101,8 @@ impl LiveView {
             Some(_) => Some(RowState::Run),
             // The fold looked for this harness's process and found none.
             None if self.folded && r.host.is_none() && r.harness_pid.is_some() => None,
+            // That machine's fold looked for it and found no process.
+            None if r.harness_pid.is_some() && r.host.as_ref().is_some_and(|h| self.hosts_folded.contains(h)) => None,
             None => {
                 // Re-check freshness against `now` so hookless/no-PID rows cannot stay `Run` after `ACTIVE_WINDOW_MS`.
                 let fresh = [r.mtime_ms, r.last_event_at, r.updated_at]
@@ -117,9 +121,14 @@ impl LiveView {
 pub(super) fn is_noise(r: &SessionRow) -> bool {
     let name = clean_name(r);
     let name = name.trim();
-    let helper = matches!(name, "-" | "T") || project(r.cwd.as_deref()) == "T";
     let empty = (name.is_empty() || name.starts_with("(no prompt)")) && r.tool_count == 0;
-    helper || empty
+    is_helper(r) || empty
+}
+
+/// A title generator's session (abtop and Claude run one in `$TMPDIR` per title): never a session of yours, even
+/// while it runs.
+fn is_helper(r: &SessionRow) -> bool {
+    matches!(clean_name(r).trim(), "-" | "T") || project(r.cwd.as_deref()) == "T"
 }
 
 pub struct Board {
@@ -242,8 +251,19 @@ impl Board {
 
     /// Take the live fold's rows. True when the answer changed.
     pub(super) fn set_live(&mut self, rows: impl IntoIterator<Item = (String, LiveState)>, folded: bool) -> bool {
-        let next = LiveView { map: rows.into_iter().collect(), folded };
-        let changed = next.folded != self.live.folded || next.map != self.live.map;
+        let hosts_folded = self.live.hosts_folded.clone();
+        self.set_live_hosts(rows, folded, hosts_folded)
+    }
+
+    /// [`Self::set_live`], with the other machines whose fold has arrived.
+    pub(super) fn set_live_hosts(
+        &mut self,
+        rows: impl IntoIterator<Item = (String, LiveState)>,
+        folded: bool,
+        hosts_folded: HashSet<String>,
+    ) -> bool {
+        let next = LiveView { map: rows.into_iter().collect(), folded, hosts_folded };
+        let changed = next.folded != self.live.folded || next.map != self.live.map || next.hosts_folded != self.live.hosts_folded;
         self.live = next;
         changed
     }
@@ -355,7 +375,7 @@ impl Board {
         let out = roots
             .iter()
             .filter(|r| {
-                let keep = self.prefs.noise || self.live_root(r, kids) || !is_noise(r);
+                let keep = self.prefs.noise || (!is_helper(r) && (self.live_root(r, kids) || !is_noise(r)));
                 hidden += usize::from(!keep);
                 keep
             })
@@ -435,8 +455,8 @@ impl Board {
         let gap = |g: bool| usize::from(g && !self.tight());
         match it {
             It::Head(..) => 2,
-            It::Row { depth: 0, gap: g, .. } if !self.tight() => 2 + gap(*g),
-            It::Row { gap: g, .. } | It::More { gap: g, .. } => 1 + gap(*g),
+            It::Row { gap: g, .. } => 1 + usize::from(!self.prefs.compact) + gap(*g),
+            It::More { gap: g, .. } => 1 + gap(*g),
         }
     }
 
@@ -629,11 +649,10 @@ pub fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputOutcome 
             return state.resume(row);
         }
         KeyCode::Char('y') => {
-            let row = match b.selected(&items) {
-                Some(It::Row { row, .. }) => Some(row.clone()),
-                _ => None,
-            };
-            return state.copy_resume(row);
+            let Some(It::Row { row, .. }) = b.selected(&items) else { return InputOutcome::Unchanged };
+            let text = session_text(row, b.state_of(row), &state.local_host);
+            state.copy_note = Some(format!("{}'s details", clean_name(row)));
+            return InputOutcome::Action(Action::TracesCopy { text });
         }
         KeyCode::Char('R') => {
             state.scanning = true;
@@ -761,12 +780,30 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
             _ => None,
         });
     let db = state.index.as_ref().map(|i| i.db_path().to_path_buf());
+    let (row_cells, cols) = {
+        let b = state.board.as_ref().expect("board");
+        let row_cells: Vec<Option<Cells>> = items
+            .iter()
+            .map(|it| match it {
+                It::Row { row, depth, .. } => Some(cells(b, row, *depth, badges.get(&row.id).copied(), &state.local_host, now)),
+                _ => None,
+            })
+            .collect();
+        let cols = {
+            let all: Vec<&Cells> = row_cells.iter().flatten().collect();
+            Cols::fit(b.view, &all, w as usize)
+        };
+        (row_cells, cols)
+    };
+    // A row on another machine is read over ssh to it.
+    let target = selected_row.as_ref().filter(|r| r.host.is_some()).and_then(|r| state.target_for(r));
     let b = state.board.as_mut().expect("board");
     if let Some(lower) = lower {
         match &selected_row {
             Some(row) => {
                 let running = b.is_live(row);
-                b.inspector.follow(&row.id, running, row.host.is_some(), db.as_deref());
+                let db = if row.host.is_none() { db.as_deref() } else { None };
+                b.inspector.follow(&row.id, running, target, db);
                 b.inspector.render(buf, lower, &theme);
             }
             None => b.inspector.render_empty(buf, lower, &theme),
@@ -782,6 +819,9 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
         buf.set_line(x, list.y, &Line::from(Span::styled(msg, theme.dim().bg(theme.bg_base))), w);
         return;
     }
+    // The column header, then the rows under it.
+    buf.set_line(x, list.y, &header_line(&cols, b.view, w as usize, &theme), w);
+    let list = Rect { y: list.y + 1, height: list.height.saturating_sub(1), ..list };
     let sel = Board::selectable(&items);
     let pos = b.sel_pos(&items, &sel);
     let sel_idx = sel.get(pos).copied().unwrap_or(0);
@@ -818,8 +858,9 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
             }
             It::Row { row, depth, last, kids, parent, .. } => {
                 let parent_name = state_parent_name(&state.shown_roots, parent.as_deref(), b.view);
-                let lines = row_lines(b, row, *depth, *last, *kids, badges.get(&row.id).copied(), parent_name, now, w, &theme);
-                let bg = if selected { theme.bg_highlight } else { theme.bg_base };
+                let Some(c) = &row_cells[i] else { continue };
+                let lines = row_lines(b, row, c, &cols, *depth, *last, *kids, parent_name, w, &theme);
+                let bg = if selected { theme.bg_visual } else { theme.bg_base };
                 for (dy, line) in lines.into_iter().enumerate() {
                     let y = y0 + dy as isize;
                     if y < list.y as isize || y >= (list.y + list.height) as isize {
@@ -827,8 +868,8 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
                     }
                     let y = y as u16;
                     buf.set_style(Rect::new(x, y, w, 1), Style::default().bg(bg));
-                    let bar = if selected { crate::glyphs::selection_bar() } else { " " };
-                    buf.set_string(x, y, bar, Style::default().fg(theme.accent_user).bg(bg).add_modifier(Modifier::BOLD));
+                    let mark = if selected && dy == 0 { "▶" } else { " " };
+                    buf.set_string(x, y, mark, Style::default().fg(theme.path).bg(bg).add_modifier(Modifier::BOLD));
                     buf.set_line(x + 1, y, &line, w.saturating_sub(1));
                     for cx in x..x + w {
                         if let Some(cell) = buf.cell_mut((cx, y)) {
@@ -839,11 +880,11 @@ fn render_body(buf: &mut Buffer, area: Rect, state: &mut TracesModalState) {
             }
             It::More { hidden, depth, .. } => {
                 if y0 >= list.y as isize {
-                    let bg = if selected { theme.bg_highlight } else { theme.bg_base };
+                    let bg = if selected { theme.bg_visual } else { theme.bg_base };
                     let y = y0 as u16;
                     buf.set_style(Rect::new(x, y, w, 1), Style::default().bg(bg));
-                    let bar = if selected { crate::glyphs::selection_bar() } else { " " };
-                    buf.set_string(x, y, bar, Style::default().fg(theme.accent_user).bg(bg));
+                    let mark = if selected { "▶" } else { " " };
+                    buf.set_string(x, y, mark, Style::default().fg(theme.path).bg(bg).add_modifier(Modifier::BOLD));
                     let indent = if *depth > 0 { "    └ " } else { "  " };
                     let text = format!("{indent}{hidden} more");
                     buf.set_string(x + 1, y, text, theme.dim().bg(bg));
@@ -880,167 +921,244 @@ fn head(buf: &mut Buffer, x: u16, y: u16, w: u16, label: &str, n: usize, theme: 
 fn badge(state: RowState, theme: &Theme) -> (&'static str, &'static str, ratatui::style::Color) {
     match state {
         RowState::Run => ("●", "Run", theme.accent_running),
-        RowState::Wait => ("○", "Wait", theme.accent_tool),
-        RowState::Err => ("✗", "Err", theme.accent_error),
-        RowState::Done => ("◇", "Done", theme.gray_dim),
+        RowState::Wait => ("○", "Wait", theme.warning),
+        RowState::Err => ("✗", "Failed", theme.accent_error),
+        RowState::Done => ("◇", "Done", theme.gray),
     }
 }
 
 /// `Running Bash: cargo build`, from the index's last meaningful event.
 fn doing(row: &SessionRow, state: RowState) -> Option<String> {
     let now = row.now.as_deref()?.trim();
-    if now.is_empty() {
+    // A bare tool name says nothing (`Tool` is Claude's `tools-used` record, indexed before it was bookkeeping).
+    let bare = !now.is_empty() && now.len() <= 24 && now.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if now.is_empty() || bare {
         return None;
     }
     Some(match state {
-        RowState::Run => format!("▸ {now}"),
         RowState::Done if fail_kind(row) == Some(FailKind::LastCall) => format!("last call ✗ · {now}"),
         _ => now.to_string(),
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn row_lines(
-    b: &Board,
-    row: &SessionRow,
-    depth: u8,
-    last: bool,
-    kids: usize,
-    owner: Option<&'static str>,
-    parent_name: Option<String>,
-    now: i64,
-    w: u16,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let w = w.saturating_sub(1) as usize;
-    let state = b.state_of(row);
-    let (glyph, word, color) = badge(state, theme);
-    let title = clean_name(row);
-    let age = if state.live() { "now".to_string() } else { fmt_age(now - last_at(row)) };
-    let summary = if state.live() { doing(row, state) } else { b.sums.get(row).or_else(|| doing(row, state)) };
-    let title_style = Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
-    let dim = theme.dim();
-    let lead = if depth > 0 { format!("   {} ", if last { "└" } else { "├" }) } else { " ".to_string() };
-    if b.tight() || depth > 0 {
-        return vec![table_line(b, row, depth, owner, &lead, (glyph, word, color), &title, summary.as_deref(), &age, w, theme)];
-    }
-    let mut meta: Vec<String> = Vec::new();
-    if let Some(h) = &row.host {
-        meta.push(h.clone());
-    }
-    meta.push(source_label(&row.source).to_string());
-    meta.extend(owner.map(str::to_string));
-    if b.view != View::Projects {
-        meta.push(project(row.cwd.as_deref()));
-    }
-    if let Some(a) = b.active_of(row) {
-        meta.push(active_label(a));
-    }
-    let right = format!("{}  {age}", meta.join(" · "));
-    let lead_w = lead.width() + glyph.width() + 1;
-    let right_w = right.width();
-    // Narrow: the meta gives way to the title, the age stays.
-    let (right, right_w) = if lead_w + 12 + right_w + 2 > w { (format!("  {age}"), age.width() + 2) } else { (right, right_w) };
-    let room = w.saturating_sub(lead_w + right_w + 1);
-    let mut first = vec![Span::styled(lead, dim), Span::styled(format!("{glyph} "), Style::default().fg(color))];
-    let (t, _) = split_at_width(&title, room);
-    first.push(Span::styled(t, title_style));
-    let used: usize = first.iter().map(|s| s.content.width()).sum();
-    first.push(Span::raw(" ".repeat(w.saturating_sub(used + right_w))));
-    first.push(Span::styled(right, dim));
-    let mut lines = vec![Line::from(first)];
-    {
-        let mut second = String::new();
-        if let Some(p) = parent_name {
-            second.push_str(&format!("in {p} · "));
-        }
-        match summary.as_deref() {
-            Some(s) => second.push_str(s),
-            None => second.push_str(&format!("{} calls · {} events", row.tool_count, row.event_count)),
-        }
-        let badge = if kids > 0 {
-            let open = b.open.contains(&row.id);
-            format!("{kids} subagent{}{}", if kids == 1 { "" } else { "s" }, if open { "" } else { " (e)" })
-        } else {
-            String::new()
-        };
-        let indent = 1 + glyph.width() + 1;
-        let room = w.saturating_sub(indent + badge.width() + 2);
-        let (s, _) = split_at_width(&second, room);
-        let used = indent + s.width();
-        let badge_style = Style::default().fg(theme.accent_user);
-        lines.push(Line::from(vec![
-            Span::raw(" ".repeat(indent)),
-            Span::styled(s, dim),
-            Span::raw(" ".repeat(w.saturating_sub(used + badge.width()))),
-            Span::styled(badge, badge_style),
-        ]));
-    }
-    lines
+/// The list's columns after the title, fitted to the rows it holds: `(label, width)`, a width of 0 left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Cols {
+    pub(super) harness: usize,
+    pub(super) model: usize,
+    pub(super) project: usize,
+    pub(super) machine: usize,
+    pub(super) age: usize,
 }
 
-/// One scannable line: `badge | title — summary | harness | project | age`. Columns drop out from the right as it narrows.
-#[allow(clippy::too_many_arguments)]
-fn table_line(
-    b: &Board,
-    row: &SessionRow,
-    depth: u8,
-    owner: Option<&'static str>,
-    lead: &str,
-    badge: (&'static str, &'static str, ratatui::style::Color),
-    title: &str,
-    summary: Option<&str>,
-    age: &str,
-    w: usize,
-    theme: &Theme,
-) -> Line<'static> {
-    let dim = theme.dim();
-    let (glyph, word, color) = badge;
-    let tag = format!("{glyph} {word:<4} ");
+/// Columns are this far apart.
+const GAP: usize = 2;
+/// The state column: `✗ Failed`.
+const STATE_W: usize = 8;
+/// The title never gets less than this while a column could give way.
+const TITLE_MIN: usize = 28;
+
+/// What a row shows in each column after its title.
+pub(super) struct Cells {
+    harness: String,
+    model: String,
+    project: String,
+    machine: String,
+    age: String,
+}
+
+/// `y` on the board: the session as text, one `Field: value` per line. A session on another machine carries its
+/// machine before its path.
+pub(super) fn session_text(row: &SessionRow, state: RowState, local: &str) -> String {
+    let state = match state {
+        RowState::Run => "Run",
+        RowState::Wait => "Wait",
+        RowState::Err => "Failed",
+        RowState::Done => "Done",
+    };
+    let machine = row.host.as_deref().unwrap_or(local);
+    let path = row.file_path.display();
+    let path = if machine.is_empty() { path.to_string() } else { format!("{machine}:{path}") };
+    [
+        ("Title", clean_name(row)),
+        ("Harness", source_label(&row.source).to_string()),
+        ("Model", row.model.clone().unwrap_or_default()),
+        ("Project", row.cwd.clone().unwrap_or_default()),
+        ("Id", super::own_id(row)),
+        ("State", state.to_string()),
+        ("Path", path),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .map(|(k, v)| format!("{k}: {v}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn cells(b: &Board, row: &SessionRow, depth: u8, owner: Option<&str>, local: &str, now: i64) -> Cells {
     let harness = if depth > 0 {
         row.agent_type.clone().filter(|t| !t.is_empty() && t != "general-purpose").unwrap_or_else(|| "subagent".into())
     } else {
         let mut h = source_label(&row.source).to_string();
         h.extend(owner.map(|o| format!(" {o}")));
-        if let Some(host) = &row.host {
-            h = format!("{host}:{h}");
-        }
         h
     };
+    let model = row.model.as_deref().map(|m| super::render::short_model(m.rsplit('/').next().unwrap_or(m)).to_string()).unwrap_or_default();
     let project = if depth > 0 || b.view == View::Projects { String::new() } else { project(row.cwd.as_deref()) };
-    let active = b.active_of(row).map(active_label).unwrap_or_default();
-    let age = if active.is_empty() { age.to_string() } else { format!("{active}/{age}") };
-    // Fixed columns, widest first to go.
-    let (hw, pw, aw) = (9usize, 14usize, 9usize);
-    let base = lead.width() + tag.width() + aw + 2;
-    let show_h = w >= base + 28 + hw;
-    let show_p = show_h && w >= base + 28 + hw + pw && !project.is_empty();
-    let cols = 2 * usize::from(show_h) + usize::from(show_h) * hw + usize::from(show_p) * (pw + 2);
-    let room = w.saturating_sub(base + cols);
-    let (t, _) = split_at_width(title, room);
-    let tw = t.width();
-    let mut spans = vec![
-        Span::styled(lead.to_string(), dim),
-        Span::styled(tag, Style::default().fg(color)),
-        Span::styled(t, Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() })),
-    ];
-    let mut used = tw;
-    if let Some(s) = summary
-        && room > tw + 8
-    {
-        let (s, _) = split_at_width(s, room - tw - 3);
-        used += 3 + s.width();
-        spans.push(Span::styled(format!(" — {s}"), dim));
+    let machine = row.host.clone().unwrap_or_else(|| local.to_string());
+    let age = if b.view == View::Longest {
+        b.active_of(row).map(active_label).unwrap_or_default()
+    } else {
+        fmt_age(now - last_at(row))
+    };
+    Cells { harness, model, project, machine, age }
+}
+
+impl Cols {
+    fn labels(view: View) -> [&'static str; 5] {
+        ["Harness", "Model", "Project", "Machine", if view == View::Longest { "Active" } else { "Age" }]
     }
-    spans.push(Span::raw(" ".repeat(room.saturating_sub(used))));
-    if show_h {
-        spans.push(Span::styled(format!("  {:<hw$}", split_at_width(&harness, hw).0), dim));
+
+    /// Widths that fit every row's cell (each capped), with columns dropped while the title would get less than
+    /// [`TITLE_MIN`]: the harness first, then the model, the machine, the project. The age always stays.
+    fn fit(view: View, all: &[&Cells], w: usize) -> Self {
+        let labels = Self::labels(view);
+        let widest = |f: fn(&Cells) -> &str, label: &str, cap: usize| {
+            all.iter().map(|c| f(c).width()).max().unwrap_or(0).max(label.width()).min(cap)
+        };
+        let mut c = Cols {
+            harness: widest(|c| &c.harness, labels[0], 18),
+            model: widest(|c| &c.model, labels[1], 16),
+            project: if view == View::Projects { 0 } else { widest(|c| &c.project, labels[2], 22) },
+            machine: widest(|c| &c.machine, labels[3], 14),
+            age: widest(|c| &c.age, labels[4], 7),
+        };
+        if all.iter().all(|c| c.model.is_empty()) {
+            c.model = 0;
+        }
+        for drop in [0, 1, 3, 2] {
+            if c.title_room(w) >= TITLE_MIN {
+                break;
+            }
+            match drop {
+                0 => c.harness = 0,
+                1 => c.model = 0,
+                3 => c.machine = 0,
+                _ => c.project = 0,
+            }
+        }
+        c
     }
-    if show_p {
-        spans.push(Span::styled(format!("  {:<pw$}", split_at_width(&project, pw).0), dim));
+
+    fn widths(&self) -> [usize; 5] {
+        [self.harness, self.model, self.project, self.machine, self.age]
     }
-    spans.push(Span::styled(format!("  {age:>aw$}"), dim));
-    Line::from(spans)
+
+    /// Columns the right side takes, its gaps included.
+    fn right(&self) -> usize {
+        self.widths().iter().filter(|&&w| w > 0).map(|w| w + GAP).sum()
+    }
+
+    /// Room left for the title on a line `w` wide (after the one-column marker).
+    fn title_room(&self, w: usize) -> usize {
+        w.saturating_sub(1 + STATE_W + GAP + self.right())
+    }
+
+    /// The right side's text: each cell padded to its column, the age right-aligned.
+    fn right_text(&self, cells: [&str; 5]) -> String {
+        let mut out = String::new();
+        for (i, (w, cell)) in self.widths().into_iter().zip(cells).enumerate() {
+            if w == 0 {
+                continue;
+            }
+            let (t, _) = split_at_width(cell, w);
+            out.push_str(&" ".repeat(GAP));
+            if i == 4 {
+                out.push_str(&format!("{t:>w$}"));
+            } else {
+                out.push_str(&format!("{t:<w$}"));
+            }
+        }
+        out
+    }
+}
+
+/// The header over the list: `State  Title  …  Harness  Model  Project  Machine  Age`.
+fn header_line(cols: &Cols, view: View, w: usize, theme: &Theme) -> Line<'static> {
+    let style = Style::default().fg(theme.text_secondary).add_modifier(Modifier::BOLD);
+    let room = cols.title_room(w);
+    let left = format!(" {:<STATE_W$}{}{:<room$}", "State", " ".repeat(GAP), "Title");
+    Line::from(vec![Span::styled(left, style), Span::styled(cols.right_text(Cols::labels(view)), style)])
+}
+
+/// A row: its state, its title and the columns on one line; under it (unless compact) a dim `└ ` line with what
+/// it last said or is doing, and its subagent count.
+#[allow(clippy::too_many_arguments)]
+fn row_lines(
+    b: &Board,
+    row: &SessionRow,
+    cells: &Cells,
+    cols: &Cols,
+    depth: u8,
+    last: bool,
+    kids: usize,
+    parent_name: Option<String>,
+    w: u16,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let w = w as usize;
+    let state = b.state_of(row);
+    let (glyph, word, color) = badge(state, theme);
+    let dim = theme.dim();
+    let room = cols.title_room(w);
+    let tree = if depth > 0 { if last { "└ " } else { "├ " } } else { "" };
+    let (title, _) = split_at_width(&clean_name(row), room.saturating_sub(tree.width()));
+    let title_style = Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
+    let pad = room.saturating_sub(tree.width() + title.width());
+    let right = cols.right_text([&cells.harness, &cells.model, &cells.project, &cells.machine, &cells.age]);
+    let first = Line::from(vec![
+        Span::styled(format!("{glyph} "), Style::default().fg(color)),
+        Span::styled(format!("{word:<w$}", w = STATE_W - 2), Style::default().fg(color)),
+        Span::raw(" ".repeat(GAP)),
+        Span::styled(tree.to_string(), dim),
+        Span::styled(title, title_style),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right, theme.muted()),
+    ]);
+    if b.prefs.compact {
+        return vec![first];
+    }
+    let mut said = String::new();
+    if let Some(p) = parent_name {
+        said.push_str(&format!("in {p} · "));
+    }
+    let summary = if state.live() { doing(row, state).or_else(|| b.sums.get(row)) } else { b.sums.get(row).or_else(|| doing(row, state)) };
+    match summary {
+        Some(s) => said.push_str(&s),
+        None => said.push_str(&format!("{} calls · {} events", row.tool_count, row.event_count)),
+    }
+    let badge = if kids > 0 {
+        let open = b.open.contains(&row.id);
+        format!("{kids} subagent{}{}", if kids == 1 { "" } else { "s" }, if open { "" } else { " (e)" })
+    } else {
+        String::new()
+    };
+    // Drawn one column in, after the selection marker.
+    let w = w.saturating_sub(1);
+    let indent = STATE_W + GAP + tree.width();
+    let room = w.saturating_sub(indent + 2 + badge.width() + GAP);
+    let (s, _) = split_at_width(&said, room);
+    let used = indent + 2 + s.width();
+    vec![
+        first,
+        Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled("└ ", Style::default().fg(theme.gray_dim)),
+            Span::styled(s, theme.muted()),
+            Span::raw(" ".repeat(w.saturating_sub(used + badge.width()))),
+            Span::styled(badge, Style::default().fg(theme.accent_user)),
+        ]),
+    ]
 }
 
 /// The first `w` columns of `s` on one line (`…` when cut), and whether it was cut.
@@ -1095,7 +1213,7 @@ fn render_header(buf: &mut Buffer, area: Rect, state: &TracesModalState, theme: 
     };
     chip("●", theme.accent_running, run, "running");
     if wait > 0 {
-        chip("○", theme.accent_tool, wait, "waiting");
+        chip("○", theme.warning, wait, "waiting");
     }
     if subs > 0 {
         chip("└", theme.gray_dim, subs, if subs == 1 { "subagent" } else { "subagents" });
@@ -1117,7 +1235,7 @@ fn render_header(buf: &mut Buffer, area: Rect, state: &TracesModalState, theme: 
 }
 
 fn render_footer(buf: &mut Buffer, area: Rect) {
-    let hints = super::help::board_hints();
+    let hints = super::help::board_footer();
     let inner = Rect { x: area.x + 2, width: area.width.saturating_sub(2), ..area };
     ShortcutsBar::new(&hints).render(inner, buf);
 }
@@ -1281,11 +1399,78 @@ mod tests {
 
     #[test]
     fn stale_active_fallback_expires_past_active_window() {
-        let lv = LiveView { map: HashMap::new(), folded: true };
+        let lv = LiveView { map: HashMap::new(), folded: true, ..Default::default() };
         let now = 1_000_000;
         let fresh = row("fresh", "/r/x", true, false, now - 60_000);
         assert_eq!(lv.live_state_at(&fresh, now), Some(RowState::Run));
         let stale = row("stale", "/r/x", true, false, now - xai_grok_traces::ACTIVE_WINDOW_MS - 1);
         assert_eq!(lv.live_state_at(&stale, now), None, "hookless Active row must expire past ACTIVE_WINDOW_MS");
+    }
+
+    fn screen(state: &mut TracesModalState, w: u16, h: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        render_body(&mut buf, area, state);
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    fn sample_rows(now: i64) -> Vec<SessionRow> {
+        let mut a = row("a", "/r/grok-build", false, false, now - 120_000);
+        a.title = "Traces home polish".into();
+        a.model = Some("claude-sonnet-5-5".into());
+        a.now = Some("Here is where y stands".into());
+        let mut b = row("b", "/Users/x/repos/agentos-dashboard", false, false, now - 3_600_000);
+        b.source = "pi".into();
+        b.host = Some("sab-air".into());
+        b.model = Some("gpt-6.2-astra".into());
+        b.title = "Review this handoff for any unsupported completion claim".into();
+        b.label = Some("2026-12-09T10-12-23-840Z_01a25a4a-3a9f-7099-b7f1-bdeed8719914".into());
+        vec![a, b]
+    }
+
+    #[test]
+    fn rows_have_column_headers_and_uncut_columns() {
+        let now = now_ms();
+        for w in [160u16, 100] {
+            let mut state = TracesModalState::open(None);
+            state.set_shown_for_test(sample_rows(now), HashMap::new());
+            state.board.as_mut().unwrap().prefs.inspector = false;
+            let lines = screen(&mut state, w, 20);
+            println!("--- {w} cols\n{}", lines.join("\n"));
+            let head = lines.iter().find(|l| l.contains("State") && l.contains("Title")).expect("header");
+            for col in ["Project", "Machine", "Age"] {
+                assert!(head.contains(col), "{w}: {head}");
+            }
+            let pi = lines.iter().find(|l| l.contains("Review this")).expect("pi row");
+            assert!(pi.contains("agentos-dashboard") && pi.contains("sab-air") && pi.contains(" 1h"), "{w}: {pi}");
+            assert!(!pi.contains("2026-12-09T"), "the file name is no title: {pi}");
+            assert!(!pi.contains("sab-air:"), "{pi}");
+            let a = lines.iter().position(|l| l.contains("Traces home polish")).expect("row a");
+            assert!(lines[a + 1].contains("└ Here is where y stands"), "the preview sits under the row: {}", lines[a + 1]);
+            assert!(!lines[a].contains("Here is where"), "the title stands alone: {}", lines[a]);
+            if w == 160 {
+                assert!(head.contains("Model") && lines[a].contains("sonnet-5-5"), "{}", lines[a]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_row_takes_its_machines_fold() {
+        let now = now_ms();
+        let mut waiting = row("sab-air:claude:w", "/r/delta", false, false, now - 3_000_000);
+        waiting.host = Some("sab-air".into());
+        waiting.harness_pid = Some(7);
+        let mut helper = row("sab-air:claude:h", "/private/var/folders/5p/x/T", true, false, now - 2_000);
+        helper.host = Some("sab-air".into());
+        helper.harness_pid = Some(8);
+        helper.title = "-".into();
+        helper.now = Some("Approve Four-Step Scout Plan".into());
+        let mut board = Board::new();
+        assert_eq!(board.state_of(&helper), RowState::Run, "before sab-air's fold, a fresh file counts");
+        board.set_live_hosts([("sab-air:claude:w".to_string(), LiveState::Prompt)], true, HashSet::from(["sab-air".to_string()]));
+        assert_eq!(board.state_of(&waiting), RowState::Wait);
+        assert_eq!(board.state_of(&helper), RowState::Done, "sab-air's fold found no process for it");
+        let roots = vec![waiting, helper];
+        assert_eq!(keys_of(&board, &roots, &HashMap::new()), ["#Live", "sab-air:claude:w"], "the title generator is not listed");
     }
 }

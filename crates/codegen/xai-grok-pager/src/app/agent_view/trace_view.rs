@@ -75,7 +75,9 @@ impl AgentView {
             state.help = false;
             return Some(InputOutcome::Changed);
         }
-        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        // Ctrl+x stops a running session's turn, as `x` does; elsewhere it stays the shortcuts list.
+        let ctrl_x = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('x');
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !ctrl_x {
             return None;
         }
         if key.code == KeyCode::Char('?') {

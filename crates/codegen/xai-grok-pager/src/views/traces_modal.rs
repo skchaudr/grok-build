@@ -126,6 +126,8 @@ pub struct TracesModalState {
     copy_note: Option<String>,
     /// The row a first `r` armed: resuming in grok can start a model turn, so the second `r` does it.
     resume_armed: Option<String>,
+    /// The Rex session this pager runs in (`$REX_SESSION`): `r` opens a harness's own resume in a tab of it.
+    rex: Option<String>,
     /// Jump, stop and steer (`control.rs`).
     ctl: control::Control,
     /// `?`: the current screen's keys are shown; any key closes them.
@@ -474,6 +476,29 @@ pub fn resume_command(row: &SessionRow) -> Option<String> {
     Some(cmd)
 }
 
+/// How `r` resumes a row: in grok, by running this (a new Rex tab), or by copying this (no Rex to open a tab in).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Resume {
+    Grok(ResumeTarget),
+    Tab(Vec<String>),
+    Copy(String),
+}
+
+/// The harness's own id for `row`: what its resume takes, else its recorded native id, else the index id without
+/// a machine prefix.
+pub(super) fn own_id(row: &SessionRow) -> String {
+    if let Some(t) = resume_target(row) {
+        return t.native_id;
+    }
+    if let Some(n) = row.native_id.clone().filter(|n| !n.is_empty()) {
+        return n;
+    }
+    match &row.host {
+        Some(h) => row.id.strip_prefix(&format!("{h}:")).unwrap_or(&row.id).to_string(),
+        None => row.id.clone(),
+    }
+}
+
 fn tab_source(tab: usize) -> Option<&'static str> {
     tab.checked_sub(1).and_then(|i| SOURCES.get(i).copied())
 }
@@ -495,6 +520,7 @@ impl TracesModalState {
             status_at: index.is_none().then(Instant::now),
             copy_note: None,
             resume_armed: None,
+            rex: if cfg!(test) { None } else { std::env::var("REX_SESSION").ok().filter(|s| !s.is_empty()) },
             ctl: control::Control::default(),
             help: false,
             index,
@@ -669,6 +695,11 @@ impl TracesModalState {
         // The board and the deck's strip read who is working and who waits from the live fold, not from file ages.
         if matches!(self.mode, Mode::List | Mode::Follow) && self.board.is_some() {
             self.poll_fold(now_ms);
+            // The other machines' folds too: without them their rows fall back to file age (a fresh title
+            // generator reads as running, a session waiting at its prompt as ended).
+            self.poll_remote_live();
+            let hosts_folded: HashSet<String> =
+                self.remote_live.iter().filter(|(_, rl)| rl.ok && !rl.gated).map(|(t, _)| remote::label(t).to_string()).collect();
             let rows: Vec<(String, xai_grok_traces::live::LiveState)> = self
                 .live_rows
                 .iter()
@@ -677,7 +708,7 @@ impl TracesModalState {
                 .collect();
             let folded = self.live_folded;
             if let Some(board) = self.board.as_mut() {
-                redraw |= board.set_live(rows, folded);
+                redraw |= board.set_live_hosts(rows, folded, hosts_folded);
             }
         }
         if self.mode == Mode::List
@@ -1630,6 +1661,26 @@ impl TracesModalState {
         }
     }
 
+    /// `y` in the events view: the highlighted row's text. A turn or prompt row is its prompt; a call its command,
+    /// a rule and its output (read off this machine's index); anything else its full text.
+    fn selected_event_text(&self) -> Option<String> {
+        if let Some(t) = self.turn_prompt_text() {
+            return Some(t);
+        }
+        let e = self.events.get(self.selected_event()?)?;
+        if (is_call(e) || is_result(e))
+            && let (Some(index), Some(session)) = (&self.index, &self.session)
+            && session.host.is_none()
+            && let Some((call, _)) = self.payload_target()
+        {
+            let fetch = |l: i64| index.raw_line(&session.id, l).map_err(|e| e.to_string());
+            if let Ok(text) = compose_body(fetch(call), self.payload_result().map(|(l, error)| (fetch(l), error))) {
+                return Some(text);
+            }
+        }
+        Some(self.bodies.get(&e.line).cloned().unwrap_or_else(|| index_text(e).to_string())).filter(|t| !t.trim().is_empty())
+    }
+
     /// Full text of the turn a turn or prompt row belongs to (for `y`): the cached body, else the index text.
     fn turn_prompt_text(&self) -> Option<String> {
         let &n = self.oshown.get(self.sel_pos())?;
@@ -2075,46 +2126,84 @@ impl TracesModalState {
         src.as_deref().and_then(peek_output).filter(|t| !t.is_empty()).map(|t| tail_lines(&t, PEEK_TAIL)).unwrap_or_else(|| "no output yet".into())
     }
 
+    /// `r`: resume the session where it can run. claude, codex and grok sessions on this machine resume in grok;
+    /// another harness's own resume opens in a new Rex tab; a session on another machine resumes there, over ssh
+    /// in a new Rex tab. Outside Rex the command is copied instead. Anything that starts a harness asks for a
+    /// second `r`; a running session is never resumed (a second writer).
     fn resume(&mut self, row: Option<SessionRow>) -> InputOutcome {
         let Some(row) = row else { return InputOutcome::Unchanged };
-        if let Some(host) = &row.host {
-            return InputOutcome::Action(Action::TracesNotice { text: format!("remote session on {host}: resume it there") });
-        }
         if row.status == Status::Active || self.running(&row) {
             // Its harness is still running the session: a resume would be a second writer.
             self.set_status("running now: resuming would start a second writer · J jumps to it");
             return InputOutcome::Changed;
         }
-        match resume_action(&row) {
-            Some(ResumeAction::InPager(t)) if self.resume_armed.take().as_deref() == Some(row.id.as_str()) => {
-                InputOutcome::Action(Action::TracesResume { source: t.source, native_id: t.native_id })
-            }
-            Some(ResumeAction::InPager(_)) => {
-                self.resume_armed = Some(row.id.clone());
-                self.set_status("r again resumes it in grok, which can start a model turn · y copies its resume command");
-                InputOutcome::Changed
-            }
-            Some(ResumeAction::CopyCommand(text)) => {
-                self.copy_note = Some(text.clone());
-                InputOutcome::Action(Action::TracesCopy { text })
-            }
-            None => InputOutcome::Action(Action::TracesNotice { text: format!("no resume command for {}", row.source) }),
+        let how = match self.resume_how(&row) {
+            Ok(how) => how,
+            Err(why) => return InputOutcome::Action(Action::TracesNotice { text: why }),
+        };
+        if let Resume::Copy(text) = how {
+            self.copy_note = Some(text.clone());
+            return InputOutcome::Action(Action::TracesCopy { text });
+        }
+        if self.resume_armed.take().as_deref() != Some(row.id.as_str()) {
+            self.resume_armed = Some(row.id.clone());
+            let where_ = match &how {
+                Resume::Grok(_) => "in grok, which can start a model turn".to_string(),
+                Resume::Tab(_) if row.host.is_some() => format!("on {} over ssh, in a new Rex tab", row.host.as_deref().unwrap_or_default()),
+                _ => format!("in {} in a new Rex tab", source_label(&row.source)),
+            };
+            self.set_status(format!("r again resumes it {where_}"));
+            return InputOutcome::Changed;
+        }
+        match how {
+            Resume::Grok(t) => InputOutcome::Action(Action::TracesResume { source: t.source, native_id: t.native_id }),
+            Resume::Tab(cmd) => self.run_cmds(vec![cmd], format!("resumed {} in a new Rex tab", clean_name(&row))),
+            Resume::Copy(_) => unreachable!("copied above"),
         }
     }
 
-    /// `y`: the harness's own resume command, copied; nothing runs.
-    fn copy_resume(&mut self, row: Option<SessionRow>) -> InputOutcome {
-        let Some(row) = row else { return InputOutcome::Unchanged };
-        if let Some(host) = &row.host {
-            return InputOutcome::Action(Action::TracesNotice { text: format!("remote session on {host}: resume it there") });
+    /// How `r` resumes `row`, or why it cannot.
+    fn resume_how(&self, row: &SessionRow) -> Result<Resume, String> {
+        let none = || format!("no resume command for {}", row.source);
+        if row.host.is_none()
+            && let Some(t) = resume_target(row)
+        {
+            return Ok(Resume::Grok(t));
         }
-        match resume_command(&row) {
-            Some(text) => {
-                self.copy_note = Some(text.clone());
-                InputOutcome::Action(Action::TracesCopy { text })
+        let cmd = resume_command(row).ok_or_else(none)?;
+        let label: String = format!("resume {}", clean_name(row)).chars().take(28).collect();
+        let argv: Vec<String> = match &row.host {
+            None => {
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+                vec![shell, "-lc".into(), cmd.clone()]
             }
-            None => InputOutcome::Action(Action::TracesNotice { text: format!("no resume command for {}", row.source) }),
-        }
+            Some(host) => {
+                let target = self.target_for(row).ok_or_else(|| format!("no ssh target for {host}"))?;
+                let quoted = shlex::try_quote(&cmd).map(|q| q.into_owned()).map_err(|_| none())?;
+                vec!["ssh".into(), "-t".into(), target, format!("exec \"$SHELL\" -l -c {quoted}")]
+            }
+        };
+        let Some(session) = &self.rex else {
+            let line = argv.iter().map(|a| shlex::try_quote(a).map(|q| q.into_owned()).unwrap_or_else(|_| a.clone())).collect::<Vec<_>>();
+            return Ok(Resume::Copy(if row.host.is_some() { line.join(" ") } else { cmd }));
+        };
+        let mut tab = vec!["rex".to_string(), "window".into(), "new".into(), "-s".into(), session.clone(), label, "--".into()];
+        tab.extend(argv);
+        Ok(Resume::Tab(tab))
+    }
+
+    /// `y` in the session list (no board): the session's details.
+    fn copy_session(&mut self, row: Option<SessionRow>) -> InputOutcome {
+        let Some(row) = row else { return InputOutcome::Unchanged };
+        let state = match self.board.as_ref() {
+            Some(b) => b.state_of(&row),
+            None if row.failed => board::RowState::Err,
+            None if row.status == Status::Active => board::RowState::Run,
+            None => board::RowState::Done,
+        };
+        let text = board::session_text(&row, state, &self.local_host);
+        self.copy_note = Some(format!("{}'s details", clean_name(&row)));
+        InputOutcome::Action(Action::TracesCopy { text })
     }
 
     // ---- remote hosts: every ssh call runs on its own thread; the 1s poll collects results ----

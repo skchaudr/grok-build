@@ -100,8 +100,10 @@ fn r_on_a_claude_row_asks_first_and_y_copies_its_command() {
     key(&mut state, 'j');
     assert!(matches!(key(&mut state, 'r'), InputOutcome::Changed), "any other key disarms");
     match key(&mut state, 'y') {
-        InputOutcome::Action(Action::TracesCopy { text }) => assert_eq!(text, "cd /w && claude --resume 3a680ac6-2551-4c67-88d3-a18d8b3bbe73"),
-        _ => panic!("y copies the harness command"),
+        InputOutcome::Action(Action::TracesCopy { text }) => {
+            assert!(text.contains("Id: 3a680ac6-2551-4c67-88d3-a18d8b3bbe73") && text.contains("Project: /w"), "{text}")
+        }
+        _ => panic!("y copies the session's details"),
     }
 }
 
@@ -737,9 +739,10 @@ fn remote_rows_merge_and_render_with_a_host() {
     assert!(screen.contains("HOST") && screen.contains("sab-air") && screen.contains("remote refactor job"), "{screen}");
     assert!(screen.lines().any(|l| l.contains("└─") && l.contains("remote kid")), "{screen}");
 
-    // Resume is refused for remote rows.
+    // A remote row still running there is not resumed (a second writer); r on an ended one is tested apart.
     state.selected = 0;
-    assert!(matches!(state.resume(state.selected_session().cloned()), InputOutcome::Action(Action::TracesNotice { .. })));
+    assert!(matches!(state.resume(state.selected_session().cloned()), InputOutcome::Changed));
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("second writer")), "{:?}", state.status);
 
     // An unreachable host keeps its rows and says so in the header.
     state.apply_host(HostResult {
@@ -2937,7 +2940,8 @@ fn the_board_is_a_table_over_an_inspector_and_a_waiting_session_reads_wait() {
     let off = screen(&mut state, 130, 40);
     assert!(!off.contains("Timeline"), "i hides the inspector: {off}");
     press(&mut state, KeyCode::Char('a'));
-    assert!(screen(&mut state, 130, 40).contains("Select a session") || screen(&mut state, 130, 40).contains("Reading"), "a shows it again on Files");
+    // No index in this test: the pane says it cannot read the row.
+    assert!(screen(&mut state, 130, 40).contains("Could not read it"), "a shows it again on Files");
     let narrow = screen(&mut state, 60, 30);
     assert!(narrow.contains("Wait"), "{narrow}");
 }
@@ -2956,4 +2960,112 @@ fn v_opens_the_views_popup_and_esc_leaves_the_board_as_it_was() {
     assert!(!keys::wants_esc(&state));
     assert!(!state.board.as_ref().unwrap().prefs.compact);
     assert!(!screen(&mut state, 120, 40).contains("Views & themes"));
+}
+
+fn ctrl_x() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)
+}
+
+#[test]
+fn ctrl_x_stops_a_turn_as_x_does() {
+    let mut state = TracesModalState::open(None);
+    state.set_shown_for_test(vec![rex_row("claude:a", "claude")], HashMap::new());
+    handle_traces_key(&mut state, &ctrl_x());
+    assert!(state.ctl.ran.is_empty(), "the first only arms: {:?}", state.status);
+    handle_traces_key(&mut state, &ctrl_x());
+    assert_eq!(state.ctl.ran, [vec![argv(&["rex", "send-key", "-b", "b1", "escape"])]]);
+}
+
+/// A session on sab-air in a Rex pane there, reached over ssh.
+fn remote_rex_row(status: Status) -> SessionRow {
+    SessionRow {
+        id: "sab-air:claude:a".into(),
+        host: Some("sab-air".into()),
+        status,
+        file_path: CLAUDE_PATH.into(),
+        cwd: Some("/w".into()),
+        ..rex_row("sab-air:claude:a", "claude")
+    }
+}
+
+#[test]
+fn x_and_s_on_a_remote_row_run_there_over_ssh() {
+    let mut state = TracesModalState::open(None);
+    state.hosts = vec!["sab@sab-air".into()];
+    state.set_shown_for_test(vec![remote_rex_row(Status::Active)], HashMap::new());
+    press(&mut state, KeyCode::Char('x'));
+    press(&mut state, KeyCode::Char('x'));
+    let ssh = |cmd: &str| argv(&["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "sab@sab-air", cmd]);
+    assert_eq!(state.ctl.ran, [vec![ssh("rex send-key -b b1 escape")]], "{:?}", state.status);
+    press(&mut state, KeyCode::Char('s'));
+    for c in "go".chars() {
+        press(&mut state, KeyCode::Char(c));
+    }
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.ctl.ran[1], [ssh("rex send -b b1 -- go"), ssh("rex send-key -b b1 enter")]);
+}
+
+#[test]
+fn r_resumes_another_harness_in_a_new_rex_tab_after_asking() {
+    let mut state = list_state("pi", PI_PATH, vec![]);
+    state.sessions[0].cwd = Some("/w".into());
+    state.rebuild_ledger();
+    state.rex = Some("S1".into());
+    let r = |state: &mut TracesModalState| handle_traces_key(state, &KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    assert!(matches!(r(&mut state), InputOutcome::Changed));
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("r again") && s.contains("new Rex tab")), "{:?}", state.status);
+    assert!(state.ctl.ran.is_empty(), "the first r only asks");
+    r(&mut state);
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let cmd = &state.ctl.ran[0][0];
+    assert_eq!(cmd[..5], argv(&["rex", "window", "new", "-s", "S1"]));
+    assert!(cmd[5].starts_with("resume "), "{cmd:?}");
+    assert_eq!(cmd[6..], argv(&["--", &shell, "-lc", "cd /w && pi --session /h/.pi/sessions/synthetic-pi.jsonl"]));
+}
+
+#[test]
+fn r_resumes_a_remote_session_on_its_machine_over_ssh() {
+    let mut state = TracesModalState::open(None);
+    state.hosts = vec!["sab@sab-air".into()];
+    state.set_shown_for_test(vec![remote_rex_row(Status::Idle)], HashMap::new());
+    let r = |state: &mut TracesModalState| handle_traces_key(state, &KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    // Outside Rex the ssh line is copied.
+    match r(&mut state) {
+        InputOutcome::Action(Action::TracesCopy { text }) => assert!(text.starts_with("ssh -t sab@sab-air "), "{text}"),
+        _ => panic!("no Rex: r copies the ssh line"),
+    }
+    state.rex = Some("S1".into());
+    r(&mut state);
+    assert!(state.status.as_deref().is_some_and(|s| s.contains("on sab-air over ssh")), "{:?}", state.status);
+    r(&mut state);
+    let cmd = &state.ctl.ran[0][0];
+    assert_eq!(cmd[cmd.len() - 4..], argv(&["ssh", "-t", "sab@sab-air", "exec \"$SHELL\" -l -c 'cd /w && claude --resume 3a680ac6-2551-4c67-88d3-a18d8b3bbe73'"]));
+    // A remote session still running there is never resumed.
+    state.set_shown_for_test(vec![remote_rex_row(Status::Active)], HashMap::new());
+    state.ctl.ran.clear();
+    r(&mut state);
+    r(&mut state);
+    assert!(state.ctl.ran.is_empty() && state.status.as_deref().is_some_and(|s| s.contains("second writer")), "{:?}", state.status);
+}
+
+#[test]
+fn y_on_the_board_copies_the_session_not_a_command() {
+    let mut state = TracesModalState::open(None);
+    let row = SessionRow {
+        model: Some("claude-opus-5-5".into()),
+        cwd: Some("/w/proj".into()),
+        file_path: CLAUDE_PATH.into(),
+        status: Status::Idle,
+        ..live_row("claude:a", "claude")
+    };
+    state.set_shown_for_test(vec![row], HashMap::new());
+    match handle_traces_key(&mut state, &KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)) {
+        InputOutcome::Action(Action::TracesCopy { text }) => {
+            let keys: Vec<&str> = text.lines().map(|l| l.split(':').next().unwrap_or_default()).collect();
+            assert_eq!(keys, ["Title", "Harness", "Model", "Project", "Id", "State", "Path"], "{text}");
+            assert!(text.contains("Model: claude-opus-5-5") && text.contains("Id: 3a680ac6-2551-4c67-88d3-a18d8b3bbe73") && text.contains("State: Done"), "{text}");
+            assert!(text.ends_with(CLAUDE_PATH), "{text}");
+        }
+        _ => panic!("y copies the session"),
+    }
 }

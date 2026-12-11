@@ -156,7 +156,9 @@ impl TracesModalState {
 
     /// `J` jump, `x` stop, `s` steer on `row`. `None`: not one of those keys.
     pub(crate) fn control_key(&mut self, row: Option<SessionRow>, key: &KeyEvent) -> Option<InputOutcome> {
-        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        // Ctrl+x is `x` (stop); every other Ctrl/Alt chord is not one of these keys.
+        let ctrl_x = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('x');
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !ctrl_x {
             return None;
         }
         let code = key.code;
@@ -218,25 +220,29 @@ impl TracesModalState {
                 self.copy_note = Some(text.clone());
                 InputOutcome::Action(Action::TracesCopy { text })
             }
-            #[cfg(test)]
-            Ok(Plan::Run(cmds)) => {
-                self.ctl.ran.push(cmds);
-                InputOutcome::Changed
-            }
-            #[cfg(not(test))]
-            Ok(Plan::Run(cmds)) => {
-                let done = format!("{} {}", act_word(&act), clean_name(row));
-                let tx = self.ctl.tx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(match control::run(&cmds) {
-                        Ok(control::Ran::Done) => done,
-                        Ok(control::Ran::StillRunning) => format!("{done} (still running: its result was not waited for)"),
-                        Err(e) => e,
-                    });
-                });
-                InputOutcome::Changed
-            }
+            Ok(Plan::Run(cmds)) => self.run_cmds(cmds, format!("{} {}", act_word(&act), clean_name(row))),
         }
+    }
+
+    /// Runs `cmds` in order off the UI thread; the status line says `done`, or what failed. Tests record them.
+    pub(crate) fn run_cmds(&mut self, cmds: Vec<Vec<String>>, done: String) -> InputOutcome {
+        #[cfg(test)]
+        {
+            let _ = done;
+            self.ctl.ran.push(cmds);
+        }
+        #[cfg(not(test))]
+        {
+            let tx = self.ctl.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(match control::run(&cmds) {
+                    Ok(control::Ran::Done) => done,
+                    Ok(control::Ran::StillRunning) => format!("{done} (still running: its result was not waited for)"),
+                    Err(e) => e,
+                });
+            });
+        }
+        InputOutcome::Changed
     }
 
     fn say(&mut self, msg: impl Into<String>) -> InputOutcome {

@@ -137,8 +137,10 @@ pub(super) fn traces_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
         state.raw_scroll = if key.code == KeyCode::Char('d') { state.raw_scroll + 10 } else { state.raw_scroll.saturating_sub(10) };
         return InputOutcome::Changed;
     }
-    // Plain-letter nav keys ignore Ctrl/Alt chords (Ctrl+E is not `e`, Ctrl+R is not `r`).
-    if matches!(key.code, KeyCode::Char(_)) && key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+    // Plain-letter nav keys ignore Ctrl/Alt chords (Ctrl+E is not `e`, Ctrl+R is not `r`). The deck's Ctrl+x is
+    // its stop, as `x` is.
+    let deck_stop = state.mode == Mode::Follow && state.board.is_some() && key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('x');
+    if matches!(key.code, KeyCode::Char(_)) && key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) && !deck_stop {
         return InputOutcome::Unchanged;
     }
     let page = 10;
@@ -229,7 +231,7 @@ pub(super) fn traces_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
                     return InputOutcome::Action(Action::TracesRescan);
                 }
                 KeyCode::Char('r') => return state.resume(state.selected_session().cloned()),
-                KeyCode::Char('y') => return state.copy_resume(state.selected_session().cloned()),
+                KeyCode::Char('y') => return state.copy_session(state.selected_session().cloned()),
                 KeyCode::Enter => {
                     if !state.expand_selected_more() {
                         if let Some(row) = state.past_to_open() {
@@ -387,7 +389,7 @@ pub(super) fn traces_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
                 }
                 KeyCode::Char('/') => state.typing = Typing::Events,
                 KeyCode::Char('r') => return state.resume(state.session.clone()),
-                KeyCode::Char('y') => match state.turn_prompt_text() {
+                KeyCode::Char('y') => match state.selected_event_text() {
                     Some(text) => return InputOutcome::Action(Action::TracesCopy { text }),
                     None => return InputOutcome::Unchanged,
                 },

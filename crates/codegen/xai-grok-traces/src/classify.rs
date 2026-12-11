@@ -119,6 +119,7 @@ const NOISE_TYPES: &[&str] = &[
     // Claude
     "attachment", "file-history-snapshot", "file-history-delta", "last-prompt", "mode", "permission-mode", "summary",
     "ai-title", "pr-link", "queue-operation", "atis-latch", "cost-state", "system", "progress", "custom-title", "agent-name",
+    "tools-used", "derived-from", "bridge-session", "session-owner", "data-flow-records",
     // Codex
     "turn_context", "world_state", "token_usage_record", "session_meta", "compacted", "inter_agent_communication_metadata",
     "event_msg/token_count", "event_msg/thread_settings_applied", "event_msg/item_completed", "event_msg/task_started",
@@ -370,10 +371,28 @@ pub fn call_detail(name: &str, args: &Value) -> Option<String> {
             if let Some(p) = get(&["input", "patch"]).and_then(patch_path) {
                 return Some(p);
             }
-            get(&["url", "prompt", "text", "input"]).and_then(first_line)
+            get(&["url", "prompt", "text", "input"]).and_then(first_line).or_else(|| scalar_args(m))
         }
         _ => None,
     }
+}
+
+/// The call's short scalar arguments when no known key named it: `task_id: bd1huhvwc`, `skill: pi-workflows`.
+fn scalar_args(m: &Map<String, Value>) -> Option<String> {
+    let parts: Vec<String> = m
+        .iter()
+        .filter_map(|(k, v)| {
+            let v = match v {
+                Value::String(s) => first_line(s)?,
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => return None,
+            };
+            Some(format!("{k}: {v}"))
+        })
+        .take(3)
+        .collect();
+    (!parts.is_empty()).then(|| clip_line(&parts.join(" · ")))
 }
 
 fn args_value(v: Option<&Value>) -> Value {
@@ -471,6 +490,8 @@ mod tests {
         assert_eq!(d("exec", Value::String("const r=await Promise.allSettled([\n tools.exec_command({cmd:\"python3 - <<'PY'\\nimport json\\nprint(1)\\nPY\"}),\n tools.exec_command({\"cmd\": 'ls'})])".into())).as_deref(), Some("python3 - <<'PY' ⏎ print(1)  +1"));
         assert_eq!(d("exec", Value::String("const x = 1;\nconsole.log(x)".into())).as_deref(), Some("const x = 1;"), "no shell call: the first line");
         assert_eq!(d("TodoWrite", json!({"todos": []})), None);
+        assert_eq!(d("TaskStop", json!({"task_id": "bd1huhvwc"})).as_deref(), Some("task_id: bd1huhvwc"));
+        assert_eq!(d("Skill", json!({"skill": "pi-workflows"})).as_deref(), Some("skill: pi-workflows"));
         let long = "x".repeat(300);
         assert_eq!(d("Bash", json!({ "command": long })).unwrap().chars().count(), DETAIL_CHARS + 1);
     }
