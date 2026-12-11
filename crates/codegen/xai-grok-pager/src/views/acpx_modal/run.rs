@@ -1540,7 +1540,11 @@ impl RunViewState {
                     .map_or(NodeKind::Unknown, |n| n.kind);
                 let label = self.stage_agent_or_kind_label(None, node_id, kind);
                 let dur_ms = self.live_stage_duration_ms(node_id, now_ms);
-                let dur = fmt_duration(dur_ms);
+                let dur = if *state == NodeState::Running {
+                    format!("running {}", fmt_duration(dur_ms))
+                } else {
+                    fmt_duration(dur_ms)
+                };
                 self.format_stage_header_line(
                     arrow,
                     *stage_num,
@@ -2525,6 +2529,49 @@ mod tests {
         assert!(text.contains("Choices  approve"));
         assert!(!banner(Some("gate")).contains("Request"));
         assert!(!banner(None).contains("Request"));
+    }
+
+    #[test]
+    fn origin_session_running_step_has_a_row_and_names_the_banner() {
+        // The server's real view of acpx-live-demo while its first Pi step ran in the origin session.
+        let view: Value = serde_json::from_str(include_str!(
+            "../../piw/fixtures/origin_turn_running_view.json"
+        ))
+        .expect("fixture is JSON");
+        let rv = crate::piw::client::RunView { revision: 1, run_revision: 1, view };
+        let text_of = |v: &Value, _: Option<&str>| v.as_str().map(str::to_string);
+        let input = crate::piw::mirror::MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &[],
+            gate: None,
+            text_of: &text_of,
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = crate::piw::mirror::write_run(tmp.path(), &input).expect("mirror");
+        let run = crate::acpx::bundle::load_run(&dir).expect("load");
+        // currentNodeStartedAt 2026-12-10T23:16:29.070Z, seen 12 s later.
+        let now_ms = 1_796_944_589_070 + 12_000;
+        let mut st = RunViewState::new(run);
+        let area = Rect::new(0, 0, 200, 40);
+        let mut buf = Buffer::empty(area);
+        st.render(&mut buf, area, &Theme::default(), now_ms);
+        let text = buf_text(&buf);
+
+        assert!(
+            text.contains("● warm_up · The agent is working on the workflow step."),
+            "banner names the running step:\n{text}"
+        );
+        assert!(!text.contains("● ?"), "no unknown current step");
+        let row = text
+            .lines()
+            .find(|l| l.contains("1 ● warm_up"))
+            .unwrap_or_else(|| panic!("running step has its own row:\n{text}"));
+        assert!(row.contains("running 12.0s"), "row says it is running: {row}");
+        let row_at = text.find("1 ● warm_up").unwrap_or(usize::MAX);
+        let not_run_at = text.find("── not run ──").unwrap_or(0);
+        assert!(row_at < not_run_at, "the running row sits above the not-run group");
+        assert!(text.contains("○ middle") && text.contains("○ cool_down"));
     }
 
     #[test]

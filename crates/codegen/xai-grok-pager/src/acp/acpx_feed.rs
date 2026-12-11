@@ -32,6 +32,7 @@ pub(crate) fn convert_text(
         prompt_id: String::new(),
         out: Vec::new(),
     };
+    let mut seen_seq = std::collections::HashSet::new();
 
     for (idx, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -66,6 +67,10 @@ pub(crate) fn convert_text(
         if let Some((start, end)) = range
             && (line_seq < start || line_seq > end)
         {
+            continue;
+        }
+        // A doubled mirror file repeats each wrapped line with the same seq: keep the first.
+        if val.get("message").is_some_and(Value::is_object) && !seen_seq.insert(line_seq) {
             continue;
         }
 
@@ -337,6 +342,22 @@ mod tests {
             Event::Acp(acp::SessionUpdate::AgentMessageChunk(c))
                 if chunk_text(c) == Some("Start with issue 1 (Esc) and 3 (dedupe).")
         ));
+    }
+
+    #[test]
+    fn doubled_mirror_lines_are_replayed_once() {
+        // Real session file of a run two groks mirrored at once: seqs 1-4 each written twice.
+        let text = include_str!("../piw/fixtures/doubled_session_events.ndjson");
+        let feds = convert_text(text, None, "s");
+        let prompts = feds
+            .iter()
+            .filter(|f| matches!(f.event, Event::Acp(acp::SessionUpdate::UserMessageChunk(_))))
+            .count();
+        let messages = feds
+            .iter()
+            .filter(|f| matches!(f.event, Event::Acp(acp::SessionUpdate::AgentMessageChunk(_))))
+            .count();
+        assert_eq!((prompts, messages), (3, 3), "three steps: one prompt and one reply each");
     }
 
     #[test]

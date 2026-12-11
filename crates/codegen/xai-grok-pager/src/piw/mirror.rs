@@ -27,6 +27,13 @@ const META_FILE: &str = ".mirror_meta.json";
 const SESSION_ID: &str = "main";
 const POLL_INTERVAL_MS: u64 = 250;
 const STALL_REFRESH_INTERVAL_MS: i64 = 30_000;
+/// One grok writes a run folder at a time: two writers each appended every session and trace line.
+const WRITER_LOCK_FILE: &str = ".writer.lock";
+/// A live holder rewrites a running run at least every `STALL_REFRESH_INTERVAL_MS`; a lock untouched for
+/// four of those belongs to a grok that stopped mirroring.
+const WRITER_LOCK_STALE_MS: u128 = 4 * STALL_REFRESH_INTERVAL_MS as u128;
+/// The holder rewrites its lock at most this often.
+const WRITER_LOCK_REFRESH_MS: u128 = 5_000;
 
 /// Everything known about one run at one moment; the pure input of the writer.
 pub struct MirrorInput<'a> {
@@ -107,6 +114,10 @@ fn write_run_at(
     let run_dir = mirror_root.join(folder_name(&run_id));
     fs::create_dir_all(run_dir.join("projections"))
         .with_context(|| format!("creating projections dir in {}", run_dir.display()))?;
+    // Another grok is already mirroring this run: its files are the ones to read.
+    if !claim_writer(&run_dir) {
+        return Ok(run_dir);
+    }
 
     let mut meta = load_meta(&run_dir);
     let orig_meta = meta.clone();
@@ -191,14 +202,38 @@ fn write_run_at(
         })
         .unwrap_or_else(|| started_at.clone());
 
-    let current_node = str_at(state_val, "currentNode").map(ToOwned::to_owned);
     let current_attempt_id = str_at(state_val, "currentAttemptId").map(ToOwned::to_owned);
     let current_node_started_at = str_at(state_val, "currentNodeStartedAt").map(ToOwned::to_owned);
 
-    let waiting_on = input
-        .gate
-        .map(|g| g.node_id.clone())
-        .or_else(|| str_at(state_val, "waitingOn").map(ToOwned::to_owned));
+    // A Pi step worked by the run's origin session parks the run (`state.status` waiting, `waitingOn` the
+    // step, no `currentNode`) while `display.activity` says the agent is on it. That step is running, not
+    // waiting; only a pending gate is a real wait.
+    let origin_turn = input.gate.is_none()
+        && acpx_status == "running"
+        && str_at(display_val, "activity") == Some("origin_turn");
+    let current_node = str_at(state_val, "currentNode")
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            if !origin_turn {
+                return None;
+            }
+            str_at(state_val, "waitingOn").map(ToOwned::to_owned).or_else(|| {
+                let attempt = current_attempt_id.as_deref()?;
+                input
+                    .activity
+                    .iter()
+                    .find(|a| a.attempt_id == attempt)
+                    .map(|a| a.node_id.clone())
+            })
+        });
+
+    let waiting_on = input.gate.map(|g| g.node_id.clone()).or_else(|| {
+        if origin_turn {
+            None
+        } else {
+            str_at(state_val, "waitingOn").map(ToOwned::to_owned)
+        }
+    });
 
     let error_text = str_at(state_val, "error")
         .or_else(|| {
@@ -235,6 +270,10 @@ fn write_run_at(
             }
             _ => Some(note.to_string()),
         }
+    } else if origin_turn {
+        str_at(display_val, "reason")
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
     } else {
         str_at(state_val, "statusDetail")
             .or_else(|| str_at(display_val, "reason"))
@@ -1190,6 +1229,48 @@ struct NodeMeta {
     acpx_kind: String,
     agent: Option<String>,
     model: Option<String>,
+}
+
+/// True when this process may write `run_dir`: it holds the writer lock, or takes it over from a holder
+/// that is gone (dead pid) or stopped writing (lock older than `WRITER_LOCK_STALE_MS`).
+fn claim_writer(run_dir: &Path) -> bool {
+    claim_writer_as(run_dir, std::process::id(), &|pid| {
+        xai_grok_traces::live::alive_pid(i64::from(pid))
+    })
+}
+
+fn claim_writer_as(run_dir: &Path, me: u32, alive: &dyn Fn(u32) -> bool) -> bool {
+    let path = run_dir.join(WRITER_LOCK_FILE);
+    let holder = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    let age_ms = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age.as_millis());
+    let fresh = age_ms.is_some_and(|age| age < WRITER_LOCK_STALE_MS);
+    if holder == Some(me) && age_ms.is_some_and(|age| age < WRITER_LOCK_REFRESH_MS) {
+        return true;
+    }
+    if let Some(pid) = holder
+        && pid != me
+        && fresh
+        && alive(pid)
+    {
+        return false;
+    }
+    // Ours, free, or taken over: (re)write it, which also refreshes its age.
+    let tmp = run_dir.join(format!("{WRITER_LOCK_FILE}.{me}.tmp"));
+    if fs::write(&tmp, me.to_string()).is_err() || fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    // Two takers racing: the last rename wins and the other backs off.
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        == Some(me)
 }
 
 fn load_meta(run_dir: &Path) -> MirrorMeta {
@@ -2547,5 +2628,139 @@ mod tests {
         let text = "{\n  note: \"wait\u{2026}\",\n  maxSteps: 12,\n}\n";
         assert_eq!(extract_top_level_max_steps(text), Some(12));
         assert_eq!(extract_top_level_max_steps("{\n  note: \"\u{2026}\"\n}\n"), None);
+    }
+
+    /// The server's view of run 20261210T231627975Z-acpx-live-demo-1b79d058 while its first Pi step was being
+    /// worked by the origin session: `state` parked (waiting, waitingOn warm_up, no currentNode), `display`
+    /// running with activity origin_turn.
+    pub(crate) fn origin_turn_view() -> RunView {
+        let view: Value = serde_json::from_str(include_str!("fixtures/origin_turn_running_view.json"))
+            .expect("fixture is JSON");
+        RunView { revision: 1, run_revision: 1, view }
+    }
+
+    #[test]
+    fn origin_session_step_is_running_not_waiting() {
+        let tmp = tempdir().expect("tempdir");
+        let rv = origin_turn_view();
+        assert_eq!(rv.view.pointer("/state/status"), Some(&json!("waiting")), "fixture is the parked shape");
+        let input = MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &[],
+            gate: None,
+            text_of: &inline_text_of,
+        };
+        let dir = write_run(tmp.path(), &input).expect("write");
+        let run = bundle::load_run(&dir).expect("load");
+        assert_eq!(run.summary.status, RunStatus::Running);
+        assert_eq!(run.summary.current_node.as_deref(), Some("warm_up"));
+        assert_eq!(run.summary.waiting_on, None);
+        assert_eq!(
+            run.summary.status_detail.as_deref(),
+            Some("The agent is working on the workflow step.")
+        );
+        assert_eq!(run.node_state("warm_up"), NodeState::Running);
+        assert_eq!(run.node_state("middle"), NodeState::NotRun);
+        assert!(
+            run.events.iter().any(|e| e.kind == "node_started"
+                && e.node_id.as_deref() == Some("warm_up")
+                && e.attempt_id.as_deref() == Some("fd7a895e-3620-4b81-87d8-3766b35d8968")),
+            "the running attempt gets its node_started event"
+        );
+    }
+
+    #[test]
+    fn a_pending_gate_on_the_same_run_still_shows_waiting() {
+        let tmp = tempdir().expect("tempdir");
+        let mut rv = origin_turn_view();
+        // A gate parks the run for a person: the server shows it waiting (activity left as origin_turn on purpose).
+        rv.view["display"]["status"] = json!("waiting");
+        let gate = PiwGate {
+            run_id: "20261210T231627975Z-acpx-live-demo-1b79d058".to_string(),
+            node_id: "warm_up".to_string(),
+            attempt_id: "fd7a895e-3620-4b81-87d8-3766b35d8968".to_string(),
+            session_id: "sess-1".to_string(),
+            kind: GateKind::Decision,
+            request_id: "req-1".to_string(),
+            revision: 1,
+            question: "Approve?".to_string(),
+            choices: Vec::new(),
+        };
+        let input = MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &[],
+            gate: Some(&gate),
+            text_of: &inline_text_of,
+        };
+        let dir = write_run(tmp.path(), &input).expect("write");
+        let run = bundle::load_run(&dir).expect("load");
+        assert_eq!(run.summary.waiting_on.as_deref(), Some("warm_up"));
+        assert_eq!(run.node_state("warm_up"), NodeState::Waiting);
+    }
+
+    #[test]
+    fn a_parked_run_without_origin_turn_keeps_waiting_on() {
+        let tmp = tempdir().expect("tempdir");
+        let mut rv = origin_turn_view();
+        rv.view["display"] = json!({ "status": "waiting", "activity": null, "reason": null });
+        let input = MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &[],
+            gate: None,
+            text_of: &inline_text_of,
+        };
+        let dir = write_run(tmp.path(), &input).expect("write");
+        let run = bundle::load_run(&dir).expect("load");
+        assert_eq!(run.summary.current_node, None);
+        assert_eq!(run.summary.waiting_on.as_deref(), Some("warm_up"));
+    }
+
+    #[test]
+    fn only_one_process_writes_a_run_folder() {
+        let tmp = tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let alive = |_pid: u32| true;
+        let dead = |_pid: u32| false;
+
+        assert!(claim_writer_as(dir, 100, &alive), "a free folder is taken");
+        assert!(claim_writer_as(dir, 100, &alive), "the holder keeps writing");
+        assert!(!claim_writer_as(dir, 200, &alive), "a second live grok backs off");
+        assert_eq!(fs::read_to_string(dir.join(WRITER_LOCK_FILE)).ok().as_deref(), Some("100"));
+
+        assert!(claim_writer_as(dir, 200, &dead), "a dead holder's lock is taken over");
+        assert!(!claim_writer_as(dir, 100, &alive), "the old holder now backs off");
+
+        let stale = std::time::SystemTime::now()
+            - std::time::Duration::from_millis(WRITER_LOCK_STALE_MS as u64 + 1_000);
+        fs::File::options()
+            .write(true)
+            .open(dir.join(WRITER_LOCK_FILE))
+            .and_then(|f| f.set_modified(stale))
+            .expect("age the lock");
+        assert!(claim_writer_as(dir, 100, &alive), "a lock nobody refreshed is taken over");
+    }
+
+    #[test]
+    fn a_second_live_writer_leaves_the_folder_alone() {
+        let tmp = tempdir().expect("tempdir");
+        let rv = origin_turn_view();
+        let input = MirrorInput {
+            summary: None,
+            view: Some(&rv),
+            activity: &[],
+            gate: None,
+            text_of: &inline_text_of,
+        };
+        let dir = tmp.path().join(folder_name("20261210T231627975Z-acpx-live-demo-1b79d058"));
+        fs::create_dir_all(&dir).expect("mkdir");
+        // The test runner's parent (cargo) is a live process that is not this one.
+        fs::write(dir.join(WRITER_LOCK_FILE), std::os::unix::process::parent_id().to_string())
+            .expect("lock");
+        write_run(tmp.path(), &input).expect("write");
+        assert!(!dir.join("trace.ndjson").exists(), "the holder's files are not touched");
+        assert!(!dir.join("projections/live.json").exists());
     }
 }

@@ -203,6 +203,8 @@ pub fn read_attempt_tool_calls(run: &Run, step: &Step) -> Vec<MergedToolCall> {
 
     let mut calls: Vec<MergedToolCall> = Vec::new();
     let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    // A doubled mirror file repeats each line with the same seq: the first copy wins.
+    let mut seen_seq = std::collections::HashSet::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -212,6 +214,11 @@ pub fn read_attempt_tool_calls(run: &Run, step: &Step) -> Vec<MergedToolCall> {
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if let Some(seq) = val.get("seq").and_then(Value::as_u64)
+            && !seen_seq.insert(seq)
+        {
+            continue;
+        }
         if let Some((start, end)) = link.event_range {
             let Some(seq) = val.get("seq").and_then(Value::as_u64) else {
                 continue;
