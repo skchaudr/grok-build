@@ -22,3 +22,5 @@ __pycache__/
 *.snap.new
 task-scripts/acpx-piw-slices_out/
 .worktrees/
+docs/beta8-fork.diff
+docs/beta8-upstream.diff
