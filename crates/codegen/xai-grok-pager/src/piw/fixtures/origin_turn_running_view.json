@@ -1,0 +1,119 @@
+{
+ "schema": "pi-workflows.run-view.v1",
+ "runId": "20261210T231627975Z-acpx-live-demo-1b79d058",
+ "revision": 13,
+ "runRevision": 10,
+ "display": {
+  "activity": "origin_turn",
+  "controls": [
+   "pause",
+   "cancel",
+   "update",
+   "submit"
+  ],
+  "reason": "The agent is working on the workflow step.",
+  "status": "running"
+ },
+ "manifest": {
+  "paths": {
+   "state": "server",
+   "trace": "server",
+   "workflow": "server"
+  },
+  "runId": "20261210T231627975Z-acpx-live-demo-1b79d058",
+  "schema": "pi-workflows.run-manifest.v1",
+  "startedAt": "2026-12-10T23:16:28.802Z",
+  "status": "running",
+  "traceSchema": "pi-workflows.trace-event.v1",
+  "workflowName": "acpx-live-demo",
+  "workflowSource": {
+   "hash": "6a5a2669f2ed956ed225c0f0d2412e0b5c9f51809e4d968b0a1a8a8926195d3c",
+   "kind": "file",
+   "path": "/private/tmp/acpx-live-wf/.pi/workflows/acpx-live-demo.workflow.ts"
+  }
+ },
+ "queue": {
+  "createdAt": "2026-12-10T23:16:27.976Z",
+  "definitionDigest": "sha256:053f6e04fe4c187ff548aabfab13c4b6285d56eba34f00c2a2f528c9f680e06f",
+  "errorCode": null,
+  "executionMode": "interactive",
+  "finishedAt": null,
+  "initialized": true,
+  "lineageKind": null,
+  "originSessionId": "01a2623e-3135-71b7-9ec7-2ae34b17d171",
+  "parentRunId": null,
+  "parentRunRevision": null,
+  "restartNumber": 0,
+  "rootRunId": "20261210T231627975Z-acpx-live-demo-1b79d058",
+  "runId": "20261210T231627975Z-acpx-live-demo-1b79d058",
+  "startedAt": "2026-12-10T23:16:28.802Z",
+  "status": "parked",
+  "updatedAt": "2026-12-10T23:16:29.077Z",
+  "workflowName": "acpx-live-demo",
+  "workflowSourceRef": "/private/tmp/acpx-live-wf/.pi/workflows/acpx-live-demo.workflow.ts"
+ },
+ "state": {
+  "currentAttemptId": "fd7a895e-3620-4b81-87d8-3766b35d8968",
+  "currentNodeElapsedMs": 0,
+  "currentNodeStartedAt": "2026-12-10T23:16:29.070Z",
+  "currentNodeTimeoutMs": 240000,
+  "definitionDigest": "sha256:053f6e04fe4c187ff548aabfab13c4b6285d56eba34f00c2a2f528c9f680e06f",
+  "input": {},
+  "outputs": {},
+  "results": {},
+  "runId": "20261210T231627975Z-acpx-live-demo-1b79d058",
+  "schema": "pi-workflows.run-state.v1",
+  "startedAt": "2026-12-10T23:16:27.976Z",
+  "status": "waiting",
+  "statusDetail": "waiting for origin Pi session",
+  "steps": [],
+  "traceSeq": 10,
+  "updatedAt": "2026-12-10T23:16:29.137Z",
+  "updates": [],
+  "waitingOn": "warm_up",
+  "workflowName": "acpx-live-demo",
+  "workflowSource": {
+   "hash": "6a5a2669f2ed956ed225c0f0d2412e0b5c9f51809e4d968b0a1a8a8926195d3c",
+   "kind": "file",
+   "path": "/private/tmp/acpx-live-wf/.pi/workflows/acpx-live-demo.workflow.ts"
+  }
+ },
+ "workflow": {
+  "composition": {
+   "mounts": []
+  },
+  "edges": [
+   {
+    "from": "warm_up",
+    "to": "middle"
+   },
+   {
+    "from": "middle",
+    "to": "cool_down"
+   }
+  ],
+  "name": "acpx-live-demo",
+  "nodes": {
+   "cool_down": {
+    "expectedOutput": "{ \"ticks\": number, \"note\": string }",
+    "nodeType": "agent",
+    "statusDetail": "ticking 3/3",
+    "timeoutMs": 240000
+   },
+   "middle": {
+    "expectedOutput": "{ \"ticks\": number, \"note\": string }",
+    "nodeType": "agent",
+    "statusDetail": "ticking 2/3",
+    "timeoutMs": 240000
+   },
+   "warm_up": {
+    "expectedOutput": "{ \"ticks\": number, \"note\": string }",
+    "nodeType": "agent",
+    "statusDetail": "ticking 1/3",
+    "timeoutMs": 240000
+   }
+  },
+  "schema": "pi-workflows.definition-snapshot.v1",
+  "startAt": "warm_up"
+ }
+}

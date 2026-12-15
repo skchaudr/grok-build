@@ -165,6 +165,16 @@ pub(super) fn handle_key(state: &mut TracesModalState, key: &KeyEvent) -> InputO
         }
         KeyCode::Left => walk(state, true),
         KeyCode::Right => walk(state, false),
+        KeyCode::Char('y') => {
+            let index = state.index.as_ref();
+            match state.follow_view.as_mut().and_then(|f| f.copy_selected(index)) {
+                Some(text) => InputOutcome::Action(crate::app::actions::Action::TracesCopy { text }),
+                None => {
+                    state.set_status("highlight a row to copy it (↑/↓)");
+                    InputOutcome::Changed
+                }
+            }
+        }
         KeyCode::Char('O') => changed(state.follow_hook_popup()),
         KeyCode::Char('f') => changed(state.follow_into()),
         KeyCode::Char('p') => changed(state.follow_parent()),
@@ -336,9 +346,13 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
     let footer_y = area.y + area.height - 1;
     render_footer(buf, Rect::new(area.x, footer_y, area.width, 1));
     if let Some(msg) = status {
-        let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
         let w = area.width.saturating_sub(4);
-        buf.set_line(area.x + 2, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        if state.confirming() {
+            buf.set_line(area.x + 2, footer_y - 1, &super::control::warning_line(&msg, w as usize, &theme), w);
+        } else {
+            let style = if state.steering() { Style::default().fg(theme.text_primary) } else { theme.dim() };
+            buf.set_line(area.x + 2, footer_y - 1, &Line::from(Span::styled(truncate_str(&msg, w as usize), style.bg(theme.bg_base))), w);
+        }
     }
 
     // One row of air under the header, as grok's view leaves under its title bar, when the stream can spare it.

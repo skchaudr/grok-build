@@ -2208,14 +2208,18 @@ fn parse_conversation_items(
     min_exclusive_seq: Option<u64>,
 ) -> Vec<ConvItem> {
     let mut items: Vec<ConvItem> = Vec::new();
+    // A doubled mirror file repeats each line with the same seq: the first copy wins.
+    let mut seen_seq: HashSet<u64> = HashSet::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(seq) = leading_seq(trimmed) {
+        let prefixed_seq = leading_seq(trimmed);
+        if let Some(seq) = prefixed_seq {
             if seq_range.is_some_and(|(start, end)| seq < start || seq > end)
                 || min_exclusive_seq.is_some_and(|min| seq <= min)
+                || !seen_seq.insert(seq)
             {
                 continue;
             }
@@ -2223,6 +2227,12 @@ fn parse_conversation_items(
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if prefixed_seq.is_none()
+            && let Some(seq) = val.get("seq").and_then(Value::as_u64)
+            && !seen_seq.insert(seq)
+        {
+            continue;
+        }
         let seq = val.get("seq").and_then(Value::as_u64).unwrap_or(0);
         if let Some((start, end)) = seq_range {
             if seq < start || seq > end {
@@ -4115,6 +4125,18 @@ mod tests {
     /// from other steps (Read, grep, ToolSearch, a failed `bash`, a placeholder create, a repeated create).
     /// Record shapes are verbatim; long outputs are cut to their first lines (seq 1710 keeps 30) to keep the file small.
     const CLAUDE_TOOL_EVENTS: &str = include_str!("fixtures/claude_tool_calls.ndjson");
+
+    #[test]
+    fn doubled_mirror_conversation_lists_each_line_once() {
+        // Real session file of a run two groks mirrored at once: seqs 1-4 each written twice.
+        let raw = include_str!("../../piw/fixtures/doubled_session_events.ndjson");
+        let items = parse_conversation_items(raw, None, None);
+        let prompts = items.iter().filter(|i| matches!(i, ConvItem::Prompt(_))).count();
+        let messages = items.iter().filter(|i| matches!(i, ConvItem::Message(_))).count();
+        assert_eq!((prompts, messages), (3, 3));
+        let warm_up_only = parse_conversation_items(raw, Some((1, 2)), None);
+        assert_eq!(warm_up_only.len(), 2, "the first step's range is one prompt and one reply");
+    }
 
     fn tools_in(seq: (u64, u64)) -> Vec<ConvTool> {
         parse_conversation_items(CLAUDE_TOOL_EVENTS, Some(seq), None)

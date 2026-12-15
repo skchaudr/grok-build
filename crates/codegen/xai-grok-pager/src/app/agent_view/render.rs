@@ -3020,10 +3020,14 @@ impl AgentView {
                 ..layout.prompt
             };
             if let Some(msg) = &trace_status {
-                let line = Line::from(Span::styled(
-                    crate::render::line_utils::truncate_str(msg, strip.width as usize),
-                    Style::default().fg(theme.text_primary).bg(theme.bg_base),
-                ));
+                let line = if self.trace_confirming() {
+                    crate::views::traces_modal::warning_line(msg, strip.width as usize, &theme)
+                } else {
+                    Line::from(Span::styled(
+                        crate::render::line_utils::truncate_str(msg, strip.width as usize),
+                        Style::default().fg(theme.text_primary).bg(theme.bg_base),
+                    ))
+                };
                 buf.set_line(strip.x, strip.y, &line, strip.width);
                 strip.y += 1;
                 strip.height = strip.height.saturating_sub(1);

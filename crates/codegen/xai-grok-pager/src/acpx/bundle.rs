@@ -715,9 +715,18 @@ fn build_summary(dir: &Path, live: Option<&Value>, manifest: Option<&Value>) -> 
         .and_then(|v| str_field(v, "finishedAt"))
         .and_then(parse_ts);
 
-    let current_node = live.and_then(|v| string_field(v, "currentNode"));
-    let waiting_on = live.and_then(|v| string_field(v, "waitingOn"));
-    let status_detail = live.and_then(|v| string_field(v, "statusDetail"));
+    let mut current_node = live.and_then(|v| string_field(v, "currentNode"));
+    let mut waiting_on = live.and_then(|v| string_field(v, "waitingOn"));
+    let mut status_detail = live.and_then(|v| string_field(v, "statusDetail"));
+    // A pi-workflows mirror written by an older grok records a Pi step that the origin session is working as a
+    // running run with `waitingOn` that step. A running run waits on no one (a gate makes the run `waiting`),
+    // so that step is the one running.
+    if status == RunStatus::Running && current_node.is_none() && waiting_on.is_some() {
+        current_node = waiting_on.take();
+        if status_detail.as_deref() == Some("waiting for origin Pi session") {
+            status_detail = None;
+        }
+    }
     let error = live.and_then(|v| error_field(v, "error"));
 
     RunSummary {
@@ -1049,6 +1058,8 @@ fn parse_steps(v: &Value) -> Option<Vec<Step>> {
 fn read_trace_events(path: &Path) -> Option<Vec<TraceEvent>> {
     let content = fs::read_to_string(path).ok()?;
     let mut events = Vec::new();
+    // Two writers on one mirror once appended every event twice; the first copy of a seq wins.
+    let mut seen_seq = HashSet::new();
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -1057,6 +1068,11 @@ fn read_trace_events(path: &Path) -> Option<Vec<TraceEvent>> {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if let Some(seq) = v.get("seq").and_then(Value::as_u64)
+            && !seen_seq.insert(seq)
+        {
+            continue;
+        }
         if let Some(ev) = parse_trace_event(&v) {
             events.push(ev);
         }
@@ -1404,6 +1420,44 @@ pub fn gate_input(run: &Run, choice: &str) -> Value {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn old_mirror_running_with_waiting_on_reads_as_that_step_running() {
+        // projections/live.json an installed grok wrote for run 20261210T231034064Z-acpx-live-demo-9f4f1e3e
+        // while its first Pi step ran in the origin session.
+        let live: Value = serde_json::from_str(
+            r#"{"runId":"20261210T231034064Z-acpx-live-demo-9f4f1e3e","flowName":"acpx-live-demo","flowPath":"/private/tmp/acpx-live-wf/.pi/workflows/acpx-live-demo.workflow.ts","startedAt":"2026-12-10T23:10:34.082Z","updatedAt":"2026-12-10T23:10:49.682Z","status":"running","waitingOn":"warm_up","statusDetail":"waiting for origin Pi session","sessionBindings":{"main":{"key":"main","handle":"main","bundleId":"main"}}}"#,
+        )
+        .expect("json");
+        let s = build_summary(Path::new("/tmp/piw-x"), Some(&live), None);
+        assert_eq!(s.status, RunStatus::Running);
+        assert_eq!(s.current_node.as_deref(), Some("warm_up"));
+        assert_eq!(s.waiting_on, None);
+        assert_eq!(s.status_detail, None);
+
+        // A gate keeps the run waiting on it.
+        let mut gate = live.clone();
+        gate["status"] = Value::from("waiting");
+        let s = build_summary(Path::new("/tmp/piw-x"), Some(&gate), None);
+        assert_eq!(s.waiting_on.as_deref(), Some("warm_up"));
+        assert_eq!(s.current_node, None);
+    }
+
+    #[test]
+    fn doubled_trace_reads_each_event_once() {
+        // Real trace of a run two groks mirrored at once: seqs 2-6 each written twice.
+        let tmp = tempdir().expect("tempdir");
+        let path = tmp.path().join("trace.ndjson");
+        fs::write(&path, include_str!("../piw/fixtures/doubled_trace.ndjson")).expect("write");
+        let events = read_trace_events(&path).expect("read");
+        let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (1..=9).collect::<Vec<u64>>());
+        let warm_up_starts = events
+            .iter()
+            .filter(|e| e.kind == "node_started" && e.node_id.as_deref() == Some("warm_up"))
+            .count();
+        assert_eq!(warm_up_starts, 1);
+    }
 
     const SAMPLE_MANIFEST: &str = r#"{
       "schema": "acpx.flow-run-bundle.v1",

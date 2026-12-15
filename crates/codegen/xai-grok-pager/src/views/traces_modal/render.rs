@@ -263,7 +263,9 @@ pub(super) fn age_of(s: &SessionRow, now: i64) -> String {
 
 /// Dispatch description (else title) without leading markup or a bare file name.
 pub fn clean_name(s: &SessionRow) -> String {
-    let raw = s.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(&s.title);
+    // A label that is only the session file's name (Pi's `2026-12-09T10-12-23-840Z_<uuid>`) is no name: the title
+    // (its first prompt) is.
+    let raw = s.label.as_deref().filter(|l| !l.trim().is_empty() && !looks_like_file_stem(l.trim())).unwrap_or(&s.title);
     let mut t = one_line(raw);
     loop {
         let before = t.len();
@@ -285,7 +287,7 @@ pub fn clean_name(s: &SessionRow) -> String {
     if t.is_empty() {
         t = one_line(&s.title);
     }
-    if !t.contains(' ') && (t.ends_with(".jsonl") || t.ends_with(".json")) {
+    if !t.contains(' ') && (t.ends_with(".jsonl") || t.ends_with(".json") || (looks_like_file_stem(&t) && !looks_like_uuid(&t))) {
         let dir = s.cwd.as_deref().and_then(|c| c.trim_end_matches('/').rsplit('/').next()).filter(|d| !d.is_empty());
         t = format!("{} session", dir.unwrap_or(source_label(&s.source)));
     }
@@ -302,6 +304,13 @@ pub fn clean_name(s: &SessionRow) -> String {
 
 fn looks_like_uuid(t: &str) -> bool {
     t.len() == 36 && t.matches('-').count() == 4 && t.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// A uuid, or a timestamped file name ending in one (`2026-12-09T10-12-23-840Z_01a25a4a-…`).
+fn looks_like_file_stem(t: &str) -> bool {
+    let stamped = t.len() > 11 && t.as_bytes()[..4].iter().all(u8::is_ascii_digit) && t.as_bytes()[10] == b'T';
+    let tail = t.rsplit(['_', '/']).next().unwrap_or(t);
+    looks_like_uuid(t) || (stamped && !t.contains(' ')) || (looks_like_uuid(tail) && !t.contains(' '))
 }
 
 /// ● running, ✗ failed, ✓ done, ○ idle.

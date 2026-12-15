@@ -529,6 +529,39 @@ impl Follow {
         }
     }
 
+    /// `y`: the highlighted row as text. An edit is its diff; any other call its command, a rule and its output;
+    /// a message its text.
+    pub fn copy_selected(&mut self, index: Option<&TraceIndex>) -> Option<String> {
+        let i = self.cursor?;
+        match &self.rows.get(i)?.body {
+            Body::User(t) | Body::Text(t) | Body::Reasoning(t) => return Some(t.clone()),
+            Body::Call(_) => {}
+            _ => return None,
+        }
+        let (agent, c) = self.call_at(i)?;
+        let (agent, c) = (agent.to_string(), c.clone());
+        if c.line < 0 {
+            return Some(format!("{} {}", c.tool, c.what).trim().to_string());
+        }
+        let key = (agent.clone(), c.line);
+        let edit = match self.edits.get(&key) {
+            Some(e) => e.clone(),
+            None => index.and_then(|ix| ix.raw_line(&agent, c.line).ok().flatten()).and_then(|r| extra::edit_input(&r, c.call_id.as_deref())),
+        };
+        if let Some(edit) = edit {
+            return Some(edit.diff_text());
+        }
+        let body = (agent.clone(), c.line, c.result.as_ref().map(|r| r.line));
+        if let Some(t) = self.bodies.get(&body) {
+            return Some(t.clone());
+        }
+        let index = index?;
+        let fetch = |l: i64| index.raw_line(&agent, l).map_err(|e| e.to_string());
+        let text = compose_body(fetch(c.line), c.result.as_ref().filter(|r| r.line >= 0).map(|r| (fetch(r.line), !r.ok))).ok()?;
+        self.bodies.insert(body, text.clone());
+        Some(text)
+    }
+
     fn call_at(&self, i: usize) -> Option<(&str, &Call)> {
         let row = self.rows.get(i)?;
         match &row.body {
@@ -2163,6 +2196,22 @@ mod tests {
         let y = (0..30u16).find(|&y| (0..100u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().contains("git status")).unwrap();
         let theme = Theme::current();
         assert_ne!(buf[(4, y)].fg, theme.gray, "the command row is not the muted grey of a call target");
+    }
+
+    #[test]
+    fn y_copies_an_edit_as_its_diff_and_a_message_as_its_text() {
+        let (_tmp, index, mut f) = fixture();
+        draw_with(&mut f, &index, 100, 30);
+        assert_eq!(f.copy_selected(Some(&index)), None, "nothing is highlighted while the tail is followed");
+        f.key(KeyCode::Char('j'));
+        assert!(f.selected_call().is_some_and(|(_, c)| c.tool == "Edit"));
+        let diff = f.copy_selected(Some(&index)).expect("an edit copies");
+        assert!(diff.starts_with("--- ") && diff.contains("-fn old_name() {}") && diff.contains("+fn new_name() {}"), "{diff}");
+        assert!(!diff.contains("old_string"), "the diff, not the transcript json: {diff}");
+        let bash = f.rows.iter().position(|r| matches!(&r.body, Body::Call(c) if c.tool == "Bash")).expect("the Bash call");
+        f.cursor = Some(bash);
+        let call = f.copy_selected(Some(&index)).expect("a call copies");
+        assert!(call.contains("git status\ncargo build") && call.contains("── result ──\ndone"), "its command, a rule, its output: {call}");
     }
 
     #[test]

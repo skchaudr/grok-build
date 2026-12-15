@@ -109,6 +109,27 @@ impl EditInput {
         }
         n
     }
+
+    /// The change as a unified diff (`y` in the deck).
+    pub fn diff_text(&self) -> String {
+        use similar::ChangeTag;
+        let mut out = format!("--- {0}\n+++ {0}\n", self.path);
+        for (old, new) in &self.edits {
+            for h in xai_grok_pager_diff::diff_hunks_from_strings(old, new, 1) {
+                out.push_str("@@\n");
+                for l in &h {
+                    out.push(match l.tag {
+                        ChangeTag::Insert => '+',
+                        ChangeTag::Delete => '-',
+                        ChangeTag::Equal => ' ',
+                    });
+                    out.push_str(l.text.trim_end_matches('\n'));
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The edit a call's raw line holds. Claude `input.{file_path, old_string, new_string}` (MultiEdit `edits[]`, Write `content`),

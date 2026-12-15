@@ -639,11 +639,13 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     assert_eq!(parked(&mut app).ran_for_test(), [vec![vec!["rex".to_string(), "block".into(), "focus".into(), "b9".into()]]]);
     press(&mut app, KeyCode::Char('x'));
     let shown = draw(agent_mut(&mut app), 100);
-    assert!(shown.contains("x again stops"), "the status shows above the strip\n{shown}");
+    assert!(shown.contains("Stop the running turn of") && shown.contains("Esc: cancel"), "the warning shows above the strip\n{shown}");
+    assert_eq!(parked(&mut app).ran_for_test().len(), 1, "nothing runs until it is confirmed");
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(parked(&mut app).ran_for_test().len(), 2);
 
     press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Enter);
     for c in "hi".chars() {
         press(&mut app, KeyCode::Char(c));
     }
@@ -652,6 +654,7 @@ fn on_a_running_session_the_view_jumps_stops_and_steers_and_question_mark_lists_
     press(&mut app, KeyCode::Enter);
     assert_eq!(parked(&mut app).ran_for_test()[2][0], ["rex", "send", "-b", "b9", "--", "hi"].map(String::from));
     press(&mut app, KeyCode::Char('s'));
+    press(&mut app, KeyCode::Enter);
     assert!(!matches!(press(&mut app, KeyCode::Esc), InputOutcome::Action(Action::TracesLeaveView)), "Esc drops the steer line first");
     assert!(!parked(&mut app).steering() && agent(&app).trace_return.is_some());
 
