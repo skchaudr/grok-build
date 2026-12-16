@@ -1,0 +1,1502 @@
+Draft: show a workflow's real stages in the F5 workbench, and open `grok acpx` there.
+
+Saved 2026-12-16 by a Claude Code session (Fable 5.2) after Sab stopped the work to design first.
+Base: 8005f527. Never compiled, never run. Do not land as is.
+
+What it does
+- piw/definition.rs asks PIW's own resolver (dist/server/resolver-entry.js) for a workflow's stages.
+- views/workflow_stages.rs lists them beside the selected stage's agent, model, tools and exits.
+- A workflow PIW rejects shows the reason and cannot reach launch.
+- `grok acpx` starts on the workbench, and F5 works on the welcome screen.
+
+Known problems
+- reading_order() puts stages in the wrong order when a workflow loops back (plan-review). Its own test,
+  branches_indent_and_merge_back_in_reading_order, expects the right order and should fail.
+- Opening a workflow loads its module, so its top-level code runs.
+- workflows/OPERATE.md is not updated.
+
+Look:  git apply --stat archive/workbench-stages-draft-2026-12-16.patch
+Use:   git apply --3way archive/workbench-stages-draft-2026-12-16.patch
+
+diff --git a/crates/codegen/xai-grok-pager/src/app/app_view.rs b/crates/codegen/xai-grok-pager/src/app/app_view.rs
+index 158a3cf43d704fe628b8087aac7c5d5e4fd8da49..591c7b1d2881c19137335b363c3329976b9d30bd 100644
+--- a/crates/codegen/xai-grok-pager/src/app/app_view.rs
++++ b/crates/codegen/xai-grok-pager/src/app/app_view.rs
+@@ -3981,6 +3981,15 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
+         }
+         return InputOutcome::Unchanged;
+     }
++    if let Event::Key(key) = ev
++        && key.kind == KeyEventKind::Press
++        && matches!(ctx.auth_state, AuthState::Done)
++        && ctx.has_access
++        && !ctx.is_zdr_blocked
++        && ctx.registry.matches_id(ActionId::OpenWorkflows, key)
++    {
++        return InputOutcome::Action(Action::OpenWorkbench { run: None });
++    }
+     #[cfg(feature = "local-workspace")]
+     if *ctx.workspace_mode_ack_pending
+         && matches!(ctx.auth_state, AuthState::Done)
+diff --git a/crates/codegen/xai-grok-pager/src/app/dispatch/router.rs b/crates/codegen/xai-grok-pager/src/app/dispatch/router.rs
+index 6d79de99a2b370a45161638d8e4061e84890da48..f9b95cf328f68903c08c5e714db6093ce5109b5f 100644
+--- a/crates/codegen/xai-grok-pager/src/app/dispatch/router.rs
++++ b/crates/codegen/xai-grok-pager/src/app/dispatch/router.rs
+@@ -1806,6 +1806,15 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
+             vec![]
+         }
+         Action::OpenWorkbench { run } => {
++            let effects = leave_welcome_for_session(app);
++            if matches!(app.active_view, crate::app::app_view::ActiveView::Welcome) {
++                // Sign-in or folder trust is still open: replay it as the slash command once that resolves.
++                app.deferred_startup.prompt = Some(match run {
++                    Some(run) => format!("/acpx flows {run}"),
++                    None => "/acpx flows".to_string(),
++                });
++                return effects;
++            }
+             with_active_agent(app, |agent| {
+                 let mut state = crate::views::workflow_workbench::WorkbenchState::open(std::path::PathBuf::from(&agent.session.cwd));
+                 if let Some(id) = run.as_deref() {
+@@ -1819,7 +1828,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
+                 }
+                 agent.active_modal = Some(crate::views::modal::ActiveModal::Workbench { state: Box::new(state) });
+             });
+-            vec![]
++            effects
+         }
+         Action::WorkbenchDraft { text } => {
+             with_active_agent(app, |agent| {
+diff --git a/crates/codegen/xai-grok-pager/src/app/dispatch/tests/modes.rs b/crates/codegen/xai-grok-pager/src/app/dispatch/tests/modes.rs
+index 918c9a55ab2ee6687b9bd3a183b37a61838629c9..b61245bafc3ac53452607b930cc441bf890de212 100644
+--- a/crates/codegen/xai-grok-pager/src/app/dispatch/tests/modes.rs
++++ b/crates/codegen/xai-grok-pager/src/app/dispatch/tests/modes.rs
+@@ -1552,6 +1552,19 @@ fn open_workbench_opens_the_workflows_modal() {
+     assert!(matches!(agent.active_modal, Some(ActiveModal::Workbench { .. })));
+ }
+ 
++/// F5 on the welcome screen starts a session and opens the workbench in it.
++#[test]
++fn open_workbench_from_welcome_leaves_the_welcome_screen() {
++    use crate::views::modal::ActiveModal;
++    let mut app = test_app();
++    let _ = dispatch(Action::OpenWorkbench { run: None }, &mut app);
++    let ActiveView::Agent(id) = app.active_view else {
++        panic!("still on {:?}", app.active_view)
++    };
++    let agent = app.agents.get(&id).unwrap();
++    assert!(matches!(agent.active_modal, Some(ActiveModal::Workbench { .. })));
++}
++
+ /// A design or run question lands in the composer as text to edit; existing text is kept and nothing is sent.
+ #[test]
+ fn workbench_draft_fills_the_composer_without_overwriting() {
+diff --git a/crates/codegen/xai-grok-pager/src/app/event_loop.rs b/crates/codegen/xai-grok-pager/src/app/event_loop.rs
+index 275ff24384be48cb0c1a7671942266acb222821a..db200f187c2f507179a61c3e7e686bcbaf3af82e 100644
+--- a/crates/codegen/xai-grok-pager/src/app/event_loop.rs
++++ b/crates/codegen/xai-grok-pager/src/app/event_loop.rs
+@@ -1968,6 +1968,17 @@ pub(crate) async fn run(
+                 git_ref: args.worktree_ref.clone(),
+             })
+         }
++        // `grok acpx` is for workflows: open on them instead of the chat welcome. "Always worktree" keeps the
++        // welcome, because leaving it would create a worktree on every start.
++        MaterializedStartup::NewAuto
++            if app.agent_info.as_ref().is_some_and(|info| info.name == ACPX_AGENT_NAME)
++                && args.initial_prompt().is_none()
++                && !term_state.screen_mode.is_minimal()
++                && !app.is_zdr_blocked()
++                && !matches!(app.new_session_worktree_mode, super::app_view::WorktreeMode::Always) =>
++        {
++            Some(Action::OpenWorkbench { run: None })
++        }
+         MaterializedStartup::NewAuto => None,
+     };
+     if let Some(action) = startup_action {
+diff --git a/crates/codegen/xai-grok-pager/src/piw/definition.rs b/crates/codegen/xai-grok-pager/src/piw/definition.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1b6856bf078b76ec0afd9136bc7f3f56ea15dce
+--- /dev/null
++++ b/crates/codegen/xai-grok-pager/src/piw/definition.rs
+@@ -0,0 +1,397 @@
++//! Ask Pi Workflows for a workflow's real definition: its stages, edges, agents and gates.
++//!
++//! This runs the same resolver a launch uses (`dist/server/resolver-entry.js`), so stages built by helper
++//! functions are present and a definition PIW would refuse is refused here too. No run is created. The
++//! resolver does load the workflow module, so its top-level code runs; callers start it when the operator
++//! opens a workflow, never while they browse a list.
++
++use std::io::Write;
++use std::path::{Path, PathBuf};
++use std::process::{Command, Stdio};
++use std::sync::mpsc;
++use std::thread;
++use std::time::{Duration, Instant};
++
++use serde_json::{Value, json};
++
++use super::workbench_launch::{PiwCli, read_all, resolve_driver_cli};
++
++const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
++const MAX_ERROR_CHARS: usize = 1_000;
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum DefinitionError {
++    /// PIW loaded the source and refused it. A launch would fail the same way.
++    Rejected(String),
++    /// PIW could not be asked (not installed, timed out). Says nothing about the workflow.
++    Unavailable(String),
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum StageKind {
++    Agent,
++    Compute,
++    Action,
++    Shell,
++    Notify,
++    Checkpoint,
++    Unknown,
++}
++
++impl StageKind {
++    pub fn label(self) -> &'static str {
++        match self {
++            Self::Agent => "agent",
++            Self::Compute => "compute",
++            Self::Action => "action",
++            Self::Shell => "shell",
++            Self::Notify => "notify",
++            Self::Checkpoint => "gate",
++            Self::Unknown => "unknown",
++        }
++    }
++}
++
++/// One way out of a stage. `case` is the switch value that selects it, or `None` for a plain edge.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Exit {
++    pub case: Option<String>,
++    pub to: String,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Stage {
++    pub id: String,
++    pub kind: StageKind,
++    pub agent: Option<String>,
++    pub model: Option<String>,
++    /// `None` when the stage does not restrict tools; `Some(vec![])` when it allows none.
++    pub tools: Option<Vec<String>>,
++    pub timeout_ms: Option<u64>,
++    pub detail: Option<String>,
++    pub expected: Option<String>,
++    /// Gate choices as (key, label).
++    pub choices: Vec<(String, String)>,
++    /// The value a switch reads, e.g. `$.route`.
++    pub switch_on: Option<String>,
++    pub exits: Vec<Exit>,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Definition {
++    pub name: String,
++    pub start: String,
++    /// In PIW's own (sorted) order; use `workflow_stages` for reading order.
++    pub stages: Vec<Stage>,
++}
++
++impl Definition {
++    /// Read a `createDefinitionSnapshot` object.
++    pub fn from_snapshot(snapshot: &Value) -> Option<Self> {
++        let mut stages: Vec<Stage> = snapshot
++            .get("nodes")?
++            .as_object()?
++            .iter()
++            .map(|(id, node)| stage(id, node))
++            .collect();
++        for edge in snapshot
++            .get("edges")
++            .and_then(Value::as_array)
++            .into_iter()
++            .flatten()
++        {
++            let Some(from) = text(edge, "from") else {
++                continue;
++            };
++            let Some(stage) = stages.iter_mut().find(|stage| stage.id == from) else {
++                continue;
++            };
++            if let Some(to) = text(edge, "to") {
++                stage.exits.push(Exit { case: None, to });
++            }
++            let Some(switch) = edge.get("switch") else {
++                continue;
++            };
++            stage.switch_on = text(switch, "on");
++            for (case, to) in switch
++                .get("cases")
++                .and_then(Value::as_object)
++                .into_iter()
++                .flatten()
++            {
++                if let Some(to) = to.as_str() {
++                    stage.exits.push(Exit {
++                        case: Some(case.clone()),
++                        to: to.to_string(),
++                    });
++                }
++            }
++        }
++        Some(Self {
++            name: text(snapshot, "name").unwrap_or_default(),
++            start: text(snapshot, "startAt").unwrap_or_default(),
++            stages,
++        })
++    }
++}
++
++fn stage(id: &str, node: &Value) -> Stage {
++    let kind = match node.get("nodeType").and_then(Value::as_str) {
++        Some("agent") => StageKind::Agent,
++        Some("compute") => StageKind::Compute,
++        Some("action") if text(node, "actionExecution").as_deref() == Some("shell") => {
++            StageKind::Shell
++        }
++        Some("action") => StageKind::Action,
++        Some("notify") => StageKind::Notify,
++        Some("checkpoint") => StageKind::Checkpoint,
++        _ => StageKind::Unknown,
++    };
++    let choices = node
++        .pointer("/humanDecision/choices")
++        .and_then(Value::as_object)
++        .into_iter()
++        .flatten()
++        .map(|(key, choice)| {
++            (
++                key.clone(),
++                text(choice, "label").unwrap_or_else(|| key.clone()),
++            )
++        })
++        .collect();
++    Stage {
++        id: id.to_string(),
++        kind,
++        agent: text(node, "agent"),
++        model: text(node, "model"),
++        tools: node
++            .get("allowedTools")
++            .and_then(Value::as_array)
++            .map(|tools| {
++                tools
++                    .iter()
++                    .filter_map(Value::as_str)
++                    .map(str::to_string)
++                    .collect()
++            }),
++        timeout_ms: node.get("timeoutMs").and_then(Value::as_u64),
++        detail: text(node, "statusDetail").or_else(|| text(node, "summary")),
++        expected: text(node, "expectedOutput"),
++        choices,
++        switch_on: None,
++        exits: Vec::new(),
++    }
++}
++
++fn text(value: &Value, key: &str) -> Option<String> {
++    value
++        .get(key)
++        .and_then(Value::as_str)
++        .filter(|text| !text.is_empty())
++        .map(str::to_string)
++}
++
++/// A definition being resolved on its own thread.
++pub struct DefinitionLoad {
++    result_rx: mpsc::Receiver<Result<Definition, DefinitionError>>,
++}
++
++impl DefinitionLoad {
++    pub fn start(cwd: PathBuf, workflow: PathBuf) -> Self {
++        let (result_tx, result_rx) = mpsc::channel();
++        // If the thread cannot start, the sender is dropped and `poll` reports it.
++        let _ = thread::Builder::new()
++            .name("piw-definition".to_string())
++            .spawn(move || {
++                let _ = result_tx.send(resolve(&cwd, &workflow));
++            });
++        Self { result_rx }
++    }
++
++    /// `None` while the resolver is still running.
++    pub fn poll(&self) -> Option<Result<Definition, DefinitionError>> {
++        match self.result_rx.try_recv() {
++            Ok(result) => Some(result),
++            Err(mpsc::TryRecvError::Empty) => None,
++            Err(mpsc::TryRecvError::Disconnected) => Some(Err(DefinitionError::Unavailable(
++                "the definition loader stopped without a result".to_string(),
++            ))),
++        }
++    }
++}
++
++fn resolve(cwd: &Path, workflow: &Path) -> Result<Definition, DefinitionError> {
++    let unavailable = |message: String| DefinitionError::Unavailable(message);
++    let cli = resolve_driver_cli().map_err(unavailable)?;
++    let resolver = resolver_command(&cli)
++        .ok_or_else(|| unavailable(format!("no resolver next to `{}`", cli.display())))?;
++    let request = json!({
++        "schema": "pi-workflows.resolve-request.v1",
++        "cwd": cwd.to_string_lossy(),
++        "workflowRef": workflow.to_string_lossy(),
++    });
++
++    let mut child = Command::new(&resolver.program)
++        .args(&resolver.args)
++        .current_dir(resolver.cwd.as_deref().unwrap_or(cwd))
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped())
++        .spawn()
++        .map_err(|error| unavailable(format!("could not run `{}`: {error}", resolver.display())))?;
++    if let Some(mut stdin) = child.stdin.take() {
++        // A resolver that exits early closes the pipe; its exit status tells the real story.
++        let _ = stdin.write_all(request.to_string().as_bytes());
++    }
++    let stdout = child.stdout.take().expect("stdout is piped");
++    let stderr = child.stderr.take().expect("stderr is piped");
++    let stdout = thread::spawn(move || read_all(stdout));
++    let stderr = thread::spawn(move || read_all(stderr));
++
++    let deadline = Instant::now() + RESOLVE_TIMEOUT;
++    let status = loop {
++        match child.try_wait() {
++            Ok(Some(status)) => break status,
++            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
++            Ok(None) => {
++                let _ = child.kill();
++                let _ = child.wait();
++                return Err(unavailable(format!(
++                    "PIW did not resolve this workflow within {} seconds",
++                    RESOLVE_TIMEOUT.as_secs()
++                )));
++            }
++            Err(error) => {
++                let _ = child.kill();
++                let _ = child.wait();
++                return Err(unavailable(format!(
++                    "waiting for the resolver failed: {error}"
++                )));
++            }
++        }
++    };
++    let stdout = stdout.join().ok().and_then(Result::ok).unwrap_or_default();
++    let stderr = stderr.join().ok().and_then(Result::ok).unwrap_or_default();
++    if !status.success() {
++        return Err(failure(&String::from_utf8_lossy(&stderr)));
++    }
++    serde_json::from_slice::<Value>(&stdout)
++        .ok()
++        .as_ref()
++        .and_then(|value| value.get("definitionSnapshot"))
++        .and_then(Definition::from_snapshot)
++        .ok_or_else(|| unavailable("the resolver returned no readable definition".to_string()))
++}
++
++/// The resolver prints one error message last. Anything before it is output from the loaded module, and a
++/// Node stack trace means the resolver itself broke rather than refused the workflow.
++fn failure(stderr: &str) -> DefinitionError {
++    if stderr.contains("Cannot find module") && stderr.contains("resolver-entry") {
++        return DefinitionError::Unavailable("the installed PIW package has no resolver".into());
++    }
++    let message = stderr
++        .lines()
++        .map(str::trim)
++        .filter(|line| !line.is_empty())
++        .next_back()
++        .unwrap_or("the resolver failed without a message");
++    DefinitionError::Rejected(message.chars().take(MAX_ERROR_CHARS).collect())
++}
++
++/// `…/viewer/cli.js` → `…/server/resolver-entry.js`, keeping the `.ts` + tsx form of a source checkout.
++fn resolver_command(cli: &PiwCli) -> Option<PiwCli> {
++    let entry = PathBuf::from(cli.args.last()?);
++    let extension = entry.extension()?.to_str()?.to_string();
++    let resolver = entry
++        .parent()?
++        .parent()?
++        .join("server")
++        .join(format!("resolver-entry.{extension}"));
++    let mut command = cli.clone();
++    *command.args.last_mut()? = resolver.into_os_string();
++    Some(command)
++}
++
++#[cfg(test)]
++pub(crate) mod tests {
++    use super::*;
++    use std::ffi::OsString;
++
++    /// PIW's own snapshot of `.pi/workflows/plan-review.workflow.ts`, recorded 2026-12-16.
++    pub(crate) fn plan_review() -> Definition {
++        let snapshot: Value =
++            serde_json::from_str(include_str!("testdata/plan-review.snapshot.json")).unwrap();
++        Definition::from_snapshot(&snapshot).unwrap()
++    }
++
++    #[test]
++    fn a_recorded_snapshot_keeps_the_gate_the_source_scan_cannot_read() {
++        let definition = plan_review();
++        assert_eq!(definition.start, "start");
++        assert_eq!(definition.stages.len(), 8);
++        let gate = definition.stages.iter().find(|s| s.id == "gate").unwrap();
++        assert_eq!(gate.kind, StageKind::Checkpoint);
++        let keys: Vec<&str> = gate.choices.iter().map(|(key, _)| key.as_str()).collect();
++        assert_eq!(keys, ["approve", "cancel", "revise"]);
++        let planner = definition
++            .stages
++            .iter()
++            .find(|s| s.id == "plan_agent")
++            .unwrap();
++        assert_eq!(planner.agent.as_deref(), Some("claude"));
++        assert_eq!(planner.model.as_deref(), Some("sonnet"));
++        assert_eq!(planner.tools.as_deref(), Some(&[][..]));
++    }
++
++    #[test]
++    fn switch_cases_become_named_exits() {
++        let definition = plan_review();
++        let start = definition.stages.iter().find(|s| s.id == "start").unwrap();
++        assert_eq!(start.switch_on.as_deref(), Some("$.route"));
++        assert!(start.exits.contains(&Exit {
++            case: Some("demo".into()),
++            to: "plan_demo".into()
++        }));
++    }
++
++    #[test]
++    fn a_refusal_keeps_the_last_line_and_drops_module_noise() {
++        let stderr = "compdef:153: noise\nInvalid workflow definition: node x sets agent \"y\"\n";
++        assert_eq!(
++            failure(stderr),
++            DefinitionError::Rejected(
++                "Invalid workflow definition: node x sets agent \"y\"".into()
++            )
++        );
++    }
++
++    #[test]
++    fn the_resolver_sits_beside_the_viewer_cli() {
++        let cli = PiwCli {
++            program: PathBuf::from("node"),
++            args: vec![OsString::from("/pkg/dist/viewer/cli.js")],
++            cwd: None,
++        };
++        assert_eq!(
++            resolver_command(&cli).unwrap().args,
++            vec![OsString::from("/pkg/dist/server/resolver-entry.js")]
++        );
++        let source = PiwCli {
++            program: PathBuf::from("node"),
++            args: vec![
++                "--import".into(),
++                "tsx".into(),
++                "/pkg/src/viewer/cli.ts".into(),
++            ],
++            cwd: None,
++        };
++        assert_eq!(
++            resolver_command(&source).unwrap().args,
++            vec![
++                OsString::from("--import"),
++                OsString::from("tsx"),
++                OsString::from("/pkg/src/server/resolver-entry.ts")
++            ]
++        );
++    }
++}
+diff --git a/crates/codegen/xai-grok-pager/src/piw/mod.rs b/crates/codegen/xai-grok-pager/src/piw/mod.rs
+index 9cdb216f433fb78cfa72f6c2e7145885d6fa9289..5c183be18e3d20ee09478a89376b752399860c56 100644
+--- a/crates/codegen/xai-grok-pager/src/piw/mod.rs
++++ b/crates/codegen/xai-grok-pager/src/piw/mod.rs
+@@ -2,11 +2,13 @@
+ //!
+ //! The `pi-workflows` workflow server runs one instance per machine and is
+ //! watched through [`client::PiwClient`]; [`gate`] answers the human gates a
+-//! run parks on; [`mirror`] writes each server run as an acpx-format run
+-//! folder so the existing flow screens read it unchanged; [`runtime`] owns
+-//! the pager's shared client and mirror.
++//! run parks on; [`definition`] reads a workflow's stages before it runs;
++//! [`mirror`] writes each server run as an acpx-format run folder so the
++//! existing flow screens read it unchanged; [`runtime`] owns the pager's
++//! shared client and mirror.
+ 
+ pub mod client;
++pub mod definition;
+ pub mod gate;
+ pub mod mirror;
+ pub mod runtime;
+diff --git a/crates/codegen/xai-grok-pager/src/piw/testdata/plan-review.snapshot.json b/crates/codegen/xai-grok-pager/src/piw/testdata/plan-review.snapshot.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b23a61a4536cd0a7e8f92011bb1e781f0753928
+--- /dev/null
++++ b/crates/codegen/xai-grok-pager/src/piw/testdata/plan-review.snapshot.json
+@@ -0,0 +1 @@
++{"composition":{"mounts":[]},"edges":[{"from":"start","switch":{"cases":{"demo":"plan_demo","planner":"plan_agent"},"on":"$.route"}},{"from":"plan_agent","to":"proposal"},{"from":"plan_demo","to":"proposal"},{"from":"proposal","to":"gate"},{"from":"gate","switch":{"cases":{"approve":"approved","cancel":"cancelled","revise":"record"},"on":"$.choice"}},{"from":"record","switch":{"cases":{"demo":"plan_demo","planner":"plan_agent"},"on":"$.route"}}],"name":"plan-review","nodes":{"approved":{"nodeType":"compute"},"cancelled":{"nodeType":"compute"},"gate":{"humanDecision":{"audience":"operator","choices":{"approve":{"label":"Approve: return this exact plan"},"cancel":{"label":"Cancel: approve nothing"},"revise":{"input":{"kind":"text","maxLength":4000,"minLength":1,"name":"notes","prompt":"What should change in the plan? (multiple lines allowed)"},"label":"Revise with notes: propose a new plan from your notes"}}},"nodeType":"checkpoint","summary":"human decision for operator"},"plan_agent":{"agent":"claude","allowedTools":[],"expectedOutput":"{ \"slices\": [ { \"id\": \"stable-short-id\", \"task\": \"what to change, in full\", \"files\": [\"repo/relative/file\"], \"needs\": { \"change\": \"...\", \"use\": \"...\", \"pattern\": null }, \"agent\": \"...\", \"model\": \"...\", \"allowedTools\": [\"...\"], \"commitMessage\": \"...\", \"verifyCmd\": \"...\" } ], \"rationale\": \"why these slices, in this order\", \"openQuestions\": [\"only what the notes leave open\"] }","model":"sonnet","nodeType":"agent","timeoutMs":600000},"plan_demo":{"nodeType":"compute"},"proposal":{"nodeType":"compute"},"record":{"nodeType":"compute"},"start":{"nodeType":"compute"}},"schema":"pi-workflows.definition-snapshot.v1","startAt":"start"}
+diff --git a/crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs b/crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs
+index 8a6e5ce7f15ee4bea9fb1bb0b0d37c4a82b5d5cf..c7d94e943a6706dcf9158b40e0ebe2e4f49b8a54 100644
+--- a/crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs
++++ b/crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs
+@@ -265,7 +265,7 @@ fn run_cli(
+     })
+ }
+ 
+-fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
++pub(super) fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
+     let mut bytes = Vec::new();
+     reader.read_to_end(&mut bytes)?;
+     Ok(bytes)
+@@ -294,14 +294,14 @@ fn parse_run_id(stdout: &str) -> Option<String> {
+ }
+ 
+ #[derive(Clone, Debug)]
+-struct PiwCli {
+-    program: PathBuf,
+-    args: Vec<OsString>,
+-    cwd: Option<PathBuf>,
++pub(super) struct PiwCli {
++    pub(super) program: PathBuf,
++    pub(super) args: Vec<OsString>,
++    pub(super) cwd: Option<PathBuf>,
+ }
+ 
+ impl PiwCli {
+-    fn display(&self) -> String {
++    pub(super) fn display(&self) -> String {
+         let mut parts = vec![self.program.display().to_string()];
+         parts.extend(
+             self.args
+@@ -335,7 +335,7 @@ impl PiwCli {
+     }
+ }
+ 
+-fn resolve_driver_cli() -> Result<PiwCli, String> {
++pub(super) fn resolve_driver_cli() -> Result<PiwCli, String> {
+     if let Some(cli) = std::env::var_os("GROK_PIWORKFLOWS_CLI").filter(|value| !value.is_empty()) {
+         return Ok(PiwCli {
+             program: PathBuf::from("node"),
+diff --git a/crates/codegen/xai-grok-pager/src/views/mod.rs b/crates/codegen/xai-grok-pager/src/views/mod.rs
+index 92bf6113ce5425f52f6d1cdef16765166bd24b3d..1b9bfac95f23e9316ed451f2d1d78a262eb85bf9 100644
+--- a/crates/codegen/xai-grok-pager/src/views/mod.rs
++++ b/crates/codegen/xai-grok-pager/src/views/mod.rs
+@@ -91,5 +91,6 @@ pub mod workflow_library;
+ pub mod workflow_live;
+ pub mod workflow_navigation;
+ pub mod workflow_preview;
++pub mod workflow_stages;
+ pub mod workflow_workbench;
+ pub(crate) mod workflow_inputs;
+diff --git a/crates/codegen/xai-grok-pager/src/views/workflow_stages.rs b/crates/codegen/xai-grok-pager/src/views/workflow_stages.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c3d6662443f6343a1fb75c6a353f5fbdc6ddc286
+--- /dev/null
++++ b/crates/codegen/xai-grok-pager/src/views/workflow_stages.rs
+@@ -0,0 +1,570 @@
++//! The definition screen: a workflow's stages in reading order beside the selected stage's settings.
++//!
++//! The stage list reads from the start down. A branch is indented under the stage that splits and carries the
++//! case that selects it. An exit to a stage listed elsewhere is drawn as `→ stage`, or `↩ stage` for a loop.
++
++use std::collections::HashMap;
++
++use ratatui::buffer::Buffer;
++use ratatui::layout::Rect;
++use ratatui::style::{Modifier, Style};
++use ratatui::text::{Line, Span};
++use unicode_width::UnicodeWidthStr;
++
++use crate::piw::definition::{Definition, Stage, StageKind};
++use crate::render::line_utils::truncate_str;
++use crate::theme::Theme;
++
++/// Below this width the settings go under the list instead of beside it.
++const SIDE_BY_SIDE_MIN: u16 = 96;
++const MAX_INDENT: usize = 8;
++
++struct Row {
++    stage: usize,
++    depth: usize,
++    /// The switch case that leads here from the stage above it in the tree.
++    case: Option<String>,
++    /// Exits to stages that are not listed directly under this one.
++    jumps: Vec<Jump>,
++    reachable: bool,
++}
++
++struct Jump {
++    case: Option<String>,
++    to: String,
++    /// Loops back to a stage the run has already passed.
++    back: bool,
++}
++
++pub struct StagesView {
++    definition: Definition,
++    rows: Vec<Row>,
++    selected: usize,
++    scroll: usize,
++}
++
++impl StagesView {
++    pub fn new(definition: Definition) -> Self {
++        let rows = reading_order(&definition);
++        Self {
++            definition,
++            rows,
++            selected: 0,
++            scroll: 0,
++        }
++    }
++
++    pub fn selected_stage(&self) -> Option<&Stage> {
++        self.rows
++            .get(self.selected)
++            .map(|row| &self.definition.stages[row.stage])
++    }
++
++    pub fn move_selection(&mut self, delta: isize) {
++        let last = self.rows.len().saturating_sub(1);
++        self.selected = self.selected.saturating_add_signed(delta).min(last);
++    }
++
++    pub fn render(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme) {
++        if area.width == 0 || area.height == 0 {
++            return;
++        }
++        let dim = Style::default().fg(theme.gray);
++        let gates = self
++            .definition
++            .stages
++            .iter()
++            .filter(|stage| stage.kind == StageKind::Checkpoint)
++            .count();
++        let agents = self
++            .definition
++            .stages
++            .iter()
++            .filter(|stage| stage.kind == StageKind::Agent)
++            .count();
++        let summary = format!(
++            "{} stages · {agents} agent · {gates} gate · valid in Pi Workflows",
++            self.rows.len()
++        );
++        put(buf, area.x, area.y, area.width, &summary, dim);
++        if area.height < 3 {
++            return;
++        }
++        let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
++        let (list, detail) = if body.width >= SIDE_BY_SIDE_MIN {
++            let left = body.width * 11 / 20;
++            for y in body.y..body.y + body.height {
++                put(buf, body.x + left, y, 1, "│", dim);
++            }
++            (
++                Rect::new(body.x, body.y, left - 1, body.height),
++                Rect::new(
++                    body.x + left + 2,
++                    body.y,
++                    body.width - left - 2,
++                    body.height,
++                ),
++            )
++        } else {
++            // Give the list the rows it needs, but always leave the settings a third of the screen.
++            let want = u16::try_from(self.rows.len()).unwrap_or(u16::MAX);
++            let top = want.min(body.height - body.height / 3).max(1);
++            let gap = (top + 1).min(body.height);
++            (
++                Rect::new(body.x, body.y, body.width, top),
++                Rect::new(body.x, body.y + gap, body.width, body.height - gap),
++            )
++        };
++        self.render_list(buf, list, theme);
++        self.render_detail(buf, detail, theme);
++    }
++
++    fn render_list(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme) {
++        let visible = area.height as usize;
++        if visible == 0 {
++            return;
++        }
++        if self.selected < self.scroll {
++            self.scroll = self.selected;
++        } else if self.selected >= self.scroll + visible {
++            self.scroll = self.selected + 1 - visible;
++        }
++        self.scroll = self.scroll.min(self.rows.len().saturating_sub(visible));
++        let dim = Style::default().fg(theme.gray);
++        for (offset, (index, row)) in self
++            .rows
++            .iter()
++            .enumerate()
++            .skip(self.scroll)
++            .take(visible)
++            .enumerate()
++        {
++            let stage = &self.definition.stages[row.stage];
++            let selected = index == self.selected;
++            let mut base = Style::default();
++            if selected {
++                base = base.bg(theme.bg_highlight).add_modifier(Modifier::BOLD);
++            }
++            let y = area.y + offset as u16;
++            buf.set_stringn(
++                area.x,
++                y,
++                " ".repeat(area.width as usize),
++                area.width as usize,
++                base,
++            );
++            let mut spans = vec![
++                Span::styled(
++                    format!(
++                        "{} {}",
++                        if selected { "›" } else { " " },
++                        "  ".repeat(row.depth.min(MAX_INDENT))
++                    ),
++                    base.fg(theme.text_primary),
++                ),
++                Span::styled(
++                    format!("{} ", glyph(stage.kind)),
++                    glyph_style(stage.kind, base, theme),
++                ),
++            ];
++            if let Some(case) = &row.case {
++                spans.push(Span::styled(format!("{case}: "), base.patch(dim)));
++            }
++            spans.push(Span::styled(stage.id.clone(), base.fg(theme.text_primary)));
++            spans.push(Span::styled(
++                format!("  {}", runs_on(stage)),
++                base.patch(dim),
++            ));
++            if !row.reachable {
++                spans.push(Span::styled("  not reachable", base.fg(theme.warning)));
++            }
++            for jump in &row.jumps {
++                let case = jump
++                    .case
++                    .as_ref()
++                    .map(|c| format!("{c} "))
++                    .unwrap_or_default();
++                let arrow = if jump.back { "↩" } else { "→" };
++                spans.push(Span::styled(
++                    format!("  {case}{arrow} {}", jump.to),
++                    base.patch(dim),
++                ));
++            }
++            buf.set_line(area.x, y, &Line::from(spans), area.width);
++        }
++    }
++
++    fn render_detail(&self, buf: &mut Buffer, area: Rect, theme: &Theme) {
++        let Some(stage) = self.selected_stage() else {
++            return;
++        };
++        let dim = Style::default().fg(theme.gray);
++        let text = Style::default().fg(theme.text_primary);
++        let mut y = area.y;
++        for (label, value) in self.detail(stage) {
++            let label_width = if label.is_empty() { 0 } else { 10 };
++            let width = (area.width as usize).saturating_sub(label_width).max(1);
++            let style = if label.is_empty() {
++                text.add_modifier(Modifier::BOLD)
++            } else {
++                text
++            };
++            for (index, part) in wrap(&value, width).into_iter().enumerate() {
++                if y >= area.y + area.height {
++                    return;
++                }
++                if index == 0 {
++                    put(buf, area.x, y, area.width, label, dim);
++                }
++                put(
++                    buf,
++                    area.x + label_width as u16,
++                    y,
++                    area.width.saturating_sub(label_width as u16),
++                    &part,
++                    style,
++                );
++                y += 1;
++            }
++        }
++    }
++
++    fn detail(&self, stage: &Stage) -> Vec<(&'static str, String)> {
++        let mut rows = vec![
++            ("", stage.id.clone()),
++            ("Kind", stage.kind.label().to_string()),
++        ];
++        if let Some(detail) = &stage.detail {
++            rows.push(("Does", detail.clone()));
++        }
++        if stage.kind == StageKind::Agent {
++            let agent = stage.agent.as_deref().unwrap_or("Pi (the run's own)");
++            rows.push(("Agent", agent.to_string()));
++            let model = stage.model.as_deref().unwrap_or("the agent's default");
++            rows.push(("Model", model.to_string()));
++            rows.push((
++                "Tools",
++                match &stage.tools {
++                    None => "not restricted".to_string(),
++                    Some(tools) if tools.is_empty() => "none".to_string(),
++                    Some(tools) => tools.join(", "),
++                },
++            ));
++        }
++        if let Some(ms) = stage.timeout_ms {
++            rows.push(("Timeout", duration(ms)));
++        }
++        if let Some(expected) = &stage.expected {
++            rows.push(("Returns", expected.clone()));
++        }
++        for (index, (key, label)) in stage.choices.iter().enumerate() {
++            let name = if index == 0 { "Choices" } else { " " };
++            rows.push((name, format!("{key}: {label}")));
++        }
++        let from: Vec<&str> = self
++            .definition
++            .stages
++            .iter()
++            .filter(|other| other.exits.iter().any(|exit| exit.to == stage.id))
++            .map(|other| other.id.as_str())
++            .collect();
++        if !from.is_empty() {
++            rows.push(("From", from.join(", ")));
++        }
++        if let Some(on) = &stage.switch_on {
++            rows.push(("Switch", on.clone()));
++        }
++        if stage.exits.is_empty() {
++            rows.push(("Next", "ends the run".to_string()));
++        }
++        for (index, exit) in stage.exits.iter().enumerate() {
++            let name = if index == 0 { "Next" } else { " " };
++            rows.push((
++                name,
++                match &exit.case {
++                    Some(case) => format!("{case} → {}", exit.to),
++                    None => exit.to.clone(),
++                },
++            ));
++        }
++        rows
++    }
++}
++
++/// Reading order: a branch is indented under the stage that splits, and the stage where branches merge comes
++/// back to that stage's indent, after all of them. That place is the merge's immediate dominator. Unreachable
++/// stages go last.
++fn reading_order(definition: &Definition) -> Vec<Row> {
++    let index: HashMap<&str, usize> = definition
++        .stages
++        .iter()
++        .enumerate()
++        .map(|(n, stage)| (stage.id.as_str(), n))
++        .collect();
++    let exits: Vec<Vec<Option<usize>>> = definition
++        .stages
++        .iter()
++        .map(|stage| {
++            stage
++                .exits
++                .iter()
++                .map(|exit| index.get(exit.to.as_str()).copied())
++                .collect()
++        })
++        .collect();
++    let start = index.get(definition.start.as_str()).copied();
++    let order = start.map(|s| flow_order(s, &exits)).unwrap_or_default();
++    let mut rank: Vec<Option<usize>> = vec![None; exits.len()];
++    for (n, &stage) in order.iter().enumerate() {
++        rank[stage] = Some(n);
++    }
++
++    // Everything below is in ranks: 0 is the start, and an edge to a lower or equal rank loops back.
++    let mut before: Vec<Vec<usize>> = vec![Vec::new(); order.len()];
++    for (from, &stage) in order.iter().enumerate() {
++        for to in exits[stage].iter().flatten().filter_map(|&to| rank[to]) {
++            if from < to && !before[to].contains(&from) {
++                before[to].push(from);
++            }
++        }
++    }
++    // Forward edges only, so one pass in rank order settles every parent.
++    let mut parent: Vec<usize> = vec![0; order.len()];
++    for to in 1..order.len() {
++        parent[to] = before[to]
++            .iter()
++            .copied()
++            .reduce(|mut a, mut b| {
++                while a != b {
++                    if a > b {
++                        a = parent[a];
++                    } else {
++                        b = parent[b];
++                    }
++                }
++                a
++            })
++            .unwrap_or(0);
++    }
++
++    let mut rows: Vec<Row> = Vec::with_capacity(exits.len());
++    let mut stack: Vec<(usize, usize, Option<String>)> = Vec::new();
++    if !order.is_empty() {
++        stack.push((0, 0, None));
++    }
++    while let Some((at, depth, case)) = stack.pop() {
++        let stage = order[at];
++        let splits = exits[stage].len() > 1;
++        let mut jumps = Vec::new();
++        let mut below: Vec<(usize, usize, Option<String>)> = Vec::new();
++        for (exit, to) in definition.stages[stage].exits.iter().zip(&exits[stage]) {
++            match to.and_then(|to| rank[to]) {
++                Some(to)
++                    if to > at
++                        && before[to].len() == 1
++                        && !below.iter().any(|(listed, ..)| *listed == to) =>
++                {
++                    below.push((to, depth + usize::from(splits), exit.case.clone()));
++                }
++                to => jumps.push(Jump {
++                    case: exit.case.clone(),
++                    to: exit.to.clone(),
++                    back: to.is_some_and(|to| to <= at),
++                }),
++            }
++        }
++        for to in at + 1..order.len() {
++            if parent[to] == at && before[to].len() > 1 {
++                below.push((to, depth, None));
++            }
++        }
++        stack.extend(below.into_iter().rev());
++        rows.push(Row {
++            stage,
++            depth,
++            case,
++            jumps,
++            reachable: true,
++        });
++    }
++    for stage in 0..exits.len() {
++        if rank[stage].is_none() {
++            rows.push(Row {
++                stage,
++                depth: 0,
++                case: None,
++                jumps: Vec::new(),
++                reachable: false,
++            });
++        }
++    }
++    rows
++}
++
++/// Reverse postorder from `start`: every stage comes before the stages it leads to, loops aside.
++fn flow_order(start: usize, exits: &[Vec<Option<usize>>]) -> Vec<usize> {
++    let mut seen = vec![false; exits.len()];
++    let mut done = Vec::new();
++    let mut stack = vec![(start, 0)];
++    seen[start] = true;
++    while let Some((stage, next)) = stack.pop() {
++        // Last exit first, so the first exit ends up earliest once the order is reversed.
++        let Some(&exit) = exits[stage].iter().rev().nth(next) else {
++            done.push(stage);
++            continue;
++        };
++        stack.push((stage, next + 1));
++        if let Some(to) = exit
++            && !seen[to]
++        {
++            seen[to] = true;
++            stack.push((to, 0));
++        }
++    }
++    done.reverse();
++    done
++}
++
++fn glyph(kind: StageKind) -> &'static str {
++    match kind {
++        StageKind::Agent => "●",
++        StageKind::Checkpoint => "◆",
++        _ => "○",
++    }
++}
++
++fn glyph_style(kind: StageKind, base: Style, theme: &Theme) -> Style {
++    match kind {
++        StageKind::Agent => base.fg(theme.accent_running),
++        StageKind::Checkpoint => base.fg(theme.warning),
++        _ => base.fg(theme.gray),
++    }
++}
++
++/// `claude · sonnet` for an agent stage, otherwise the kind.
++fn runs_on(stage: &Stage) -> String {
++    if stage.kind != StageKind::Agent {
++        return stage.kind.label().to_string();
++    }
++    let agent = stage.agent.as_deref().unwrap_or("Pi");
++    match &stage.model {
++        Some(model) => format!("{agent} · {model}"),
++        None => agent.to_string(),
++    }
++}
++
++fn duration(ms: u64) -> String {
++    match ms / 1000 {
++        0 => format!("{ms}ms"),
++        s if s < 60 => format!("{s}s"),
++        s if s % 60 == 0 => format!("{}m", s / 60),
++        s => format!("{}m {}s", s / 60, s % 60),
++    }
++}
++
++pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
++    let mut lines = Vec::new();
++    let mut line = String::new();
++    for word in text.split_whitespace() {
++        let used = UnicodeWidthStr::width(line.as_str());
++        if used > 0 && used + 1 + UnicodeWidthStr::width(word) > width {
++            lines.push(std::mem::take(&mut line));
++        }
++        if !line.is_empty() {
++            line.push(' ');
++        }
++        line.push_str(word);
++    }
++    lines.push(line);
++    lines
++}
++
++fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
++    if width > 0 {
++        buf.set_stringn(
++            x,
++            y,
++            truncate_str(text, width as usize),
++            width as usize,
++            style,
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::piw::definition::tests::plan_review;
++
++    fn screen(view: &mut StagesView, width: u16, height: u16) -> String {
++        let area = Rect::new(0, 0, width, height);
++        let mut buf = Buffer::empty(area);
++        view.render(&mut buf, area, &Theme::current());
++        (0..height)
++            .map(|y| {
++                (0..width)
++                    .map(|x| buf[(x, y)].symbol())
++                    .collect::<String>()
++                    .trim_end()
++                    .to_string()
++            })
++            .collect::<Vec<_>>()
++            .join("\n")
++    }
++
++    #[test]
++    fn branches_indent_and_merge_back_in_reading_order() {
++        let view = StagesView::new(plan_review());
++        let outline: Vec<(usize, &str)> = view
++            .rows
++            .iter()
++            .map(|row| (row.depth, view.definition.stages[row.stage].id.as_str()))
++            .collect();
++        assert_eq!(
++            outline,
++            [
++                (0, "start"),
++                (1, "plan_demo"),
++                (1, "plan_agent"),
++                (0, "proposal"),
++                (0, "gate"),
++                (1, "approved"),
++                (1, "cancelled"),
++                (1, "record"),
++            ]
++        );
++        assert!(view.rows.iter().all(|row| row.reachable));
++    }
++
++    #[test]
++    fn a_revision_loop_is_drawn_as_a_jump_back() {
++        let view = StagesView::new(plan_review());
++        let record = view.rows.last().unwrap();
++        assert!(record.jumps.iter().any(|jump| {
++            jump.back && jump.case.as_deref() == Some("planner") && jump.to == "plan_agent"
++        }));
++    }
++
++    #[test]
++    fn the_selected_gate_shows_its_choices_at_both_layouts() {
++        let mut view = StagesView::new(plan_review());
++        while view.selected_stage().unwrap().id != "gate" {
++            let before = view.selected;
++            view.move_selection(1);
++            assert_ne!(before, view.selected, "gate not found");
++        }
++        for (width, height) in [(140, 40), (76, 30)] {
++            let text = screen(&mut view, width, height);
++            assert!(text.contains("◆"), "{text}");
++            assert!(text.contains("approve: Approve"), "{text}");
++        }
++    }
++
++    #[test]
++    fn tiny_areas_do_not_panic() {
++        let mut view = StagesView::new(plan_review());
++        for (width, height) in [(0, 0), (1, 1), (20, 3), (96, 3), (20, 4)] {
++            screen(&mut view, width, height);
++        }
++    }
++}
+diff --git a/crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs b/crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs
+index 64a8021c0ec312962726b5c59a62a75d89f3a823..cba6c6afc8a9ccdb1569d1d5dd51b14dafd5c984 100644
+--- a/crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs
++++ b/crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs
+@@ -8,7 +8,8 @@
+ //! [`WorkbenchOutcome`] and the pager routes it: `Launch` starts PIW in the session cwd,
+ //! native gate continuations keep their own ACPX launcher, and `Replay` reuses the
+ //! `/acpx` replay view. Disk is read on open, on `r`, on Enter (one workflow source) and on the
+-//! one-second poll, never per frame.
++//! one-second poll, never per frame. Enter also asks PIW to resolve that one workflow, which loads its
++//! module; the source outline stands in until the answer arrives.
+ 
+ use std::collections::HashMap;
+ use std::io::Read;
+@@ -22,6 +23,7 @@ use serde_json::Value;
+ use unicode_width::UnicodeWidthStr;
+ 
+ use crate::acpx::bundle::{self, Run};
++use crate::piw::definition::{DefinitionError, DefinitionLoad};
+ use crate::piw::workbench_launch::WorkbenchLaunch;
+ use crate::render::line_utils::truncate_str;
+ use crate::theme::Theme;
+@@ -39,6 +41,7 @@ use crate::views::workflow_library::{self, Entry, WorkflowLibrary};
+ use crate::views::workflow_live;
+ use crate::views::workflow_navigation::{Location, Navigation, Route};
+ use crate::views::workflow_preview;
++use crate::views::workflow_stages::{self, StagesView};
+ 
+ /// Longest workflow source read for a preview.
+ const MAX_SOURCE_BYTES: u64 = 600 * 1024;
+@@ -80,6 +83,26 @@ struct PreviewState {
+     /// Preview lines for the width they were built at.
+     cache: Option<(usize, Vec<String>)>,
+     scroll: usize,
++    stages: StagesState,
++    /// The operator asked for the source outline although the stages are known (`v`).
++    show_outline: bool,
++}
++
++impl PreviewState {
++    fn stages_on_screen(&mut self) -> Option<&mut StagesView> {
++        match &mut self.stages {
++            StagesState::Ready(stages) if !self.show_outline => Some(stages),
++            _ => None,
++        }
++    }
++}
++
++enum StagesState {
++    /// Resolving is switched off (tests), so only the source outline exists.
++    Off,
++    Loading(DefinitionLoad),
++    Ready(Box<StagesView>),
++    Failed(DefinitionError),
+ }
+ 
+ struct LiveView {
+@@ -144,6 +167,8 @@ pub struct WorkbenchState {
+     launch: Option<WorkbenchLaunch>,
+     awaiting: bool,
+     notice: Option<String>,
++    /// Ask PIW for the definition of an opened workflow.
++    resolve_definitions: bool,
+ }
+ 
+ impl WorkbenchState {
+@@ -152,7 +177,9 @@ impl WorkbenchState {
+         let home = std::env::var_os("HOME")
+             .map(PathBuf::from)
+             .unwrap_or_else(|| PathBuf::from("."));
+-        Self::open_with(cwd, home, bundle::runs_base())
++        let mut state = Self::open_with(cwd, home, bundle::runs_base());
++        state.resolve_definitions = true;
++        state
+     }
+ 
+     pub fn open_with(cwd: PathBuf, home: PathBuf, runs_base: Option<PathBuf>) -> Self {
+@@ -178,6 +205,7 @@ impl WorkbenchState {
+             launch: None,
+             awaiting: false,
+             notice: None,
++            resolve_definitions: false,
+         }
+     }
+ 
+@@ -265,6 +293,17 @@ impl WorkbenchState {
+         if let Some(inspector) = self.inspector.as_mut() {
+             changed |= inspector.poll();
+         }
++        if let Some(preview) = self.preview.as_mut()
++            && let StagesState::Loading(load) = &preview.stages
++            && let Some(result) = load.poll()
++        {
++            preview.stages = match result {
++                Ok(definition) => StagesState::Ready(Box::new(StagesView::new(definition))),
++                Err(error) => StagesState::Failed(error),
++            };
++            preview.scroll = 0;
++            changed = true;
++        }
+         if self.awaiting
+             && let Some(result) = self.launch.as_mut().and_then(WorkbenchLaunch::poll)
+         {
+@@ -517,22 +556,37 @@ impl WorkbenchState {
+         let Some(entry) = self.library.selected_entry().cloned() else {
+             return Out::Unchanged;
+         };
+-        let source = preview_source(&self.cwd, &entry.path);
+         let name = entry.name.clone();
+-        self.preview = Some(PreviewState {
+-            entry,
+-            source,
+-            cache: None,
+-            scroll: 0,
+-        });
++        self.load_preview(entry);
+         self.nav
+             .push(Location::new(Route::Preview { workflow: name }));
+         Out::Changed
+     }
+ 
++    fn load_preview(&mut self, entry: Entry) {
++        let stages = if self.resolve_definitions {
++            StagesState::Loading(DefinitionLoad::start(self.cwd.clone(), entry.path.clone()))
++        } else {
++            StagesState::Off
++        };
++        self.preview = Some(PreviewState {
++            source: preview_source(&self.cwd, &entry.path),
++            entry,
++            cache: None,
++            scroll: 0,
++            stages,
++            show_outline: false,
++        });
++    }
++
++    /// Moves the stage selection, or scrolls the source outline when that is what is on screen.
+     fn scroll_preview(&mut self, delta: isize) {
+-        if let Some(preview) = self.preview.as_mut() {
+-            preview.scroll = preview.scroll.saturating_add_signed(delta);
++        let Some(preview) = self.preview.as_mut() else {
++            return;
++        };
++        match preview.stages_on_screen() {
++            Some(stages) => stages.move_selection(delta),
++            None => preview.scroll = preview.scroll.saturating_add_signed(delta),
+         }
+     }
+ 
+@@ -560,6 +614,23 @@ impl WorkbenchState {
+                 self.scroll_preview(isize::MIN / 2);
+                 Out::Changed
+             }
++            KeyCode::End | KeyCode::Char('G') if plain => {
++                self.scroll_preview(isize::MAX);
++                Out::Changed
++            }
++            KeyCode::Char('v') if plain => match self.preview.as_mut() {
++                Some(preview) if matches!(preview.stages, StagesState::Ready(_)) => {
++                    preview.show_outline = !preview.show_outline;
++                    Out::Changed
++                }
++                _ => Out::Unchanged,
++            },
++            KeyCode::Char('r') if plain => {
++                if let Some(entry) = self.preview.as_ref().map(|p| p.entry.clone()) {
++                    self.load_preview(entry);
++                }
++                Out::Changed
++            }
+             KeyCode::Enter | KeyCode::Char('c') if plain => self.open_config(),
+             KeyCode::Char('e') if plain => {
+                 let entry = self.preview.as_ref().map(|p| p.entry.clone());
+@@ -578,6 +649,16 @@ impl WorkbenchState {
+         let Some(entry) = self.preview.as_ref().map(|p| p.entry.clone()) else {
+             return Out::Unchanged;
+         };
++        // PIW would refuse the launch for the same reason. An unavailable PIW says nothing about the
++        // workflow, so that case still goes to the review.
++        if matches!(
++            self.preview.as_ref().map(|p| &p.stages),
++            Some(StagesState::Failed(DefinitionError::Rejected(_)))
++        ) {
++            self.notice =
++                Some("This workflow cannot launch. Fix the error above, then press r.".to_string());
++            return Out::Changed;
++        }
+         let accepted = self
+             .preview
+             .as_ref()
+@@ -964,6 +1045,10 @@ impl WorkbenchState {
+     }
+ 
+     fn shortcut_labels(&self) -> Vec<String> {
++        let stages_ready = matches!(
++            self.preview.as_ref().map(|p| &p.stages),
++            Some(StagesState::Ready(_))
++        );
+         let labels: &[&str] = if self.design.is_some() {
+             &[
+                 "Tab field",
+@@ -984,9 +1069,19 @@ impl WorkbenchState {
+                     "F4 ledger",
+                     "Esc close",
+                 ],
++                Route::Preview { .. } if stages_ready => &[
++                    "Enter review inputs",
++                    "j/k stage",
++                    "v source outline",
++                    "r reload",
++                    "e edit",
++                    "d duplicate",
++                    "Esc back",
++                ],
+                 Route::Preview { .. } => &[
+                     "Enter review inputs",
+                     "j/k scroll",
++                    "r reload",
+                     "e edit",
+                     "d duplicate",
+                     "Esc back",
+@@ -1253,12 +1348,41 @@ impl WorkbenchState {
+             &format!("{} · {}", preview.entry.name, preview.entry.path.display()),
+             Style::default().fg(theme.gray),
+         );
+-        let body_top = area.y + 2;
++        let mut body_top = area.y + 2;
+         if body_top >= area.y + area.height {
+             return;
+         }
+-        let rows = (area.y + area.height - body_top) as usize;
+         let width = area.width as usize;
++        if let Some(stages) = preview.stages_on_screen() {
++            let body = Rect::new(area.x, body_top, area.width, area.y + area.height - body_top);
++            stages.render(buf, body, theme);
++            return;
++        }
++        let status = match &preview.stages {
++            StagesState::Off | StagesState::Ready(_) => None,
++            StagesState::Loading(_) => Some((
++                "Loading stages from Pi Workflows. The outline below is read from source text.".to_string(),
++                theme.gray,
++            )),
++            StagesState::Failed(DefinitionError::Rejected(message)) => Some((
++                format!("Pi Workflows rejects this workflow. {message}"),
++                theme.accent_error,
++            )),
++            StagesState::Failed(DefinitionError::Unavailable(message)) => Some((
++                format!("Stages unavailable, showing the source outline. {message}"),
++                theme.warning,
++            )),
++        };
++        if let Some((message, color)) = status {
++            // Keep at least one row for the outline.
++            let room = (area.y + area.height - body_top).saturating_sub(2) as usize;
++            for part in workflow_stages::wrap(&message, width).into_iter().take(room) {
++                put(buf, area.x, body_top, area.width, &part, Style::default().fg(color));
++                body_top += 1;
++            }
++            body_top += 1;
++        }
++        let rows = (area.y + area.height).saturating_sub(body_top) as usize;
+         let lines: &Vec<String> = match &preview.source {
+             Err(message) => {
+                 put(
+@@ -1692,6 +1816,60 @@ mod tests {
+         assert_eq!(state.library.selected_entry().unwrap().name, "beta");
+     }
+ 
++    fn screen(state: &mut WorkbenchState, width: u16, height: u16) -> String {
++        let area = Rect::new(0, 0, width, height);
++        let mut buf = Buffer::empty(area);
++        render_workbench_modal(&mut buf, area, state, false);
++        (0..height)
++            .flat_map(|y| (0..width).map(move |x| (x, y)))
++            .map(|at| buf[at].symbol())
++            .collect()
++    }
++
++    #[test]
++    fn a_rejected_workflow_shows_why_and_cannot_reach_launch() {
++        let sandbox = Sandbox::new(&["alpha"]);
++        let mut state = sandbox.open();
++        press(&mut state, KeyCode::Enter);
++        state.preview.as_mut().unwrap().stages = StagesState::Failed(DefinitionError::Rejected(
++            "node a sets an unknown agent".into(),
++        ));
++        assert!(screen(&mut state, 120, 30).contains("node a sets an unknown agent"));
++        press(&mut state, KeyCode::Enter);
++        assert!(matches!(state.route(), Route::Preview { .. }));
++        assert!(state.notice.is_some());
++    }
++
++    #[test]
++    fn an_unavailable_piw_does_not_block_the_review() {
++        let sandbox = Sandbox::new(&["alpha"]);
++        let mut state = sandbox.open();
++        press(&mut state, KeyCode::Enter);
++        state.preview.as_mut().unwrap().stages =
++            StagesState::Failed(DefinitionError::Unavailable("not installed".into()));
++        press(&mut state, KeyCode::Enter);
++        assert!(matches!(state.route(), Route::Configure { .. }));
++    }
++
++    #[test]
++    fn resolved_stages_take_the_keys_and_v_returns_to_the_outline() {
++        let sandbox = Sandbox::new(&["alpha"]);
++        let mut state = sandbox.open();
++        press(&mut state, KeyCode::Enter);
++        state.preview.as_mut().unwrap().stages = StagesState::Ready(Box::new(StagesView::new(
++            crate::piw::definition::tests::plan_review(),
++        )));
++        assert!(screen(&mut state, 140, 40).contains("8 stages"));
++        press(&mut state, KeyCode::Char('j'));
++        let preview = state.preview.as_mut().unwrap();
++        let selected = preview.stages_on_screen().unwrap().selected_stage().unwrap();
++        assert_eq!(selected.id, "plan_demo");
++        press(&mut state, KeyCode::Char('v'));
++        assert!(screen(&mut state, 140, 40).contains("Read from source text only"));
++        press(&mut state, KeyCode::End);
++        press(&mut state, KeyCode::Char('g'));
++    }
++
+     #[test]
+     fn rendering_every_screen_fits_a_small_buffer() {
+         let sandbox = Sandbox::new(&["alpha"]);
