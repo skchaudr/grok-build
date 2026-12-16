@@ -6,7 +6,7 @@ import { roots, slices } from "./briefs.mjs";
 import { query } from "./gortex.mjs";
 import { assemble, checkedSources, save, validate } from "./packets.mjs";
 
-const locations = () =>
+export const locations = () =>
   Object.fromEntries(Object.entries(roots).map(([key, dir]) => [key, resolve(dir)]));
 const packetRoot = () => join(homedir(), ".pi/agent/workflows/scout-packets");
 
@@ -33,7 +33,7 @@ const index = action({
   },
 });
 
-function scout(slice: (typeof slices)[number]) {
+export function scout(slice: (typeof slices)[number]) {
   return agent({
     statusDetail: slice.title,
     agent: "claude",

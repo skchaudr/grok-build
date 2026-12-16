@@ -57,3 +57,27 @@ queries and needs permission to open temporary Unix sockets.
 [Archived v1](archive/scouts-v1/) contains the original fixed-source workflow,
 its AEL baseline and tests. The old test has an extra `.archived` suffix to prevent
 automatic discovery. Its original paths assume installation under `.pi/workflows/`.
+
+## Individual stages
+
+Open Grok ACPX in the project root. Each command starts a separate PIW run, visible
+in F4. Independent runs share the server's concurrency limit.
+
+- `/flow scout-slice {"id":1}` selects one of the ten briefs in `briefs.mjs` and
+  `workbench.mjs`. Inspect the packet receipt and fill any real gaps before generation.
+- `/flow build-slice {"smoke":"rust"}` or `{"smoke":"ts"}` exercises Fable 5.2
+  with a tiny fixed prompt. For a reviewed packet, use
+  `/flow build-slice {"run":"<packet directory name>","digest":"<sha256>"}`.
+  This checks the packet digest and size, then requests one code-only submission.
+  The source is in the build step's `code` output. The builder has an empty
+  project-tool allowlist. Claude may discover the workflow tool before submission.
+- Stage reviewed source at the target paths from the briefs in an integration
+  checkout. Run `/flow workflows/integrate-slices.workflow.ts {"area":"decisions"}`
+  for 5–6, `comparison` for 7, or `workbench` for 1–4 and 8–10. Sonnet can
+  read, edit and write files in this stage. The coordinator handles module
+  registration, tests, builds and commits. These stages do not install binaries.
+- `/flow plan-review {"demo":true}` opens a decision on a sample proposal.
+  Choose Revise, enter notes, then compare the two versions before approving
+  or cancelling. The demo is deterministic. Use `{"brief":"..."}` for a Sonnet
+  planner that revises the plan from your feedback. Approval returns the plan
+  as data for subsequent execution.

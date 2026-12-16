@@ -1,6 +1,8 @@
 // Change these inputs to reuse the same workflow in a different project.
 export const roots = {
   pager: "crates/codegen/xai-grok-pager",
+  render: "crates/codegen/xai-grok-pager-render",
+  driver: "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp",
   server: "../pi-workflows/src",
   viewer: "../pi-workflows/tui/src",
   plans: "../aa-cli/workflows",
