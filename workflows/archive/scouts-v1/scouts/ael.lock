@@ -1,0 +1,76 @@
+{
+  "entities": {
+    "component.modal": {
+      "signatures": {
+        "crate::acpx::bundle::gate_choices": {
+          "file": "src/acpx/bundle.rs",
+          "signature_hash": "e77a9c9d527864545270a9af91a20805c1821b76893019874375a188afb7f57a"
+        },
+        "crate::views::acpx_modal::AcpxModalState::answer_mirror_gate": {
+          "file": "src/views/acpx_modal.rs",
+          "signature_hash": "a953aff7c30db5e45172b603de47369e0a9286a36418fe21c64a731fdbc6dfa1"
+        },
+        "crate::views::acpx_modal::AcpxModalState::poll_answerers": {
+          "file": "src/views/acpx_modal.rs",
+          "signature_hash": "02e0f72a30dcb1090391df39cffac577114b895de3b8024343c3ce2d2f6be28a"
+        },
+        "crate::views::acpx_modal::detail::DetailPanel::render": {
+          "file": "src/views/acpx_modal/detail.rs",
+          "signature_hash": "8e3548ae0ee1d4d8e16db3573127c6afe67f48de35aeef94c2e3d15988952b06"
+        },
+        "crate::views::acpx_modal::run::RunViewState::push_gate_children": {
+          "file": "src/views/acpx_modal/run.rs",
+          "signature_hash": "3e4eb25ff5929d79495b460467660de28f6aa554600fc0cd2d5847470dac3329"
+        },
+        "crate::views::acpx_modal::run::RunViewState::render_gate_confirm": {
+          "file": "src/views/acpx_modal/run.rs",
+          "signature_hash": "1f0c618356d15e998e24854e3b2b77dbba151845d0ca3c1a25a9ca99df7d0962"
+        }
+      },
+      "verifier_symbols": {
+        "crate::views::acpx_modal::gate_answer_target_tests::answer_target_is_parsed_and_routed_not_launched": {
+          "file": "src/views/acpx_modal.rs",
+          "signature_hash": "2bb43192d6e186c3c43738a6e81ec292b34ce7872f9f632d4c1d6e4868c4aa4f",
+          "body_hash": "08d78ef31f094bc8d64098a057112f50819007f5f93d4e109f577aa1987c9959"
+        },
+        "crate::views::acpx_modal::run::tests::gate_choices_confirmation_flow": {
+          "file": "src/views/acpx_modal/run.rs",
+          "signature_hash": "968e0f5af63aa053cef51b076b9c6435333a9b601ce38bf5db350d6e6e75d798",
+          "body_hash": "ff5e6f48662b44f6b39f4f4105e7516ee42657aff47fbedd1fdad4c6ad7fa2ba"
+        }
+      }
+    },
+    "component.protocol": {
+      "signatures": {
+        "crate::piw::client::PiwClient::content": {
+          "file": "src/piw/client.rs",
+          "signature_hash": "b4f409cf2389e5d08647eec6dbd2a6b1eeca7c355fd1a7ad73641320ec97d323"
+        },
+        "crate::piw::gate::answer_request": {
+          "file": "src/piw/gate.rs",
+          "signature_hash": "fc79152d0fedc48b4d7dedf22fc8e21e1456454f911af7cb1f9d4fdab6ee2a50"
+        },
+        "crate::piw::gate::gate_from": {
+          "file": "src/piw/gate.rs",
+          "signature_hash": "b0d54700d9169a3d1630c2dd27d234eabf70b3da0aa7dff4278bfb10620076a5"
+        },
+        "crate::piw::mirror::PiwMirror::gate": {
+          "file": "src/piw/mirror.rs",
+          "signature_hash": "33ba14aebbf0e854769621718ea52aee79665dd1a110eab0633aa2278225a911"
+        }
+      },
+      "verifier_symbols": {
+        "crate::piw::gate::tests::answer_request_decision_plain_and_with_input_and_checkpoint": {
+          "file": "src/piw/gate.rs",
+          "signature_hash": "13aa51b0c447a094de0143563b5d059216eb645dd5b34ca8c3f386643c73763e",
+          "body_hash": "7a15df4253b2fd6352505890f5f48d0af26646ee7b7399cc01a248212054809c"
+        },
+        "crate::piw::gate::tests::gate_from_decision_falls_back_to_workflow_node_when_contract_is_artifact": {
+          "file": "src/piw/gate.rs",
+          "signature_hash": "77bfc85b5cfe44e337cecfb6abeb79deac373f8ab3f6f6efd60d7a8da5a3b4a3",
+          "body_hash": "e7b933f460a72fe72afe4d209832aef0c29366fdc6da7d2ee80fd8f68cd6c4ab"
+        }
+      }
+    }
+  }
+}
