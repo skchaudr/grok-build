@@ -212,6 +212,38 @@ impl RunViewState {
         self.gate_confirm.is_some()
     }
 
+    /// The gate target a 1-9 or Enter press would select (what `handle_key` would put in the confirm step), so
+    /// the modal can route a text choice to the reply editor first. None when the key selects nothing.
+    pub fn pending_gate_target(&self, key: &KeyEvent) -> Option<String> {
+        if key.kind == KeyEventKind::Release
+            || self.gate_confirm.is_some()
+            || self.answered.is_some()
+            || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char(ch @ '1'..='9') => {
+                if self.run.summary.status != RunStatus::Waiting {
+                    return None;
+                }
+                let idx = (ch as usize) - ('1' as usize);
+                bundle::gate_choices(&self.run)
+                    .get(idx)
+                    .map(|(_, flow_file)| flow_file.clone())
+            }
+            KeyCode::Enter => {
+                let vis = self.visible();
+                let node_idx = *vis.get(self.selected)?;
+                match self.payloads.get(node_idx) {
+                    Some(NodePayload::GateChoice { flow_file, .. }) => Some(flow_file.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn run(&self) -> &Run {
         &self.run
     }

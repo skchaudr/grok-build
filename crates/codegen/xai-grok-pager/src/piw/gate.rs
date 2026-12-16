@@ -1,4 +1,4 @@
-use crate::piw::client::{CONNECTION_LOST, ConnState, PiwClient, PiwResponse, RunView};
+use crate::piw::client::{CONNECTION_LOST, ConnState, Content, PiwClient, PiwResponse, RunView};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -308,6 +308,229 @@ pub fn coordinator_state(session_snapshot: &Value) -> CoordinatorState {
         active,
         branch_report_required,
     }
+}
+
+/// Artifact references resolved per request; later ones stay references and render as malformed notes.
+const MAX_ARTIFACT_FETCHES: usize = 128;
+const MAX_RESOLVE_DEPTH: usize = 16;
+
+/// A pending decision's content, resolved for display.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecisionRequest {
+    /// Some artifact behind the request is still loading.
+    Pending,
+    /// The session no longer holds this exact request (answered elsewhere, replaced, other attempt).
+    Stale(String),
+    /// The request cannot be read.
+    Unavailable(String),
+    Ready(DecisionDetail),
+}
+
+/// What `decision_lines` renders: the presentation and the keyed choices as the request declares them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionDetail {
+    pub presentation: Value,
+    pub choices: Value,
+}
+
+impl DecisionDetail {
+    /// Whether the request declares a choice with this key. An empty or unreadable map declares none.
+    pub fn declares(&self, key: &str) -> bool {
+        choice_map(&self.choices).is_some_and(|m| m.contains_key(key))
+    }
+}
+
+/// The text input a choice declares, with the bounds and prompt the server set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextInputSpec {
+    pub name: String,
+    pub prompt: Option<String>,
+    pub min_length: Option<usize>,
+    pub max_length: Option<usize>,
+}
+
+pub fn text_input_spec(choices: &Value, key: &str) -> Option<TextInputSpec> {
+    let map = choice_map(choices)?;
+    let choice = unwrap_escaped(map.get(key)?);
+    let input = unwrap_escaped(choice.get("input")?);
+    let input = input.as_object()?;
+    if input.get("kind").and_then(Value::as_str).is_some_and(|k| k != "text") {
+        return None;
+    }
+    let bound = |name: &str| {
+        input
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    Some(TextInputSpec {
+        name: input.get("name").and_then(non_empty_str)?.to_string(),
+        prompt: input.get("prompt").and_then(non_empty_trimmed_str).map(str::to_string),
+        min_length: bound("minLength"),
+        max_length: bound("maxLength"),
+    })
+}
+
+fn choice_map(choices: &Value) -> Option<serde_json::Map<String, Value>> {
+    match unwrap_escaped(choices) {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(map)) => Some(map),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+enum Hold {
+    Pending,
+    Invalid(String),
+}
+
+fn is_artifact_ref(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$artifact"))
+}
+
+/// `value` with every `$artifact` reference replaced by its content: JSON artifacts parsed, others as strings.
+/// `$escaped` values are literal and stay as they are.
+fn resolve_value(
+    value: &Value,
+    fetch: &mut dyn FnMut(&Value) -> Content,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Value, Hold> {
+    if depth > MAX_RESOLVE_DEPTH {
+        return Ok(value.clone());
+    }
+    if value.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("$escaped")) {
+        return Ok(unwrap_escaped(value).clone());
+    }
+    if is_artifact_ref(value) {
+        if *budget == 0 {
+            return Ok(value.clone());
+        }
+        *budget -= 1;
+        let json = value
+            .pointer("/$artifact/mediaType")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("json"));
+        return match fetch(value) {
+            Content::Pending => Err(Hold::Pending),
+            Content::Invalid(reason) => Err(Hold::Invalid(reason)),
+            Content::Ready(text) if json => match serde_json::from_str::<Value>(&text) {
+                Ok(parsed) => resolve_value(&parsed, fetch, budget, depth + 1),
+                Err(_) => Err(Hold::Invalid("an artifact of the request is not valid JSON".to_string())),
+            },
+            Content::Ready(text) => Ok(Value::String(text)),
+        };
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, inner) in map {
+                out.insert(key.clone(), resolve_value(inner, fetch, budget, depth + 1)?);
+            }
+            Ok(Value::Object(out))
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|inner| resolve_value(inner, fetch, budget, depth + 1))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        other => Ok(other.clone()),
+    }
+}
+
+/// Whether the session's pending interaction is exactly this gate's request and attempt.
+pub fn is_pending_request(session: &Value, gate: &PiwGate) -> bool {
+    let Some(inter) = session.get("interaction").and_then(Value::as_object) else {
+        return false;
+    };
+    inter.get("requestId").and_then(Value::as_str) == Some(gate.request_id.as_str())
+        && inter.get("attemptId").and_then(Value::as_str).unwrap_or("") == gate.attempt_id
+        && inter.get("status").and_then(Value::as_str) == Some("pending")
+}
+
+/// The decision `gate` is parked on, read from the live `session` snapshot and resolved through `fetch`
+/// (normally `PiwClient::content` for the gate's run). Stale unless the snapshot's pending interaction is this
+/// exact request and attempt, so the summary and blocks shown always belong to the attempt being answered.
+pub fn decision_request(
+    session: &Value,
+    gate: &PiwGate,
+    fetch: &mut dyn FnMut(&Value) -> Content,
+) -> DecisionRequest {
+    if gate.kind != GateKind::Decision {
+        return DecisionRequest::Unavailable("This is not a decision question.".to_string());
+    }
+    if !is_pending_request(session, gate) {
+        return DecisionRequest::Stale("This question changed or was answered elsewhere.".to_string());
+    }
+    let Some(raw_contract) = session
+        .get("interaction")
+        .and_then(|inter| inter.get("contract"))
+    else {
+        return DecisionRequest::Unavailable("The question has no content.".to_string());
+    };
+
+    let mut budget = MAX_ARTIFACT_FETCHES;
+    let mut contract = match resolve_value(raw_contract, fetch, &mut budget, 0) {
+        Ok(value) => value,
+        Err(Hold::Pending) => return DecisionRequest::Pending,
+        Err(Hold::Invalid(reason)) => return DecisionRequest::Unavailable(ensure_sentence(&reason)),
+    };
+    // Some servers wrap the request once more under "contract".
+    for _ in 0..3 {
+        let nested = contract
+            .as_object()
+            .filter(|o| !o.contains_key("choices") && !o.contains_key("presentation"))
+            .and_then(|o| o.get("contract"))
+            .filter(|c| c.is_object())
+            .cloned();
+        match nested {
+            Some(inner) => contract = inner,
+            None => break,
+        }
+    }
+    let Some(obj) = contract.as_object() else {
+        return DecisionRequest::Unavailable("The question content is not readable.".to_string());
+    };
+
+    let differs = |field: &str, expected: &str| {
+        !expected.is_empty()
+            && obj
+                .get(field)
+                .and_then(non_empty_str)
+                .is_some_and(|actual| actual != expected)
+    };
+    if differs("attemptId", &gate.attempt_id)
+        || differs("requestId", &gate.request_id)
+        || differs("decisionId", &gate.request_id)
+        || differs("runId", &gate.run_id)
+    {
+        return DecisionRequest::Stale("This question belongs to a different attempt.".to_string());
+    }
+
+    let presentation = obj
+        .get("presentation")
+        .cloned()
+        .unwrap_or_else(|| json!({ "summary": gate.question }));
+    let choices = obj.get("choices").cloned().unwrap_or_else(|| {
+        let map: serde_json::Map<String, Value> = gate
+            .choices
+            .iter()
+            .map(|c| {
+                let mut choice = json!({ "label": c.label });
+                if let Some(name) = &c.text_input {
+                    choice["input"] = json!({ "kind": "text", "name": name });
+                }
+                (c.key.clone(), choice)
+            })
+            .collect();
+        Value::Object(map)
+    });
+    DecisionRequest::Ready(DecisionDetail { presentation, choices })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2791,5 +3014,102 @@ mod tests {
             mock.watches().last().map(|(id, coord)| (id.as_str(), *coord)),
             Some(("sess-1", false))
         );
+    }
+
+    // ---- decision_request tests ----
+
+    fn artifact(path: &str, media_type: &str) -> Value {
+        json!({ "$artifact": { "path": path, "mediaType": media_type, "bytes": 1, "sha256": "x" } })
+    }
+
+    #[test]
+    fn decision_request_reads_inline_contract_and_text_input_bounds() {
+        let session = decision_session_snapshot("run-1", "sess-1", 4, "pending");
+        let gate = sample_decision_gate();
+        let DecisionRequest::Ready(detail) =
+            decision_request(&session, &gate, &mut |_| Content::Pending)
+        else {
+            panic!("expected a ready decision");
+        };
+        assert_eq!(detail.presentation["summary"], "Choose whether to deploy.");
+        assert!(detail.declares("rework"));
+        assert!(!detail.declares("nope"));
+        assert_eq!(
+            text_input_spec(&detail.choices, "rework"),
+            Some(TextInputSpec {
+                name: "reason".to_string(),
+                prompt: Some("Explain what must change".to_string()),
+                min_length: Some(1),
+                max_length: Some(200),
+            })
+        );
+        assert_eq!(text_input_spec(&detail.choices, "approve"), None);
+    }
+
+    #[test]
+    fn decision_request_resolves_artifact_contract_and_nested_blocks() {
+        let mut session = decision_session_snapshot("run-1", "sess-1", 4, "pending");
+        session["interaction"]["contract"] = artifact("c.json", "application/json");
+        let contract = json!({
+            "attemptId": "gate#1",
+            "presentation": {
+                "summary": artifact("summary.txt", "text/plain"),
+                "blocks": [{ "kind": "preformatted", "text": artifact("diff.txt", "text/plain") }]
+            },
+            "choices": { "approve": { "label": "Approve" } }
+        })
+        .to_string();
+        let gate = sample_decision_gate();
+
+        // Pending until everything is loaded.
+        let pending = decision_request(&session, &gate, &mut |reference| {
+            match reference.pointer("/$artifact/path").and_then(Value::as_str) {
+                Some("c.json") => Content::Ready(contract.clone()),
+                _ => Content::Pending,
+            }
+        });
+        assert_eq!(pending, DecisionRequest::Pending);
+
+        let ready = decision_request(&session, &gate, &mut |reference| {
+            match reference.pointer("/$artifact/path").and_then(Value::as_str) {
+                Some("c.json") => Content::Ready(contract.clone()),
+                Some("summary.txt") => Content::Ready("Big summary".to_string()),
+                _ => Content::Ready("+ added line".to_string()),
+            }
+        });
+        let DecisionRequest::Ready(detail) = ready else {
+            panic!("expected a ready decision, got {ready:?}");
+        };
+        assert_eq!(detail.presentation["summary"], "Big summary");
+        assert_eq!(detail.presentation["blocks"][0]["text"], "+ added line");
+
+        let invalid = decision_request(&session, &gate, &mut |_| Content::Invalid("gone".to_string()));
+        assert_eq!(invalid, DecisionRequest::Unavailable("gone.".to_string()));
+    }
+
+    #[test]
+    fn decision_request_is_stale_for_another_request_attempt_or_settled_interaction() {
+        let gate = sample_decision_gate();
+        let stale = |session: &Value| {
+            matches!(
+                decision_request(session, &gate, &mut |_| Content::Pending),
+                DecisionRequest::Stale(_)
+            )
+        };
+        assert!(stale(&decision_session_snapshot("run-1", "sess-1", 4, "settled")));
+
+        let mut other_request = decision_session_snapshot("run-1", "sess-1", 4, "pending");
+        other_request["interaction"]["requestId"] = json!("request-gate-2");
+        assert!(stale(&other_request));
+
+        let mut other_attempt = decision_session_snapshot("run-1", "sess-1", 4, "pending");
+        other_attempt["interaction"]["attemptId"] = json!("gate#2");
+        assert!(stale(&other_attempt));
+
+        let mut wrong_contract_attempt = decision_session_snapshot("run-1", "sess-1", 4, "pending");
+        wrong_contract_attempt["interaction"]["contract"]["attemptId"] = json!("gate#2");
+        assert!(stale(&wrong_contract_attempt));
+
+        assert!(stale(&json!({ "sessionId": "sess-1" })));
     }
 }

@@ -1,3 +1,4 @@
+pub(crate) mod decision;
 pub(crate) mod detail;
 pub(crate) mod inspector;
 pub(crate) mod ledger;
@@ -26,6 +27,7 @@ use crate::views::modal_window::{
     Shortcut,
 };
 
+use self::decision::{DecisionFlow, FlowOutcome, SendRequest, Update};
 use self::detail::{DetailPanel, DetailTarget};
 use self::inspector::{InspectorOutcome, InspectorState};
 use self::ledger::{GateAnswer, LedgerOutcome, LedgerState, RowExtra};
@@ -103,6 +105,10 @@ pub struct AcpxModalState {
     answers: HashMap<String, Option<GateAnswer>>,
     /// Answers being sent to pi-workflows gates, polled on the one-second tick.
     answerers: Vec<GateAnswerer>,
+    /// The open question view of a pi-workflows decision gate. While it is open it owns every key and paste.
+    decision: Option<DecisionFlow>,
+    /// The one reply being sent from `decision`; it outlives the view so its result is still reported.
+    decision_answer: Option<GateAnswerer>,
     /// The mirrored run whose folder the run view is open on, so closing the
     /// view can release it.
     open_mirror_run: Option<String>,
@@ -145,6 +151,8 @@ impl AcpxModalState {
             extras: HashMap::new(),
             answers: HashMap::new(),
             answerers: Vec::new(),
+            decision: None,
+            decision_answer: None,
             open_mirror_run: None,
             detail_rect: None,
         };
@@ -191,6 +199,8 @@ impl AcpxModalState {
             // run itself shows nothing new.
             Mode::Run | Mode::Step => {
                 !self.answerers.is_empty()
+                    || self.decision.is_some()
+                    || self.decision_answer.is_some()
                     || self
                         .run_view
                         .as_ref()
@@ -200,7 +210,7 @@ impl AcpxModalState {
     }
 
     pub fn poll(&mut self) -> bool {
-        let answerers_changed = self.poll_answerers();
+        let answerers_changed = self.poll_answerers() | self.poll_decision();
         match self.mode {
             Mode::Ledger => {
                 let runs_changed = self.rescan_runs();
@@ -225,6 +235,7 @@ impl AcpxModalState {
 
     pub fn wants_esc(&self) -> bool {
         self.help_open
+            || self.decision.is_some()
             || self.mode != Mode::Ledger
             || self.ledger_preview.is_focused()
             || !self.ledger.esc_closes()
@@ -250,6 +261,12 @@ impl AcpxModalState {
 
     pub fn handle_key(&mut self, key: &KeyEvent) -> AcpxOutcome {
         let had_notice = self.notice.take().is_some();
+
+        // An open question view owns the keyboard: no help, scroll or run shortcut may see these keys.
+        if let Some(flow) = self.decision.as_mut() {
+            let outcome = flow.handle_key(key);
+            return self.apply_flow_outcome(outcome, had_notice);
+        }
 
         if self.help_open {
             self.help_open = false;
@@ -294,6 +311,15 @@ impl AcpxModalState {
         }
     }
 
+    /// Pasted text. Only an open reply editor takes it; nothing else in the modal reads paste.
+    pub fn handle_paste(&mut self, text: &str) -> AcpxOutcome {
+        let Some(flow) = self.decision.as_mut() else {
+            return AcpxOutcome::Unchanged;
+        };
+        let outcome = flow.handle_paste(text);
+        self.apply_flow_outcome(outcome, false)
+    }
+
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) -> AcpxOutcome {
         match modal_window::handle_modal_mouse(
             &mut self.window,
@@ -313,6 +339,14 @@ impl AcpxModalState {
             ModalWindowOutcome::Unhandled => {
                 if self.help_open {
                     return AcpxOutcome::Unchanged;
+                }
+                if let Some(flow) = self.decision.as_mut() {
+                    let outcome = match mouse.kind {
+                        MouseEventKind::ScrollUp => flow.scroll_by(-3),
+                        MouseEventKind::ScrollDown => flow.scroll_by(3),
+                        _ => FlowOutcome::Unchanged,
+                    };
+                    return self.apply_flow_outcome(outcome, false);
                 }
                 let delta = match mouse.kind {
                     MouseEventKind::ScrollUp => -3,
@@ -780,7 +814,193 @@ impl AcpxModalState {
         AcpxOutcome::Changed
     }
 
+    /// The decision gate of the mirrored run the run view is open on, when nobody has answered it yet.
+    fn open_run_decision_gate(&self) -> Option<(String, piw_gate::PiwGate)> {
+        let rv = self.run_view.as_ref()?;
+        if rv.answered().is_some() {
+            return None;
+        }
+        let m = runtime::mirror()?;
+        let dir = &rv.run().summary.dir;
+        if !mirror::is_mirror_dir(m.root(), dir) {
+            return None;
+        }
+        let run_id = mirror::run_id_of_folder(dir)?;
+        let gate = m.gate(&run_id)?;
+        (gate.kind == piw_gate::GateKind::Decision).then_some((run_id, gate))
+    }
+
+    /// `d`, or 1-9 / Enter on a choice that needs text, opens the question view of the run's decision gate.
+    /// Plain choices keep the run view's own confirm step. True when the view opened.
+    fn try_open_decision(&mut self, key: &KeyEvent) -> bool {
+        if key.kind == crossterm::event::KeyEventKind::Release || self.detail.is_focused() {
+            return false;
+        }
+        let Some(rv) = self.run_view.as_ref() else {
+            return false;
+        };
+        if rv.captures_keys() {
+            return false;
+        }
+        let wanted = if key.code == KeyCode::Char('d') && key.modifiers.is_empty() {
+            None
+        } else {
+            let Some(target) = rv.pending_gate_target(key) else {
+                return false;
+            };
+            let Some(parsed) = piw_gate::parse_answer_target(&target) else {
+                return false;
+            };
+            Some(parsed)
+        };
+        let Some((run_id, gate)) = self.open_run_decision_gate() else {
+            return false;
+        };
+        let index = match &wanted {
+            None => None,
+            Some((target_run, choice_key)) => {
+                if *target_run != run_id {
+                    return false;
+                }
+                let Some(index) = gate.choices.iter().position(|c| &c.key == choice_key) else {
+                    return false;
+                };
+                if gate.choices[index].text_input.is_none() {
+                    return false;
+                }
+                Some(index)
+            }
+        };
+        let Some(m) = runtime::mirror() else {
+            return false;
+        };
+        let request = decision_request_for(&m, &gate);
+        let mut flow = DecisionFlow::new(run_id, gate, request);
+        if let Some(index) = index {
+            flow.begin_choice(index);
+        }
+        self.decision = Some(flow);
+        self.notice = None;
+        true
+    }
+
+    fn apply_flow_outcome(&mut self, outcome: FlowOutcome, had_notice: bool) -> AcpxOutcome {
+        match outcome {
+            FlowOutcome::Unchanged if had_notice => AcpxOutcome::Changed,
+            FlowOutcome::Unchanged => AcpxOutcome::Unchanged,
+            FlowOutcome::Changed => AcpxOutcome::Changed,
+            FlowOutcome::Close => {
+                self.decision = None;
+                AcpxOutcome::Changed
+            }
+            FlowOutcome::Send(request) => {
+                match self.start_decision_answer(&request) {
+                    Ok(()) => self.set_notice(format!("{}: answer sent", request.label)),
+                    Err(message) => {
+                        if let Some(flow) = self.decision.as_mut() {
+                            flow.send_failed(message);
+                        }
+                    }
+                }
+                AcpxOutcome::Changed
+            }
+        }
+    }
+
+    /// Check a confirmed reply against the live gate and start sending it, once. The checks are on the gate
+    /// as it is now, not as it was when the view opened, and the choice is matched by key.
+    fn start_decision_answer(&mut self, request: &SendRequest) -> Result<(), String> {
+        if self.decision_answer.is_some() {
+            return Err("An answer is already being sent.".to_string());
+        }
+        let m = runtime::mirror().ok_or("no workflow server is running; answer there instead")?;
+        let fresh = m
+            .gate(&request.gate.run_id)
+            .ok_or("This question is no longer waiting.")?;
+        if fresh.request_id != request.gate.request_id || fresh.attempt_id != request.gate.attempt_id {
+            return Err("This question changed while you were answering; open it again.".to_string());
+        }
+        let listed = m
+            .client()
+            .session(&fresh.session_id)
+            .is_some_and(|session| piw_gate::is_pending_request(&session, &fresh));
+        if !listed {
+            return Err("The workflow server no longer lists this question as waiting.".to_string());
+        }
+        let index = fresh
+            .choices
+            .iter()
+            .position(|c| c.key == request.choice_key)
+            .ok_or("That choice is no longer offered.")?;
+        let answer = PiwGateAnswer::Choice {
+            index,
+            text: request.text.clone(),
+        };
+        piw_gate::answer_request(&fresh, &answer, "probe-epoch", "probe-sub")?;
+        self.decision_answer = Some(GateAnswerer::new(
+            std::sync::Arc::clone(m.client()),
+            fresh,
+            answer,
+        ));
+        Ok(())
+    }
+
+    /// Tick: report the reply's result, then follow the live gate so a second question, or an answer from
+    /// another surface, shows up in the open view.
+    fn poll_decision(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(answerer) = self.decision_answer.as_mut() {
+            match answerer.poll() {
+                piw_gate::AnswerProgress::Pending => {}
+                piw_gate::AnswerProgress::Accepted => {
+                    self.decision_answer = None;
+                    self.decision = None;
+                    self.notice = Some(ModalNotice::warning(
+                        "answer accepted; the run continues".to_string(),
+                    ));
+                    changed = true;
+                }
+                piw_gate::AnswerProgress::Refused(message) => {
+                    self.decision_answer = None;
+                    if let Some(flow) = self.decision.as_mut() {
+                        flow.send_failed(message.clone());
+                    }
+                    self.notice = Some(ModalNotice::warning(message));
+                    changed = true;
+                }
+            }
+        }
+        let Some(m) = runtime::mirror() else {
+            return changed;
+        };
+        let Some(flow) = self.decision.as_mut() else {
+            return changed;
+        };
+        let live = m.gate(flow.run_id());
+        let request = match &live {
+            Some(gate) => decision_request_for(&m, gate),
+            None => flow.request().clone(),
+        };
+        match flow.update(live.as_ref(), request) {
+            Update::Unchanged => {}
+            Update::Changed => changed = true,
+            Update::Replaced(gate) => {
+                let run_id = flow.run_id().to_string();
+                let request = decision_request_for(&m, &gate);
+                self.decision = Some(DecisionFlow::new(run_id, gate, request));
+                self.notice = Some(ModalNotice::warning(
+                    "a new question is waiting on this run".to_string(),
+                ));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn handle_run_key(&mut self, key: &KeyEvent) -> AcpxOutcome {
+        if self.try_open_decision(key) {
+            return AcpxOutcome::Changed;
+        }
         let Some(rv) = self.run_view.as_mut() else {
             self.detail.set_focused(false);
             self.mode = Mode::Ledger;
@@ -1050,6 +1270,9 @@ impl AcpxModalState {
     }
 
     fn active_shortcut_labels(&self) -> Vec<&'static str> {
+        if self.decision.is_some() {
+            return vec!["1-9 choose", "Enter select", "Tab next", "j/k scroll", "Esc close"];
+        }
         let mut labels = match self.mode {
             Mode::Ledger => {
                 let captures = self.ledger.captures_text();
@@ -1085,6 +1308,9 @@ impl AcpxModalState {
                     let mut labels = self.run_view.as_ref().map_or_else(Vec::new, |rv| rv.shortcuts());
                     if !captures && self.detail_rect.is_some() {
                         labels.insert(1, "Tab line copy");
+                    }
+                    if !captures && self.open_run_decision_gate().is_some() {
+                        labels.insert(1, "d question");
                     }
                     labels
                 }
@@ -1130,6 +1356,18 @@ fn row_extra(summary: &RunSummary) -> RowExtra {
         answers: parse_gate_answer(&run.input),
         flow_path: bundle::flow_path(&summary.dir),
         record_ids: bundle::session_record_ids(&summary.dir),
+    }
+}
+
+/// The gate's question as the live session holds it now. Large artifacts load in the background, so this
+/// answers Pending until they are in; the caller asks again on the next tick.
+fn decision_request_for(m: &mirror::PiwMirror, gate: &piw_gate::PiwGate) -> piw_gate::DecisionRequest {
+    let client = m.client();
+    match client.session(&gate.session_id) {
+        Some(session) => piw_gate::decision_request(&session, gate, &mut |reference| {
+            client.content(&gate.run_id, reference)
+        }),
+        None => piw_gate::DecisionRequest::Pending,
     }
 }
 
@@ -1299,6 +1537,13 @@ pub fn render_acpx_modal(
                 }
             }
         }
+    }
+
+    if !state.help_open
+        && let Some(flow) = state.decision.as_mut()
+    {
+        let area = Rect::new(content.x, content.y, content.width, content.height - 1);
+        flow.render(buf, area, &theme);
     }
 
     if let Some(notice) = state.notice.as_ref() {
@@ -2416,6 +2661,7 @@ const RUN_KEYS: &[(&str, &str)] = &[
     ("Enter", "Open the linewise step inspector; on a gate row, confirm a choice"),
     ("1-9", "Answer the gate with that choice (asks first)"),
     ("F5", "Jump to the gate"),
+    ("d", "Read the pending question in full and reply (workflow server runs); a choice that needs text opens its editor"),
     ("Space, h / l, E", "Fold or unfold a stage; E folds all"),
     ("c / !", "Jump to the current stage / the next failed one"),
     ("v / n", "Show or hide the graph / heartbeat noise"),
@@ -4328,5 +4574,116 @@ mod gate_answer_target_tests {
         let mut state = AcpxModalState::open_at(Some(runs_base), None);
         assert!(state.open_run(&run_dir));
         assert!(!state.cancel_open_mirror_run());
+    }
+}
+
+#[cfg(test)]
+mod decision_flow_tests {
+    use super::*;
+    use crate::piw::gate::{DecisionDetail, DecisionRequest, GateKind, PiwGate, PiwGateChoice};
+    use crossterm::event::KeyModifiers;
+    use serde_json::json;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn gate() -> PiwGate {
+        PiwGate {
+            run_id: "run-1".to_string(),
+            node_id: "gate".to_string(),
+            attempt_id: "gate#1".to_string(),
+            session_id: "sess-1".to_string(),
+            kind: GateKind::Decision,
+            request_id: "req-1".to_string(),
+            revision: 1,
+            question: "Deploy?".to_string(),
+            choices: vec![
+                PiwGateChoice {
+                    key: "approve".to_string(),
+                    label: "Approve".to_string(),
+                    text_input: None,
+                },
+                PiwGateChoice {
+                    key: "rework".to_string(),
+                    label: "Request changes".to_string(),
+                    text_input: Some("reason".to_string()),
+                },
+            ],
+        }
+    }
+
+    fn request() -> DecisionRequest {
+        DecisionRequest::Ready(DecisionDetail {
+            presentation: json!({ "summary": "Ship it?", "blocks": [] }),
+            choices: json!({
+                "approve": { "label": "Approve" },
+                "rework": {
+                    "label": "Request changes",
+                    "input": { "kind": "text", "name": "reason", "prompt": "Why?", "minLength": 3, "maxLength": 20 }
+                },
+            }),
+        })
+    }
+
+    fn open_editor(state: &mut AcpxModalState) {
+        let mut flow = DecisionFlow::new("run-1".to_string(), gate(), request());
+        flow.begin_choice(1);
+        state.decision = Some(flow);
+    }
+
+    #[test]
+    fn open_flow_captures_keys_and_paste_before_modal_shortcuts() {
+        let mut state = AcpxModalState::open_at(None, None);
+        open_editor(&mut state);
+        assert!(state.wants_esc(), "Esc must reach the flow, not close the modal");
+
+        // `?` is text in the editor, not the help overlay.
+        assert_eq!(state.handle_key(&key(KeyCode::Char('?'))), AcpxOutcome::Changed);
+        assert!(!state.help_open);
+        assert_eq!(state.handle_paste("ab\ncd"), AcpxOutcome::Changed);
+
+        // Review, then confirm: with no workflow server the send is refused locally and nothing is queued.
+        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
+        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
+        assert!(state.decision_answer.is_none());
+        assert!(state.decision.is_some());
+
+        // Esc leaves review, then the editor, then the flow; the modal itself stays open.
+        state.handle_key(&key(KeyCode::Esc));
+        state.handle_key(&key(KeyCode::Esc));
+        assert!(state.decision.is_some());
+        state.handle_key(&key(KeyCode::Esc));
+        assert!(state.decision.is_none());
+    }
+
+    #[test]
+    fn paste_without_a_reply_editor_is_ignored() {
+        let mut state = AcpxModalState::open_at(None, None);
+        assert_eq!(state.handle_paste("anything"), AcpxOutcome::Unchanged);
+        let flow = DecisionFlow::new("run-1".to_string(), gate(), request());
+        state.decision = Some(flow);
+        // Browsing: paste is swallowed, never run as keys.
+        assert_eq!(state.handle_paste("1\n"), AcpxOutcome::Unchanged);
+        assert!(state.decision.is_some());
+    }
+
+    #[test]
+    fn an_open_flow_draws_the_question_over_the_modal() {
+        let mut state = AcpxModalState::open_at(None, None);
+        open_editor(&mut state);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        render_acpx_modal(&mut buf, area, &mut state, false);
+        let mut text = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("Question · gate"), "{text}");
+        assert!(text.contains("Ship it?"), "{text}");
+        assert!(text.contains("Why?"), "{text}");
     }
 }

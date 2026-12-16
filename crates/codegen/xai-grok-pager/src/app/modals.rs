@@ -800,6 +800,11 @@ impl AgentView {
         use crate::views::modal::ActiveModal;
 
         let event = crossterm::event::Event::Paste(text.to_owned());
+        // An open ACPX reply editor takes the paste; the modal ignores it otherwise.
+        if let Some(ActiveModal::Acpx { state }) = self.active_modal.as_mut() {
+            let outcome = state.handle_paste(text);
+            return acpx_outcome(outcome, &mut self.active_modal);
+        }
         if let Some(ActiveModal::Traces { state }) = self.active_modal.as_mut()
             && state.steer_paste(text)
         {
