@@ -4,7 +4,7 @@ import type { WorkflowNodeDefinition, WorkflowEdge } from "@osolmaz/pi-workflows
 import { action, agent, compute, defineWorkflow, idempotentEffect } from "@osolmaz/pi-workflows";
 import { roots, slices } from "./briefs.mjs";
 import { query } from "./gortex.mjs";
-import { assemble, save, validate } from "./packets.mjs";
+import { assemble, checkedSources, save, validate } from "./packets.mjs";
 
 const locations = () =>
   Object.fromEntries(Object.entries(roots).map(([key, dir]) => [key, resolve(dir)]));
@@ -61,9 +61,7 @@ function scout(slice: (typeof slices)[number]) {
       '{"picks":[{"root":"ALIAS","file":"relative/path","from":1,"to":5}],"reason":"...","gap":""}',
     validate: (value) => {
       const selection = validate(value);
-      for (const pick of selection.picks) {
-        if (!Object.hasOwn(roots, pick.root)) throw Error("Unknown alias " + pick.root);
-      }
+      checkedSources(selection.picks, locations());
       return selection;
     },
   });

@@ -119,30 +119,47 @@ function merge(ranges) {
   return out;
 }
 
-export function assemble(slice, selection, roots, since = 0) {
-  const { id, objective, target, integration } = slice ?? {};
-  if (!Number.isSafeInteger(id) || ![objective, target, integration].every(nonEmpty))
-    throw new TypeError("slice needs numeric id and nonempty objective, target, integration");
-  const { picks, reason, gap } = validate(selection);
-
+// Validate the same files and ranges at submission and again at capture.
+// Only the packet action checks whether edits occurred since run start.
+export function checkedSources(picks, roots, since = 0) {
   const groups = new Map();
   for (const p of picks) {
     const key = JSON.stringify([p.root, p.file]);
     groups.set(key, [...(groups.get(key) ?? []), p]);
   }
 
-  const refs = [];
-  const excerpts = [];
+  const sources = [];
   for (const key of [...groups.keys()].sort()) {
     const [alias, file] = JSON.parse(key);
-    const lines = sourceLines(roots, alias, file, since);
+    let lines;
+    try {
+      lines = sourceLines(roots, alias, file, since);
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      throw Error(`File not found: ${file}. Use a path relative to ${alias} (${roots[alias]}).`);
+    }
     const ranges = [];
     for (const { from, to } of groups.get(key)) {
-      if (to > lines.length) throw new Error(`out of range: ${alias}/${file}:${from}-${to}`);
+      if (to > lines.length)
+        throw new Error(`out of range: ${alias}/${file}:${from}-${to} (last line ${lines.length})`);
       if (isBlank(lines.slice(from - 1, to)))
         throw new Error(`blank range: ${alias}/${file}:${from}-${to}`);
       ranges.push({ from, to });
     }
+    sources.push({ alias, file, lines, ranges });
+  }
+  return sources;
+}
+
+export function assemble(slice, selection, roots, since = 0) {
+  const { id, objective, target, integration } = slice ?? {};
+  if (!Number.isSafeInteger(id) || ![objective, target, integration].every(nonEmpty))
+    throw new TypeError("slice needs numeric id and nonempty objective, target, integration");
+  const { picks, reason, gap } = validate(selection);
+
+  const refs = [];
+  const excerpts = [];
+  for (const { alias, file, lines, ranges } of checkedSources(picks, roots, since)) {
     for (const r of merge(ranges)) {
       const ref = `${alias}/${file}:${r.from}-${r.to}`;
       refs.push(ref);

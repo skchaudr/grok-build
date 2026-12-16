@@ -55,7 +55,7 @@ test("each scout can select any source under a declared alias, without mutable t
     assert.ok(prompt.includes("another.rs") && prompt.includes(target));
     assert.doesNotMatch(prompt, /\bAEL\b/);
     const s = {
-      picks: [{ root: "pager", file: "src/new.rs", from: 1, to: 4 }],
+      picks: [{ root: "pager", file: "src/piw/gate.rs", from: 1, to: 4 }],
       reason: "Shows the caller",
       gap: "",
     };
@@ -63,6 +63,28 @@ test("each scout can select any source under a declared alias, without mutable t
     s.picks[0].root = "bogus";
     assert.throws(() => node.validate(s), /alias/);
   }
+});
+
+test("the scout can correct invalid picks before its packet action runs", () => {
+  const scout = flow.nodes.scout_5;
+  const pick = { root: "pager", file: "src/piw/gate.rs", from: 1, to: 3 };
+  const check = (override) =>
+    scout.validate({ picks: [{ ...pick, ...override }], reason: "Gate types", gap: "" });
+  assert.throws(() => check({ file: roots.pager + "/" + pick.file }), /relative|ENOENT/);
+  assert.throws(() => check({ file: "src/no-such-file.rs" }), /relative|ENOENT/);
+  assert.throws(() => check({ to: 1000000 }), /out of range/);
+  assert.throws(() => check({ file: "src/fixture.ndjson" }), /non-source/);
+  assert.throws(() => check({ from: 6, to: 6 }), /blank range/);
+  const accepted = check({});
+  assert.deepEqual(accepted.picks, [pick]);
+  assert.throws(
+    () =>
+      flow.nodes.packet_5.run({
+        outputs: { scout_5: accepted },
+        state: { startedAt: "2000-01-01T00:00:00.000Z", runId: "test-drift" },
+      }),
+    /changed after scouting/,
+  );
 });
 
 test(
