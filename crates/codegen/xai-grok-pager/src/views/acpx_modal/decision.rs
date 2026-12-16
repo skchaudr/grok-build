@@ -432,16 +432,7 @@ impl DecisionFlow {
                 footer.push(Line::from(Span::styled(row, warn)));
             }
         }
-        if matches!(self.stage, Stage::Browse) {
-            let guidance = if self.sending {
-                "Esc close"
-            } else {
-                "1-9 or Enter choose · Tab next choice · j/k scroll · Esc close"
-            };
-            for row in wrap(guidance, width) {
-                footer.push(Line::from(Span::styled(row, dim)));
-            }
-        }
+        // Key guidance lives in the modal's footer bar; repeating it here stacked two hint rows.
 
         // Panel above the footer for the confirm step or the editor.
         let max_panel = (usize::from(area.height) / 2).max(3);

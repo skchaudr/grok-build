@@ -1544,6 +1544,11 @@ pub fn render_acpx_modal(
     {
         let area = Rect::new(content.x, content.y, content.width, content.height - 1);
         flow.render(buf, area, &theme);
+        // The question covers the run view; its last row would otherwise still show the
+        // run view's bottom line (gate choices with piw-answer targets) under the notice.
+        let width = content.width as usize;
+        let blank = Style::default().fg(theme.text_primary).bg(theme.bg_base);
+        buf.set_stringn(content.x, content.y + content.height - 1, " ".repeat(width), width, blank);
     }
 
     if let Some(notice) = state.notice.as_ref() {
@@ -1566,6 +1571,9 @@ fn render_notice_row(buf: &mut Buffer, content: Rect, notice: &ModalNotice, them
         (Style::default().fg(theme.text_primary), notice.text.clone())
     };
     let style = style.bg(theme.bg_base);
+    // Overwrite the whole row: a short notice must not leave the tail of what was drawn before.
+    let width = content.width as usize;
+    buf.set_stringn(content.x, y, " ".repeat(width), width, style);
     buf.set_style(row_rect, style);
     let text = truncate_str(&text, content.width as usize);
     let line = Line::from(Span::styled(text, style));
@@ -2985,6 +2993,21 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn notice_row_overwrites_the_tail_of_older_text() {
+        let content = Rect::new(0, 0, 60, 2);
+        let mut buf = Buffer::empty(content);
+        buf.set_string(0, 1, "1. Approve the plan → piw-answer://run/approve", Style::default());
+        let notice = ModalNotice {
+            text: "answer sent".to_string(),
+            warning: false,
+        };
+        render_notice_row(&mut buf, content, &notice, &Theme::current());
+        let text = buffer_text(&buf);
+        let row = text.lines().nth(1).unwrap();
+        assert_eq!(row.trim_end(), "answer sent");
     }
 
     #[test]

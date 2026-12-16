@@ -684,6 +684,25 @@ impl WorkbenchState {
                 let dir = self.live.as_ref().map(|l| l.run.summary.dir.clone());
                 self.open_inspector(dir)
             }
+            // `d` goes straight to the run's waiting decision: open the inspector, then let it
+            // handle the same key. Without a waiting decision the inspector stays on the run.
+            KeyCode::Char('d') if plain => {
+                let dir = self.live.as_ref().map(|l| l.run.summary.dir.clone());
+                if dir.is_none() {
+                    return Out::Unchanged;
+                }
+                self.open_inspector(dir);
+                match self.inspector.as_mut() {
+                    Some(inspector) => {
+                        let outcome = inspector.handle_key(key);
+                        match self.map_inspector(outcome) {
+                            Out::Unchanged => Out::Changed,
+                            other => other,
+                        }
+                    }
+                    None => Out::Changed,
+                }
+            }
             KeyCode::Char('r') if plain => match self.live.as_ref() {
                 Some(live) => match workflow_agent::replay(&live.run, live.selected) {
                     Some(request) => Out::Replay(request),
@@ -976,7 +995,8 @@ impl WorkbenchState {
                 Route::LiveRun { .. } => &[
                     "j/k step",
                     "f follow",
-                    "i/F4 inspect + answer",
+                    "d decide",
+                    "i/F4 inspect",
                     "r replay step",
                     "a ask agent",
                     "Esc back",
