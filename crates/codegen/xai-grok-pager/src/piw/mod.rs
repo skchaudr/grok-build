@@ -10,3 +10,4 @@ pub mod client;
 pub mod gate;
 pub mod mirror;
 pub mod runtime;
+pub(crate) mod workbench_launch;

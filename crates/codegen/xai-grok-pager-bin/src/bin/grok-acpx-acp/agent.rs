@@ -2847,6 +2847,7 @@ fn help_markdown(default_flow: Option<&Path>) -> String {
     };
     format!(
         "### acpx commands\n\
+        - **F5** (`/acpx flows`) — choose a workflow, review inputs and follow its run. **F4** opens the run ledger.\n\
         - `/flow [file or workflow name] [task or JSON]` — start a run (`/flow loop fix the bug`), or pick a recent flow when omitted\n\
         - `/runs` — list recent flow runs\n\
         - `/open [run id]` — replay an existing run into this session (or pick a recent run when omitted)\n\

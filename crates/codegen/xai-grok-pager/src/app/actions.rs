@@ -1169,6 +1169,14 @@ pub enum Action {
     },
     /// `/acpx cancel`: stop the flow this view started.
     AcpxCancel,
+    /// F5 / `/acpx flows`: the workflows workbench. `run` is a run id or directory to follow straight away.
+    OpenWorkbench {
+        run: Option<String>,
+    },
+    /// An editable workflow-design or run-question draft for the composer. Never sent from here.
+    WorkbenchDraft {
+        text: String,
+    },
     /// Re-scan trace roots while `/traces` is open.
     TracesRescan,
     /// Enter on a Claude session in `/traces`: open it read-only in the session view.

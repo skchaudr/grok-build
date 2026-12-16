@@ -29,6 +29,8 @@ pub enum WorkflowInputKind {
     Identifier,
     /// A list of exact tool names, such as allowedTools.
     ToolList,
+    Boolean,
+    Integer,
 }
 
 /// An input key the workflow accepts, as declared by the caller.
@@ -201,10 +203,12 @@ impl WorkflowConfigEditor {
             }
             Mode::Json => self.insert_paste(text, true),
             Mode::Field(index) => {
-                let multiline = self
-                    .accepted
-                    .get(index)
-                    .is_some_and(|spec| spec.kind != WorkflowInputKind::Identifier);
+                let multiline = self.accepted.get(index).is_some_and(|spec| {
+                    matches!(
+                        spec.kind,
+                        WorkflowInputKind::Text | WorkflowInputKind::ToolList
+                    )
+                });
                 self.insert_paste(text, multiline)
             }
         }
@@ -307,6 +311,7 @@ impl WorkflowConfigEditor {
         };
         let text = match self.input.get(&spec.key) {
             Some(Value::String(text)) => text.clone(),
+            Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
             Some(Value::Array(items)) if spec.kind == WorkflowInputKind::ToolList => {
                 if items.is_empty() {
                     "[]".to_owned()
@@ -385,6 +390,18 @@ impl WorkflowConfigEditor {
     fn commit_field(&mut self, index: usize, kind: WorkflowInputKind) -> WorkflowConfigOutcome {
         let text = self.buffer.text.trim();
         let value = match kind {
+            WorkflowInputKind::Boolean | WorkflowInputKind::Integer => {
+                if text.is_empty() {
+                    None
+                } else {
+                    let value = serde_json::from_str(text).unwrap_or(Value::Null);
+                    if let Err(message) = check_kind(&self.accepted[index], &value) {
+                        self.error = Some(message);
+                        return WorkflowConfigOutcome::Changed;
+                    }
+                    Some(value)
+                }
+            }
             WorkflowInputKind::Text | WorkflowInputKind::Identifier => {
                 if text.is_empty() {
                     None
@@ -654,6 +671,8 @@ fn kind_hint(kind: WorkflowInputKind) -> &'static str {
         WorkflowInputKind::Text => "free text",
         WorkflowInputKind::Identifier => "single value",
         WorkflowInputKind::ToolList => "comma-separated tool names, or [] for none",
+        WorkflowInputKind::Boolean => "true or false",
+        WorkflowInputKind::Integer => "integer",
     }
 }
 
@@ -671,6 +690,14 @@ fn parse_object(text: &str) -> Result<Map<String, Value>, String> {
 
 fn check_kind(spec: &WorkflowInputKey, value: &Value) -> Result<(), String> {
     match spec.kind {
+        WorkflowInputKind::Boolean => value
+            .is_boolean()
+            .then_some(())
+            .ok_or_else(|| format!("{} must be true or false", spec.key)),
+        WorkflowInputKind::Integer => value
+            .is_i64()
+            .then_some(())
+            .ok_or_else(|| format!("{} must be an integer", spec.key)),
         WorkflowInputKind::Text => match value {
             Value::String(text) if !text.trim().is_empty() => Ok(()),
             _ => Err(format!("{} must be a nonempty string", spec.key)),

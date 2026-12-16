@@ -4242,6 +4242,7 @@ fn dashboard_action_for_id(
         | ActionId::ShortcutsHelp
         | ActionId::OpenSettings
         | ActionId::OpenAcpx
+        | ActionId::OpenWorkflows
         | ActionId::OpenDashboard
         | ActionId::EnableVoiceMode
         | ActionId::VoiceToggle

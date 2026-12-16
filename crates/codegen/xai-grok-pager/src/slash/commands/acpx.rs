@@ -12,8 +12,8 @@ pub struct AcpxCommand;
 impl SlashCommand for AcpxCommand {
     slash_meta! {
         name: "acpx",
-        description: "Browse acpx flow runs and sessions, or run a flow (F4)",
-        usage: "/acpx [run id] | /acpx run <flow file> [input json] | /acpx cancel",
+        description: "Browse acpx flow runs and sessions, or run a flow (F4); /acpx flows opens the workflows workbench (F5)",
+        usage: "/acpx [run id] | /acpx flows [run id] | /acpx run <flow file> [input json] | /acpx cancel",
         session_scoped: true,
     }
 
@@ -22,6 +22,8 @@ impl SlashCommand for AcpxCommand {
         let (word, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         match word {
             "" => CommandResult::Action(Action::OpenAcpx { run: None }),
+            "flows" if rest.trim().is_empty() => CommandResult::Action(Action::OpenWorkbench { run: None }),
+            "flows" => CommandResult::Action(Action::OpenWorkbench { run: Some(rest.trim().to_string()) }),
             "cancel" if rest.trim().is_empty() => CommandResult::Action(Action::AcpxCancel),
             "run" => match parse_run_args(rest) {
                 Ok((flow_file, input_json)) => CommandResult::Action(Action::AcpxRun { flow_file, input_json }),

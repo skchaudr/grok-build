@@ -103,6 +103,7 @@ impl ViewSurface {
                     | ActionId::OpenSessions
                     | ActionId::OpenSettings
                     | ActionId::OpenAcpx
+                    | ActionId::OpenWorkflows
                     | ActionId::OpenExtensions
                     | ActionId::ToggleYolo
                     | ActionId::SendToBackground

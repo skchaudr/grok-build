@@ -189,12 +189,13 @@ fn open_feed_in(
             match agent.active_modal.as_mut() {
                 Some(ActiveModal::Traces { state }) => state.status = Some(text),
                 Some(ActiveModal::Acpx { state }) => state.set_notice(text),
+                Some(ActiveModal::Workbench { state }) => state.set_notice(text),
                 _ => {}
             }
             return;
         }
     };
-    let Some(state @ (ActiveModal::Traces { .. } | ActiveModal::Acpx { .. })) = agent.active_modal.take() else { return };
+    let Some(state @ (ActiveModal::Traces { .. } | ActiveModal::Acpx { .. } | ActiveModal::Workbench { .. })) = agent.active_modal.take() else { return };
     let agent = if standalone {
         agent.clear_trace_content();
         agent

@@ -1,3 +1,6 @@
+// @workflow-input smoke identifier Use rust or ts for a small Fable test. Otherwise set run and digest.
+// @workflow-input run identifier Scout run ID from the packet receipt.
+// @workflow-input digest identifier Packet SHA-256 from the same receipt (64 lowercase hex digits).
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";

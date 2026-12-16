@@ -1479,6 +1479,7 @@ impl AgentView {
             // `Action::OpenSettings` for stock Grok code paths and its tests.
             ActionId::OpenSettings => InputOutcome::Action(Action::OpenPiSettings),
             ActionId::OpenAcpx => InputOutcome::Action(Action::OpenAcpx { run: None }),
+            ActionId::OpenWorkflows => InputOutcome::Action(Action::OpenWorkbench { run: None }),
             ActionId::OpenSessions => self.open_session_picker(),
             ActionId::ToggleMouseCapture => {
                 crate::unified_log::info(

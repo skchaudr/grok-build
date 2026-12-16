@@ -1,3 +1,4 @@
+// @workflow-input id! integer Slice number 1–10. Try 5 for proposal inspection.
 import { action, agent, defineWorkflow, idempotentEffect } from "@osolmaz/pi-workflows";
 import { scout, locations } from "../../workflows/scouts.workflow.ts";
 import { roots, slices } from "../../workflows/briefs.mjs";

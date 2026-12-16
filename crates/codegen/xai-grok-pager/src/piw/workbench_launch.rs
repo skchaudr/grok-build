@@ -164,7 +164,7 @@ fn launch_and_wait(
 fn wait_for_mirror(mirror_root: &Path, run_id: &str) -> Result<PathBuf, String> {
     let run_dir = mirror_root.join(mirror::folder_name(run_id));
     let deadline = Instant::now() + MIRROR_TIMEOUT;
-    let mut last_problem = "the run folder has not been written yet".to_string();
+    let mut last_problem: String;
 
     loop {
         match bundle::load_run(&run_dir) {
@@ -306,6 +306,7 @@ impl PiwCli {
         parts.extend(
             self.args
                 .iter()
+                .take_while(|arg| *arg != "--input")
                 .map(|arg| arg.to_string_lossy().into_owned()),
         );
         parts.join(" ")

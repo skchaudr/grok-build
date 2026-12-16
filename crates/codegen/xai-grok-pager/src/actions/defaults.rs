@@ -917,6 +917,21 @@ pub(super) fn default_actions(
                 "Opens the /acpx pop-up: the ledger of acpx flow runs, their steps, and their sessions.\nBound to F4; the same as typing /acpx.",
             ),
         },
+        ActionDef {
+            id: ActionId::OpenWorkflows,
+            label: "workflows",
+            description: "Browse, launch and follow workflows",
+            default_key: key!(F(5)),
+            alt_keys: vec![],
+            category: Category::GettingStarted,
+            context: When::AgentScreen,
+            hint_priority: Some(6),
+            hint_key_display: None,
+            requires_confirmation: false,
+            long_help: Some(
+                "Opens the workflows workbench: pick a workflow, preview it, review its JSON input, launch it and follow the live run.\nBound to F5; the same as typing /acpx flows. F4 stays the global run ledger, and F4 inside the workbench inspects gates.",
+            ),
+        },
     ];
 
     // Toggle terminal mouse reporting (mouse capture). Single binding: Ctrl+R on scrollback only, which takes that

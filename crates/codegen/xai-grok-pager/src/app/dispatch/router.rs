@@ -1805,6 +1805,35 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             });
             vec![]
         }
+        Action::OpenWorkbench { run } => {
+            with_active_agent(app, |agent| {
+                let mut state = crate::views::workflow_workbench::WorkbenchState::open(std::path::PathBuf::from(&agent.session.cwd));
+                if let Some(id) = run.as_deref() {
+                    let given = std::path::Path::new(id);
+                    let dir = crate::piw::runtime::mirror_root()
+                        .map(|base| base.join(crate::piw::mirror::folder_name(id)))
+                        .filter(|dir| dir.is_dir())
+                        .or_else(|| crate::acpx::bundle::runs_base().map(|base| base.join(given)))
+                        .unwrap_or_else(|| given.to_owned());
+                    state.focus_run(&dir);
+                }
+                agent.active_modal = Some(crate::views::modal::ActiveModal::Workbench { state: Box::new(state) });
+            });
+            vec![]
+        }
+        Action::WorkbenchDraft { text } => {
+            with_active_agent(app, |agent| {
+                // Never replace what the operator already typed: the draft goes below it.
+                let existing = agent.prompt.text().trim_end().to_string();
+                if existing.is_empty() {
+                    agent.prompt.set_text(&text);
+                } else {
+                    agent.prompt.set_text(&format!("{existing}\n\n{text}"));
+                }
+                agent.set_active_pane(crate::app::agent_view::AgentPane::Prompt, true);
+            });
+            vec![]
+        }
         Action::AcpxRun { flow_file, input_json } => {
             super::acpx_run::start(app, flow_file, input_json);
             vec![]
@@ -1820,8 +1849,10 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::AcpxCopy { text } => {
             let delivery = crate::clipboard::copy_text_or_file(&text);
             with_active_agent(app, |agent| {
-                if let Some(crate::views::modal::ActiveModal::Acpx { state }) = agent.active_modal.as_mut() {
-                    state.report_copy(&delivery);
+                match agent.active_modal.as_mut() {
+                    Some(crate::views::modal::ActiveModal::Acpx { state }) => state.report_copy(&delivery),
+                    Some(crate::views::modal::ActiveModal::Workbench { state }) => state.report_copy(&delivery),
+                    _ => {}
                 }
             });
             vec![]

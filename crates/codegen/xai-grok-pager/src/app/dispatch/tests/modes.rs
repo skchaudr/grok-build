@@ -1542,6 +1542,26 @@ fn open_acpx_opens_the_acpx_modal() {
     assert!(matches!(agent.active_modal, Some(ActiveModal::Acpx { .. })));
 }
 
+/// F5 and `/acpx flows` share `Action::OpenWorkbench`; F4's ledger is a different modal.
+#[test]
+fn open_workbench_opens_the_workflows_modal() {
+    use crate::views::modal::ActiveModal;
+    let mut app = test_app_with_agent();
+    let _ = dispatch(Action::OpenWorkbench { run: None }, &mut app);
+    let agent = app.agents.get(&AgentId(0)).unwrap();
+    assert!(matches!(agent.active_modal, Some(ActiveModal::Workbench { .. })));
+}
+
+/// A design or run question lands in the composer as text to edit; existing text is kept and nothing is sent.
+#[test]
+fn workbench_draft_fills_the_composer_without_overwriting() {
+    let mut app = test_app_with_agent();
+    let _ = dispatch(Action::WorkbenchDraft { text: "first draft".into() }, &mut app);
+    assert_eq!(app.agents.get(&AgentId(0)).unwrap().prompt.text(), "first draft");
+    let _ = dispatch(Action::WorkbenchDraft { text: "second".into() }, &mut app);
+    assert_eq!(app.agents.get(&AgentId(0)).unwrap().prompt.text(), "first draft\n\nsecond");
+}
+
 /// Refresh contract: dispatching `SetYoloMode(true)` while the settings modal is open must refresh the modal's snapshots.
 /// Both `pager_snapshot.yolo_mode` and `ui_snapshot.permission_mode` update; without this the indicator stays stale.
 #[test]

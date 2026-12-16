@@ -583,6 +583,11 @@ impl AgentView {
             return acpx_outcome(state.handle_key(key), &mut self.active_modal);
         }
 
+        // Workbench: it owns Esc (return stack) and every text input inside it.
+        if let ActiveModal::Workbench { state } = modal {
+            return workbench_outcome(state.handle_key(key), &mut self.active_modal);
+        }
+
         // MemoryBrowser: route through ModalWindow chrome, then delegate.
         if let ActiveModal::MemoryBrowser { state } = modal {
             // While the filter or the preview has focus, Esc leaves that mode instead of closing
@@ -782,6 +787,7 @@ impl AgentView {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Traces { .. }
             | ActiveModal::Acpx { .. }
+            | ActiveModal::Workbench { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::PiSettings { .. }
             | ActiveModal::PiConfig { .. }
@@ -800,6 +806,10 @@ impl AgentView {
         use crate::views::modal::ActiveModal;
 
         let event = crossterm::event::Event::Paste(text.to_owned());
+        if let Some(ActiveModal::Workbench { state }) = self.active_modal.as_mut() {
+            let outcome = state.handle_paste(text);
+            return workbench_outcome(outcome, &mut self.active_modal);
+        }
         // An open ACPX reply editor takes the paste; the modal ignores it otherwise.
         if let Some(ActiveModal::Acpx { state }) = self.active_modal.as_mut() {
             let outcome = state.handle_paste(text);
@@ -2489,6 +2499,11 @@ impl AgentView {
             return acpx_outcome(outcome, &mut self.active_modal);
         }
 
+        if let Some(ActiveModal::Workbench { state }) = &mut self.active_modal {
+            let outcome = state.handle_mouse(mouse);
+            return workbench_outcome(outcome, &mut self.active_modal);
+        }
+
         // MemoryBrowser: route through ModalWindow chrome, then delegate.
         if let Some(ActiveModal::MemoryBrowser { state }) = &mut self.active_modal {
             let outcome =
@@ -4044,6 +4059,8 @@ impl AgentView {
                 crate::views::traces_modal::render_traces_modal(buf, area, state, compact);
             } else if let modal::ActiveModal::Acpx { state } = active_modal {
                 crate::views::acpx_modal::render_acpx_modal(buf, area, state, compact);
+            } else if let modal::ActiveModal::Workbench { state } = active_modal {
+                crate::views::workflow_workbench::render_workbench_modal(buf, area, state, compact);
             } else if let modal::ActiveModal::PiSettings { state } = active_modal {
                 crate::views::pi_settings::render_pi_settings(buf, area, state, compact);
             } else if let modal::ActiveModal::PiConfig { state } = active_modal {
@@ -6025,5 +6042,45 @@ fn acpx_outcome(outcome: crate::views::acpx_modal::AcpxOutcome, active_modal: &m
         AcpxOutcome::RunFlow { flow_file, input_json } => {
             InputOutcome::Action(Action::AcpxRun { flow_file, input_json: Some(input_json) })
         }
+    }
+}
+
+/// What the workflows workbench asked for, as the pager's own outcome.
+fn workbench_outcome(
+    outcome: crate::views::workflow_workbench::WorkbenchOutcome,
+    active_modal: &mut Option<ActiveModal>,
+) -> InputOutcome {
+    use crate::views::workflow_workbench::WorkbenchOutcome;
+    match outcome {
+        WorkbenchOutcome::Unchanged => InputOutcome::Unchanged,
+        WorkbenchOutcome::Changed => InputOutcome::Changed,
+        WorkbenchOutcome::Close => {
+            if let Some(ActiveModal::Workbench { state }) = active_modal.as_mut() {
+                state.release();
+            }
+            *active_modal = None;
+            InputOutcome::Changed
+        }
+        // The workbench stays open and is already following the launched run.
+        WorkbenchOutcome::Launch { flow_file, input_json } => {
+            if let Some(ActiveModal::Workbench { state }) = active_modal.as_mut() {
+                state.launch_piw(flow_file, input_json);
+            }
+            InputOutcome::Changed
+        }
+        WorkbenchOutcome::NativeFlow { flow_file, input_json } => {
+            *active_modal = None;
+            InputOutcome::Action(Action::AcpxRun { flow_file, input_json: Some(input_json) })
+        }
+        // The composer sits behind the modal: close it, then fill the draft. Nothing is sent.
+        WorkbenchOutcome::Draft(text) => {
+            if let Some(ActiveModal::Workbench { state }) = active_modal.as_mut() {
+                state.release();
+            }
+            *active_modal = None;
+            InputOutcome::Action(Action::WorkbenchDraft { text })
+        }
+        WorkbenchOutcome::Replay(request) => InputOutcome::Action(Action::AcpxReplay(Box::new(request))),
+        WorkbenchOutcome::Copy(text) => InputOutcome::Action(Action::AcpxCopy { text }),
     }
 }

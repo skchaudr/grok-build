@@ -593,6 +593,10 @@ pub enum ActiveModal {
     Acpx {
         state: Box<crate::views::acpx_modal::AcpxModalState>,
     },
+    /// Workflows workbench (F5, `/acpx flows`): library, preview, launch and live run.
+    Workbench {
+        state: Box<crate::views::workflow_workbench::WorkbenchState>,
+    },
     /// Settings modal (F2, /settings, palette). Boxed because the state is large.
     Settings {
         state: Box<crate::views::settings_modal::SettingsModalState>,
@@ -1111,6 +1115,7 @@ impl ActiveModal {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Traces { .. }
             | ActiveModal::Acpx { .. }
+            | ActiveModal::Workbench { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::PiSettings { .. }
             | ActiveModal::PiConfig { .. }
@@ -1152,6 +1157,7 @@ impl ActiveModal {
             ActiveModal::MemoryBrowser { .. } => "Memory",
             ActiveModal::Traces { .. } => crate::views::traces_modal::TITLE,
             ActiveModal::Acpx { .. } => "acpx",
+            ActiveModal::Workbench { .. } => "Workflows",
             ActiveModal::Settings { .. } => crate::views::settings_modal::MODAL_TITLE,
             ActiveModal::PiSettings { .. } => crate::views::pi_settings::MODAL_TITLE,
             ActiveModal::PiConfig { .. } => "Pi resources",

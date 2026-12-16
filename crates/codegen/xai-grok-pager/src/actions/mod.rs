@@ -126,6 +126,7 @@ pub enum ActionId {
     // Settings
     OpenSettings,
     OpenAcpx,
+    OpenWorkflows,
 
     // Agent Dashboard
     OpenDashboard,
@@ -991,6 +992,28 @@ mod tests {
         assert_eq!(
             registry.lookup(&f2, When::AgentScreen),
             Some(ActionId::OpenSettings)
+        );
+    }
+
+    #[test]
+    fn f5_opens_workflows_and_is_advertised_while_f4_stays_the_ledger() {
+        let registry = ActionRegistry::defaults();
+        let f5 = KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE);
+        let f4 = KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE);
+        assert_eq!(
+            registry.lookup(&f5, When::AgentScreen),
+            Some(ActionId::OpenWorkflows)
+        );
+        assert_eq!(
+            registry.lookup(&f4, When::AgentScreen),
+            Some(ActionId::OpenAcpx)
+        );
+        // Shown in the idle prompt's shortcuts bar.
+        assert!(
+            registry
+                .hints(&[When::PromptFocused, When::AgentScreen, When::Always])
+                .iter()
+                .any(|def| def.id == ActionId::OpenWorkflows)
         );
     }
 

@@ -2764,6 +2764,7 @@ pub(crate) async fn run(
                 let live_dirty = super::dispatch::standalone_traces::drain_live(&mut app);
                 let panel_dirty = side_panel_agent_mut(&mut app).is_some_and(|agent| agent.poll_side_panel());
                 let acpx_dirty = acpx_state_mut(&mut app).is_some_and(|state| state.poll()) | super::dispatch::acpx_run::tick(&mut app);
+                let acpx_dirty = workbench_poll(&mut app) | acpx_dirty;
                 // Always poll the traces modal even when the side panel or live tail is dirty (avoid `||` short-circuiting).
                 let traces_dirty = traces_state_mut(&mut app).is_some_and(|state| state.poll_live());
                 if live_dirty || tailed || panel_dirty || acpx_dirty || traces_dirty {
@@ -4349,7 +4350,11 @@ fn traces_poll_wanted(app: &AppView) -> bool {
     let Some(agent) = app.agents.get(&id) else { return false };
     matches!(
         agent.active_modal,
-        Some(crate::views::modal::ActiveModal::Traces { .. } | crate::views::modal::ActiveModal::Acpx { .. })
+        Some(
+            crate::views::modal::ActiveModal::Traces { .. }
+                | crate::views::modal::ActiveModal::Acpx { .. }
+                | crate::views::modal::ActiveModal::Workbench { .. }
+        )
     ) || agent.trace_live.is_some()
         || agent.trace_return.is_some()
         || agent.side_panel.open
@@ -4367,6 +4372,16 @@ fn acpx_state_mut(app: &mut AppView) -> Option<&mut crate::views::acpx_modal::Ac
     match app.agents.get_mut(&id)?.active_modal.as_mut()? {
         crate::views::modal::ActiveModal::Acpx { state } => Some(state.as_mut()),
         _ => None,
+    }
+}
+
+/// The one-second tick for the workflows workbench: follows the flow this view launched and refreshes the live run.
+fn workbench_poll(app: &mut AppView) -> bool {
+    let ActiveView::Agent(id) = app.active_view else { return false };
+    let Some(agent) = app.agents.get_mut(&id) else { return false };
+    match agent.active_modal.as_mut() {
+        Some(crate::views::modal::ActiveModal::Workbench { state }) => state.poll(),
+        _ => false,
     }
 }
 

@@ -91,3 +91,5 @@ pub mod workflow_library;
 pub mod workflow_live;
 pub mod workflow_navigation;
 pub mod workflow_preview;
+pub mod workflow_workbench;
+pub(crate) mod workflow_inputs;

@@ -1,3 +1,5 @@
+// @workflow-input demo bool Set true for two sample plans without an agent. Leave brief empty.
+// @workflow-input brief text Or describe a plan for Sonnet, e.g. "Make workflow launches easier".
 import {
   agent,
   choice,
