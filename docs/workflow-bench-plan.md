@@ -14,7 +14,9 @@ The interface is in `crates/codegen/xai-grok-pager`. Sab's workflows are in `.pi
 
 Done when: `grok acpx` opens on the workflows, with "New workflow" and "Talk to an agent" at the top.
 
-Open: which agent "Talk to an agent" starts. Today `grok acpx` has no model behind it and answers plain text with help.
+"Talk to an agent" starts Grok by default. Sab can choose Claude (`grok claude`) or Pi (`grok grok-pi`) instead. Today `grok acpx` has no model behind it and answers plain text with help.
+
+Lead: the `grok` shell function already starts each of these, and `grok pick` already offers an agent picker. Both are in `~/.grok-hub/scripts/hub`. Reuse them.
 
 Lead: `archive/workbench-stages-draft-2026-12-16.patch` contains uncompiled code that opens on the list.
 
