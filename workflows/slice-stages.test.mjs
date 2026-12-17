@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveWorkflowRef } from "../../pi-workflows/dist/workflows/loader.js";
+import { compileWorkflowDefinition, compositionMetadata } from "../../pi-workflows/dist/workflows/composition.js";
 import { slices } from "./briefs.mjs";
 import { workbench } from "./workbench.mjs";
 const load = async (name) => (await resolveWorkflowRef(name, { cwd: process.cwd() })).definition;
@@ -43,6 +44,20 @@ test("Fable receives only the packet and submits source, with no project tools",
   assert.deepEqual(build.validate({ code: "fn main() {}", analysis: "omit" }), {
     code: "fn main() {}",
   });
+});
+test("the builder may say the code belongs elsewhere, and build-slice has a built exit", async () => {
+  const flow = await load("build-slice");
+  const { build } = flow.nodes;
+  // The loader drops exits from its result. The parent's mounts list them, and the PIW compiler checks them.
+  assert.match(flow.source, /build-slice\.workflow\.ts$/);
+  const parent = compileWorkflowDefinition(await load("build-part"));
+  const mount = compositionMetadata(parent).snapshot.mounts.find((m) => m.workflowName === "build-slice");
+  assert.deepEqual(Object.keys(mount.exits), ["built"]);
+  assert.deepEqual(build.validate({ code: "x", file: "src/other.rs" }), { code: "x", file: "src/other.rs" });
+  for (const file of ["/abs.rs", "../x.rs", "", 5])
+    assert.throws(() => build.validate({ code: "x", file }), /relative path/);
+  // smoke keeps its exact-line prompt and adds no location advice
+  assert.doesNotMatch(build.prompt({ input: { smoke: "ts" } }), /output\.file/);
 });
 test("integrator is a separate tool-using stage with named areas", async () => {
   const {

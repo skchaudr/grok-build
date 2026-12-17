@@ -44,3 +44,29 @@ On a waiting run, `i` or `F4` opens the same inspector as the global ledger, ins
 ## Check that it works
 
 Computer-checkable acceptance for this surface: `cargo test -p xai-grok-pager workflow_workbench` and `cargo test -p xai-grok-pager open_workbench`. Live check: launch a workflow that parks at a human gate, confirm the live view shows `waiting on` with its choices, answer through `F4`, and confirm the same run keeps updating.
+
+## Build a part from a task: `build-part`
+
+Carries one task from scout to build to integrate to verify and commits it. Each verified problem goes back to the stage that owns it. Drafted and tested with made-up stage answers only. No live run has happened yet.
+
+**Start.** In F5 pick `build-part` and fill the form. Required: `task`, `done_when` (what the reviewer checks in the running app) and `mini_builds`. Set `mini_builds` to `true`: it states that the build and tests on the Mini are approved. The run refuses to start without it. Optional: `hints` (leads for the scout) and `target` (a suggested file; the scout and the builder may choose another with a reason). With no `target`, the scout suggests the file and cites the line that shows why.
+
+**What it does.**
+1. Scout reads the code with Gortex and writes the builder's packet.
+2. Builder (Fable) returns the code. The workflow saves it under `~/.pi/agent/workflows/build-part/<run>/` and copies it to the suggested path only if no file is there.
+3. Integrator (Sonnet) places and wires it. It may merge into an existing file. It owns the final placement.
+4. Verify builds and runs the targeted tests on the Mini in a separate git worktree (`~/.cache/piw-build-part/<run>` there). The Mini's own checkout keeps its files. A fresh Sonnet reviewer then runs the built app through Rex and judges it against `done_when`. It cannot edit source. It opens no window.
+5. On a pass, the workflow commits exactly the touched files to `main`, pushes, and ends.
+
+**What it asks.** One question at most each time the reviewer finds a problem only you can settle. Type an answer, or cancel. The run then continues at the stage the reviewer named, with your answer. The scout may also ask its own question, as `scout` does alone. There are no other gates.
+
+**How it ends.** The final result has an `outcome`.
+- `done`: committed and pushed. It lists the commit, the files, the reviewer's notes and the open decisions. The binaries are not installed; run `scripts/install-fork.sh` when you approve it.
+- `stopped`: no source is committed. It gives the reason, the problem with its evidence, what was tried, and `left_changed`, the files still changed in the checkout. Reasons: the same problem came back after a fix; the scout is blocked or cancelled; the rebuild packet is over the builder's 46687-byte limit; you cancelled a question.
+- `not_committed`: the reviewer passed but the commit or push failed. The result gives the error. The files stay in the checkout.
+
+**Cancel.** `/workflow cancel` in Pi, Ctrl+c then Stop in Grok Build, or `run.cancel` from a client. Cancelling mid-run leaves the changed files in the checkout and commits nothing. The Mini worktree stays; remove it with `git worktree remove --force ~/.cache/piw-build-part/<run>` on the Mini.
+
+**Not obvious.**
+- A rebuild packet is the last packet, the problem and the previous code. A large first return (about 20 KB or more) makes a second rebuild too big, and the run stops with the size.
+- Starting a run does not approve anything else: no install, no other build.

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
+import { relativeFile } from "../../workflows/build-part.mjs";
 
 function packet(input: unknown): string {
   const { run, digest, smoke } = (input ?? {}) as Record<string, string>;
@@ -28,8 +29,16 @@ function packet(input: unknown): string {
   return contents.toString("utf8");
 }
 
+const SUBMIT =
+  "\nUse only the supplied context. Call only workflow submit. Put the complete source in output.code, without fences, tests or commentary.";
+// The packet's Target line is a suggestion. A builder that disagrees says where the code belongs.
+const WHERE =
+  " The Target line is a suggested location. If your judgment is that the code belongs in another file, also put that relative path in output.file. Otherwise leave file out.";
+
 export default defineWorkflow({
+  source: import.meta.url,
   name: "build-slice",
+  exits: { built: { from: "build" } },
   title: "Fable · code-only slice",
   startAt: "build",
   nodes: {
@@ -39,14 +48,13 @@ export default defineWorkflow({
       allowedTools: [],
       timeoutMs: 1200000,
       prompt: ({ input }) =>
-        packet(input) +
-        "\nUse only the supplied context. Call only workflow submit. Put the complete source in output.code, without fences, tests or commentary.",
-      expectedOutput: '{"code":"complete source text"}',
+        packet(input) + SUBMIT + ((input as { smoke?: string })?.smoke ? "" : WHERE),
+      expectedOutput: '{"code":"complete source text","file":"optional/relative/path"}',
       validate: (value) => {
-        const code = (value as { code?: string } | null)?.code;
+        const { code, file } = (value ?? {}) as { code?: string; file?: string };
         if (typeof code !== "string" || !code.trim() || code.trimStart().startsWith("```"))
           throw Error("Submit source in code without markdown fences");
-        return { code };
+        return { code, ...(file !== undefined && { file: relativeFile(file, "file") }) };
       },
     }),
   },
