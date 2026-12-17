@@ -6,14 +6,35 @@ Sab approved the five parts and their order on 2026-12-16. Each part goes throug
 
 The interface is in `crates/codegen/xai-grok-pager`. Sab's workflows are in `.pi/workflows` and `workflows`. The engine is the separate `pi-workflows` repository: use what it offers and do not change it.
 
+## Quality bar for every part
+
+Sab, 2026-12-16: do not be lazy, and do not prompt the agents to be lazy. His example is the current F5 list: it works, and it is a bad dashboard. It shows a name and a file path, and leaves the rest of the screen empty.
+
+- A screen that only meets the letter of the "Done when" line fails.
+- Each screen tells Sab what he can do next, and what each choice leads to.
+- Each row helps him choose. A file path is not a description.
+- Use the data that the pager already has. The F4 run table is the standard for density: status, steps, reruns, failures, each step's result, start time and duration.
+- The reviewer opens the real screen with Sab's real workflows and runs, at a normal and at a small terminal size. It reports what a person cannot work out from the screen.
+- Put this section in the task of every run.
+
 ## 1. Home screen
 
-1. `grok acpx` opens the Workflows list, the same list that F5 shows today.
-2. "New workflow" and "Talk to an agent" are at the top.
-3. "Talk to an agent" lists the available agents: Grok, Claude and Grok Pi. Sab picks any of them. The list remembers the last one picked.
-4. Esc always returns here.
+The layout is proposed, not approved yet.
 
-Done when: `grok acpx` opens on the workflows, with "New workflow" and "Talk to an agent" at the top. Sab can pick each of Grok, Claude and Grok Pi, have a real conversation, and return to the workflows.
+1. `grok acpx` opens the home screen. It asks "What do you want to do?" and offers these paths, each with one line that says where it leads:
+   - Run a workflow
+   - Reuse or edit a workflow
+   - Design a new workflow
+   - Talk to an agent
+2. Anything that waits for Sab is shown above the rest, with the question it asks.
+3. Recent runs fill the rest of the screen, in the style of the F4 run table. Enter opens the run.
+4. Each path guides the next choice. "Reuse or edit" lists the workflows with what each is for, its stages, its last result and its usual duration. Then it asks: run it as it is, change a copy, or use it as a stage in a new workflow.
+5. "Talk to an agent" lists the available agents: Grok, Claude and Grok Pi. Sab picks any of them. The list remembers the last one picked.
+6. Esc goes back one step, and always ends here.
+
+Until part 2 exists, "Design a new workflow" opens the current form. The screen says so.
+
+Done when: `grok acpx` opens on this screen. Without help or a file path, Sab can tell what each path does, see what waits for him and what ran last, and reach a workflow to run or reuse. Sab can pick each of Grok, Claude and Grok Pi, have a real conversation, and return here.
 
 Leads, checked 2026-12-16 on sab-air:
 
