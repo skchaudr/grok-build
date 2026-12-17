@@ -10,13 +10,19 @@ The interface is in `crates/codegen/xai-grok-pager`. Sab's workflows are in `.pi
 
 1. `grok acpx` opens the Workflows list, the same list that F5 shows today.
 2. "New workflow" and "Talk to an agent" are at the top.
-3. Esc always returns here.
+3. "Talk to an agent" lists the available agents: Grok, Claude and Grok Pi. Sab picks any of them. The list remembers the last one picked.
+4. Esc always returns here.
 
-Done when: `grok acpx` opens on the workflows, with "New workflow" and "Talk to an agent" at the top.
+Done when: `grok acpx` opens on the workflows, with "New workflow" and "Talk to an agent" at the top. Sab can pick each of Grok, Claude and Grok Pi, have a real conversation, and return to the workflows.
 
-"Talk to an agent" starts Grok by default. Sab can choose Claude (`grok claude`) or Pi (`grok grok-pi`) instead. Today `grok acpx` has no model behind it and answers plain text with help.
+Leads, checked 2026-12-16 on sab-air:
 
-Lead: the `grok` shell function already starts each of these, and `grok pick` already offers an agent picker. Both are in `~/.grok-hub/scripts/hub`. Reuse them.
+- The pager already holds several agents at once: `crates/codegen/xai-grok-pager/src/app/agent_choice.rs`, filled from `--agent-choice NAME=CMD` or `[[agent_choice]]` in the config. Reuse it.
+- `~/.grok-hub/scripts/hub/gb` already starts it with several agents, for example `grok claude grok-pi acpx`. In that script `fork` is Grok (`grok agent stdio`). Several agents need a leader, which the script starts. `grok acpx` alone starts only the workflow driver.
+- Grok, Claude, Grok Pi and acpx each answered `initialize` and opened an empty session outside the pager. No message was sent. All four together in one pager is not tested.
+- The existing picker always starts on the first agent. It does not remember the last one.
+- The F5 action is limited to the agent screen (`actions/defaults.rs`, `OpenWorkflows`).
+- acpx wording ("Steps" for "Subagents") is set once per launch, from the launch agent, not per session (`app/event_loop.rs`, near `ACPX_AGENT_NAME`).
 
 Lead: `archive/workbench-stages-draft-2026-12-16.patch` contains uncompiled code that opens on the list.
 
