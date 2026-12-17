@@ -13,7 +13,7 @@ Sab, 2026-12-16: do not be lazy, and do not prompt the agents to be lazy. His ex
 - A screen that only meets the letter of the "Done when" line fails.
 - Each screen tells Sab what he can do next, and what each choice leads to.
 - Each row helps him choose. A file path is not a description.
-- Use the data that the pager already has. The F4 run table is the standard for density: status, steps, reruns, failures, each step's result, start time and duration.
+- Use the data that the pager already has. The run table in `piw`, the separate viewer, is the standard for density: status, steps, reruns, failures, each step's result, start time and duration.
 - The reviewer opens the real screen with Sab's real workflows and runs, at a normal and at a small terminal size. It reports what a person cannot work out from the screen.
 - Put this section in the task of every run.
 
@@ -27,7 +27,7 @@ The layout is proposed, not approved yet.
    - Design a new workflow
    - Talk to an agent
 2. Anything that waits for Sab is shown above the rest, with the question it asks.
-3. Recent runs fill the rest of the screen, in the style of the F4 run table. Enter opens the run.
+3. Recent runs fill the rest of the screen, in the style of the `piw` run table. Enter opens the run.
 4. Each path guides the next choice. "Reuse or edit" lists the workflows with what each is for, its stages, its last result and its usual duration. Then it asks: run it as it is, change a copy, or use it as a stage in a new workflow.
 5. "Talk to an agent" lists the available agents: Grok, Claude and Grok Pi. Sab picks any of them. The list remembers the last one picked.
 6. Esc goes back one step, and always ends here.
@@ -38,6 +38,8 @@ Done when: `grok acpx` opens on this screen. Without help or a file path, Sab ca
 
 Leads, checked 2026-12-16 on sab-air:
 
+- `piw` (`~/.cargo/bin/piw`) draws the run table that Sab likes. The pager does not have that table. It has the data: `RunSummary`, `Run` and `Step` in `crates/codegen/xai-grok-pager/src/acpx/bundle.rs` hold status, times, the waiting step and each step's outcome.
+- The workflow list knows only a name, a path and a source (`views/workflow_library.rs`, `Entry`). Pi Workflows has no field for what a workflow is for. A one-line comment at the top of each file can hold it, next to the `@workflow-input` comments.
 - The pager already holds several agents at once: `crates/codegen/xai-grok-pager/src/app/agent_choice.rs`, filled from `--agent-choice NAME=CMD` or `[[agent_choice]]` in the config. Reuse it.
 - `~/.grok-hub/scripts/hub/gb` already starts it with several agents, for example `grok claude grok-pi acpx`. In that script `fork` is Grok (`grok agent stdio`). Several agents need a leader, which the script starts. `grok acpx` alone starts only the workflow driver.
 - Grok, Claude, Grok Pi and acpx each answered `initialize` and opened an empty session outside the pager. No message was sent.
