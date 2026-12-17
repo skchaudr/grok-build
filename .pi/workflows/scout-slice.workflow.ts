@@ -1,10 +1,10 @@
 // @workflow-input id! integer Slice number 1–10. Try 5 for proposal inspection.
 import { action, agent, defineWorkflow, idempotentEffect } from "@osolmaz/pi-workflows";
-import { scout, locations } from "../../workflows/scouts.workflow.ts";
-import { roots, slices } from "../../workflows/briefs.mjs";
-import { workbench } from "../../workflows/workbench.mjs";
-import { query } from "../../workflows/gortex.mjs";
-import { assemble, save } from "../../workflows/packets.mjs";
+import { scout, locations } from "./scouts.workflow.ts";
+import { roots, slices } from "./lib/briefs.mjs";
+import { workbench } from "./lib/workbench.mjs";
+import { query } from "./lib/gortex.mjs";
+import { assemble, save } from "./lib/packets.mjs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 function brief(input: unknown) {
@@ -15,6 +15,7 @@ function brief(input: unknown) {
 const template = scout(slices[0]);
 export default defineWorkflow({
   name: "scout-slice",
+  exits: { packet: { from: "packet" } },
   startAt: "index",
   title: ({ input }) => "Scout · " + brief(input).title,
   nodes: {

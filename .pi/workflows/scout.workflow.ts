@@ -19,8 +19,8 @@ import {
   idempotentEffect,
   textInput,
 } from "@osolmaz/pi-workflows";
-import { assemble, checkedSources, save, validate } from "../../workflows/packets.mjs";
-import { optionalText, relativeFile } from "../../workflows/build-part.mjs";
+import { assemble, checkedSources, save, validate } from "./lib/packets.mjs";
+import { optionalText, relativeFile } from "./lib/build-part.mjs";
 
 type Input = { task: string; target?: string; hints?: string };
 type Scouted = {

@@ -2,7 +2,7 @@
 // Same model, tools, timeout and delivery policy. The task, done-when and file paths are the input.
 import { readFileSync } from "node:fs";
 import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
-import { projectFiles, relativeFile, textList } from "../../workflows/build-part.mjs";
+import { projectFiles, relativeFile, textList } from "./lib/build-part.mjs";
 
 type Input = {
   task: string;

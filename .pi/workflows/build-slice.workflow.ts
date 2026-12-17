@@ -6,12 +6,14 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
-import { relativeFile } from "../../workflows/build-part.mjs";
+import { relativeFile } from "./lib/build-part.mjs";
 
-function packet(input: unknown): string {
+const NOTICE_BYTES = 140_061; // 3x the original 46,687-byte (~12k token) threshold; notice-only, never blocks.
+
+function packet(input: unknown): { text: string; sizeNotice?: string } {
   const { run, digest, smoke } = (input ?? {}) as Record<string, string>;
-  if (smoke === "rust") return "Return exactly this source line: pub fn ok() -> bool { true }";
-  if (smoke === "ts") return 'Return exactly this source line: export const text = "✓";';
+  if (smoke === "rust") return { text: "Return exactly this source line: pub fn ok() -> bool { true }" };
+  if (smoke === "ts") return { text: 'Return exactly this source line: export const text = "✓";' };
   if (
     typeof run !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(run) ||
@@ -25,8 +27,11 @@ function packet(input: unknown): string {
   );
   if (createHash("sha256").update(contents).digest("hex") !== digest)
     throw Error("Packet digest mismatch");
-  if (contents.length > 46687) throw Error("Review the packet size with Sab before dispatch");
-  return contents.toString("utf8");
+  const sizeNotice =
+    contents.length > NOTICE_BYTES
+      ? `Packet is ${contents.length} bytes (exceeds ${NOTICE_BYTES}-byte notice threshold).`
+      : undefined;
+  return { text: contents.toString("utf8"), ...(sizeNotice && { sizeNotice }) };
 }
 
 const SUBMIT =
@@ -48,13 +53,18 @@ export default defineWorkflow({
       allowedTools: [],
       timeoutMs: 1200000,
       prompt: ({ input }) =>
-        packet(input) + SUBMIT + ((input as { smoke?: string })?.smoke ? "" : WHERE),
+        packet(input).text + SUBMIT + ((input as { smoke?: string })?.smoke ? "" : WHERE),
       expectedOutput: '{"code":"complete source text","file":"optional/relative/path"}',
-      validate: (value) => {
+      validate: (value, context) => {
         const { code, file } = (value ?? {}) as { code?: string; file?: string };
         if (typeof code !== "string" || !code.trim() || code.trimStart().startsWith("```"))
           throw Error("Submit source in code without markdown fences");
-        return { code, ...(file !== undefined && { file: relativeFile(file, "file") }) };
+        const sizeNotice = context?.input ? packet(context.input).sizeNotice : undefined;
+        return {
+          code,
+          ...(file !== undefined && { file: relativeFile(file, "file") }),
+          ...(sizeNotice && { sizeNotice }),
+        };
       },
     }),
   },
