@@ -136,7 +136,6 @@ export function integrateInput(input, outputs) {
   const d = directive(outputs);
   return {
     task: input.task,
-    done_when: input.done_when,
     code: outputs.saved.codePath,
     suggested: outputs.saved.suggested,
     wiring: outputs.scout.output.wiring,
@@ -207,7 +206,7 @@ export function askRequest(outputs) {
       summary: problem.question,
       blocks: [
         { kind: "paragraph", text: problem.question },
-        { kind: "section", title: "What the reviewer saw" },
+        { kind: "section", title: "What happened" },
         { kind: "paragraph", text: `${problem.summary}\n${problem.evidence}` },
         { kind: "section", title: "Work continues at" },
         { kind: "paragraph", text: problem.stage },
@@ -410,6 +409,55 @@ export function parseChecks(result) {
     stderr: tail(result.stderr ?? ""),
   };
 }
+
+// ---------- the newcomers who try the app ----------
+
+/** The Mini's label in `rex hosts`. */
+export const MINI = "Mini-M1";
+
+/** Each line of done_when that starts with "- " is one goal. Without such lines the whole text is one goal. */
+export function goalsOf(doneWhen) {
+  const goals = doneWhen.split("\n").flatMap((line) => /^\s*- (.+)$/.exec(line)?.[1].trim() ?? []);
+  return goals.length ? goals : [doneWhen.trim()];
+}
+
+/** Keep the last try, then choose the next goal. After the last goal the review starts. */
+export function nextGoal(doneWhen, outputs) {
+  const prev = outputs.next;
+  const results = prev ? [...prev.results, { goal: prev.goal, ...outputs.try }] : [];
+  const goal = goalsOf(doneWhen)[results.length];
+  return { route: goal ? "try" : "review", n: results.length + 1, results, ...(goal && { goal }) };
+}
+
+export const roomName = (run, n) => `try-${run}-${n}`;
+
+/** Arguments for `rex`: a session on the Mini where `grok acpx` opens the new build, not the installed one. */
+export function openRoom({ binary, worktree }, name) {
+  if (!binary || !worktree) throw Error("The checks did not say where the new build is.");
+  return [
+    "-S", MINI, "new", name,
+    "--cwd", worktree,
+    "--env", `GB_PAGER=${binary}`,
+    "--env", `GB_GROK_ACPX_ACP=${path.posix.join(path.posix.dirname(binary), "grok-acpx-acp")}`,
+  ];
+}
+
+export function checkedTry(value) {
+  const v = value ?? {};
+  if (typeof v.reached !== "boolean") throw Error("reached must be true or false.");
+  const steps = textList(v.steps, "steps");
+  if (steps.length === 0) throw Error("steps must say what you did and saw.");
+  const stuck = textList(v.stuck, "stuck");
+  if (!v.reached && stuck.length === 0) throw Error("The goal was not reached, so stuck must say where you stopped.");
+  return { reached: v.reached, steps, stuck, guessed: textList(v.guessed, "guessed") };
+}
+
+/** Every point where a newcomer needed help. Code carries these to the result, so that no review can drop them. */
+export const findingsOf = (results) =>
+  results.flatMap(({ goal, stuck, guessed }) => [
+    ...stuck.map((what) => ({ goal, kind: "stuck", what })),
+    ...guessed.map((what) => ({ goal, kind: "guessed", what })),
+  ]);
 
 // ---------- the commit ----------
 

@@ -1,6 +1,6 @@
 # Part 1, home screen: what the first run starts from
 
-Status: draft, not approved by Sab. The three sections match the `build-part` inputs `task`, `done_when` and `hints`. The whole plan is in `docs/workflow-bench-plan.md`.
+Status: draft, not approved by Sab. The two sections match the `build-part` inputs `task` and `hints`. The goals for `done_when` are in the review document, which no scout or builder gets. The whole plan is in `docs/workflow-bench-plan.md`.
 
 ## task
 
@@ -15,17 +15,6 @@ The home screen has three areas:
 A list of workflows shows what each one is for, its stages and its last result. It does not show a file path as the description. Each workflow needs a one-line description that the screen can read.
 
 "Design a new one" keeps what exists today until part 2 replaces it, and says so plainly. It must not look finished.
-
-Quality bar: meeting only the letter of `done_when` fails. A bare list of names and paths fails. Every screen tells a first-time user what they can do next and where it leads. Use real data.
-
-## done_when
-
-A person who has only `grok acpx` and one of these goals can reach it with no outside help:
-
-- Get a plan made for adding CSV export, and approve it.
-- Find out what ran last and whether it worked.
-- Take a workflow you already have and make your own version of it.
-- Talk to Claude, then get back to where you started.
 
 ## hints
 

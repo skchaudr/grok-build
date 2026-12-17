@@ -2,20 +2,16 @@
 
 Goal: in `grok-build`, change the interface that `grok acpx` opens, so that Sab can design a workflow, launch it, save it and use it again.
 
-Sab approved the five parts and their order on 2026-12-16. Each part goes through the `build-part` workflow as one run. Copy the steps into `task` and the "Done when" line into `done_when`.
+Sab approved the five parts and their order on 2026-12-16. Each part goes through the `build-part` workflow as one run. One part at a time: each part changes the code that the next scout reads. This file says what the product does, and scouts and builders get it. How we judge the result is in `docs/workflow-bench-review.md`, and no scout, builder or integrator gets that.
 
 The interface is in `crates/codegen/xai-grok-pager`. Sab's workflows are in `.pi/workflows` and `workflows`. The engine is the separate `pi-workflows` repository: use what it offers and do not change it.
 
-## Quality bar for every part
+## What every screen does
 
-Sab, 2026-12-16: do not be lazy, and do not prompt the agents to be lazy. His example is the current F5 list: it works, and it is a bad dashboard. It shows a name and a file path, and leaves the rest of the screen empty.
-
-- A screen that only meets the letter of the "Done when" line fails.
-- Each screen tells Sab what he can do next, and what each choice leads to.
-- Each row helps him choose. A file path is not a description.
-- Use the data that the pager already has. The run table in `piw`, the separate viewer, is the standard for density: status, steps, reruns, failures, each step's result, start time and duration.
-- The reviewer opens the real screen with Sab's real workflows and runs, at a normal and at a small terminal size. It reports what a person cannot work out from the screen.
-- Put this section in the task of every run.
+- It says what the person can do next, and where each choice leads.
+- Each row helps them choose: it says what a thing is for. A file path is not a description.
+- It uses the data that the pager already has. The run table in `piw`, the separate viewer, sets the density: status, steps, reruns, failures, each step's result, start time and duration.
+- It works at a normal and at a small terminal size.
 
 ## 1. Home screen
 
@@ -33,8 +29,6 @@ The layout is proposed, not approved yet.
 6. Esc goes back one step, and always ends here.
 
 Until part 2 exists, "Design a new workflow" opens the current form. The screen says so.
-
-Done when: `grok acpx` opens on this screen. Without help or a file path, Sab can tell what each path does, see what waits for him and what ran last, and reach a workflow to run or reuse. Sab can pick each of Grok, Claude and Grok Pi, have a real conversation, and return here.
 
 Leads, checked 2026-12-16 on sab-air:
 
@@ -61,8 +55,6 @@ Lead: `archive/workbench-stages-draft-2026-12-16.patch` contains uncompiled code
 4. Choose what comes next, including branches and going back.
 5. The screen marks anything that is missing.
 
-Done when: from `grok acpx`, Sab can name a workflow, add stages and connect them, and the screen marks what is missing.
-
 Lead: `workflow_design.rs` is last run's form. It only writes a prompt into the composer, which is the result to avoid.
 
 ## 3. Launch and save
@@ -72,16 +64,12 @@ Lead: `workflow_design.rs` is last run's form. It only writes a prompt into the 
 3. Enter launches it and opens the live run.
 4. Save it, and it appears on the home screen.
 
-Done when: from `grok acpx`, Sab can save the workflow from part 2, reopen it and launch it, without opening a file.
-
 ## 4. Reuse
 
 1. Make the current workflows joinable and able to pass work on.
 2. "Add a stage" also lists the saved workflows.
 3. Choose one and connect its exits to the next stages.
 4. Changing its settings saves a copy. The original stays as it is.
-
-Done when: from `grok acpx`, Sab can add an existing workflow as a stage in a new one, launch it, and the two pass work along without copied IDs.
 
 Lead: `evidence/workflow-blocks-2026-12-16/FINDINGS.md`.
 
@@ -90,5 +78,3 @@ Lead: `evidence/workflow-blocks-2026-12-16/FINDINGS.md`.
 1. Type the goal.
 2. An agent drafts the stages.
 3. The draft opens in the design screen, where Sab adjusts and launches it.
-
-Done when: Sab types a goal, and an agent's draft opens in the design screen, ready to adjust and launch.

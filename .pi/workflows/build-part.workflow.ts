@@ -1,5 +1,5 @@
 // @workflow-input task! text What to build, and how it should behave.
-// @workflow-input done_when! text What must be true when the work is done. The reviewer checks it in the running app.
+// @workflow-input done_when! text Goals for someone who has never seen the app, one per line that starts with "- ". Only the reviewers see them.
 // @workflow-input hints text Optional leads for the scout: files, symbols or ideas. Not limits.
 // @workflow-input target text Optional suggested file for the new code. The scout and builder may depart from it with a reason.
 // @workflow-input mini_builds! bool Must be true. Starting the run states that its builds and tests on the Mini are approved.
@@ -79,6 +79,8 @@ export default defineWorkflow<Input>({
   title: ({ input }) => "Build · " + (input as Input).task.split("\n")[0].slice(0, 50),
   input: parseWork,
   startAt: "start",
+  // Each goal takes five steps. A repeated problem stops the run long before this.
+  maxSteps: 300,
   includes: {
     scout: includeWorkflow(scout as any, {
       input: ({ input, outputs }: any) => scoutInput(input, outputs),
@@ -140,7 +142,7 @@ export default defineWorkflow<Input>({
     finish: compute({
       run: ({ outputs }) => {
         const { status, files, commit, pushed, error } = outputs.commit as Out;
-        const { observed, notes } = (outputs.verify as Out).output;
+        const { observed, notes, findings } = (outputs.verify as Out).output;
         const done = status === "pushed" || status === "nothing";
         return {
           outcome: done ? "done" : "not_committed",
@@ -152,6 +154,7 @@ export default defineWorkflow<Input>({
           ...(done ? {} : { left_changed: files }),
           observed,
           notes,
+          findings,
           open_decisions: OPEN_DECISIONS,
         };
       },

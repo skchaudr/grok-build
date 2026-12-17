@@ -39,6 +39,7 @@ exit 0
 `,
 );
 script("rsync", `echo "rsync $*" >> "$FAKE_DIR/log"\nexit 0\n`);
+script("rex", `echo "rex $*" >> "$FAKE_DIR/log"\nexit 0\n`);
 
 const { resolveWorkflowRef } = await import(piw + "/workflows/loader.js");
 const { compileWorkflowDefinition, compositionMetadata } = await import(piw + "/workflows/composition.js");
@@ -103,6 +104,8 @@ class Executor {
     const nodeId = request.contract.nodeId;
     this.requests.push({ nodeId, prompt: request.prompt });
     const queue = this.queues.get(nodeId) ?? [];
+    // A newcomer reaches the goal unless a test says otherwise.
+    if (!queue.length && nodeId === "verify/try") queue.push(reached);
     if (!queue.length) throw new Error("No scripted answer for " + nodeId);
     let answer = queue.shift();
     if (typeof answer === "function") answer = await answer(request);
@@ -128,6 +131,7 @@ const wire = (dir) => async () => {
   writeFileSync(join(dir, "src/lib.rs"), "mod row;\nmod list;\n");
   return { files: ["src/lib.rs"], controls: "Press l to list.", issues: "" };
 };
+const reached = { reached: true, steps: ["Started grok acpx. The list showed."], stuck: [], guessed: [] };
 const passed = { verdict: "pass", observed: "Ran the app and pressed l. The list showed.", notes: ["Colours are plain."] };
 const problem = (owner, summary, extra = {}) => ({
   verdict: "problem",
@@ -169,8 +173,8 @@ async function decide(ctx, waiting, choice, input) {
 const nodes = (state) => state.steps.map((s) => s.nodeId);
 
 test("the fake ssh and rsync are the ones this test runs, and the temporary HOME is in use", () => {
-  const found = execFileSync("sh", ["-c", "command -v ssh; command -v rsync"], { encoding: "utf8" }).trim().split("\n");
-  assert.deepEqual(found, [join(fake, "ssh"), join(fake, "rsync")]);
+  const found = execFileSync("sh", ["-c", "command -v ssh; command -v rsync; command -v rex"], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(found, [join(fake, "ssh"), join(fake, "rsync"), join(fake, "rex")]);
 });
 
 test("a task alone passes first time: placed, verified on the Mini, committed and pushed", async () => {
@@ -443,7 +447,7 @@ test("failed checks cannot pass: the reviewer may only diagnose", async () => {
   assert.match(ex.prompts("verify/review")[0], /Checks on the Mini \(build and targeted tests\): fail, stopped at "build"/);
   assert.match(ex.prompts("verify/review")[0], /error\[E0425\]/);
   assert.match(ex.prompts("verify/review")[0], /You may not edit it/);
-  assert.doesNotMatch(ex.prompts("verify/review")[0], /Run the built app on the Mini through Rex/);
+  assert.equal(ex.count("verify/try"), 1, "nobody tries an app that does not build");
   assert.equal(state.status, "completed", state.error);
   assert.equal(state.finalOutput.outcome, "done");
 });
@@ -510,7 +514,7 @@ test("the verify reviewer refuses bad answers before they reach the parent", asy
   const { nodes } = verifyFlow;
   const ctx = (status = "pass") => ({
     input: { earlier: [{ n: 1, owner: "build", stage: "build", summary: "x" }] },
-    outputs: { checks: { status } },
+    outputs: { checks: { status }, next: { results: [{ goal: "g", ...reached }] } },
   });
   const ok = problem("build", "bad");
   assert.equal(nodes.review.validate(ok, ctx()).route, "build");
@@ -528,8 +532,17 @@ test("the verify reviewer refuses bad answers before they reach the parent", asy
   assert.throws(() => nodes.review.validate({ verdict: "maybe", observed: "x" }, ctx()), /verdict/);
   // Notes are separate from the problem and never change the route.
   assert.equal(nodes.review.validate({ ...passed, notes: ["a", "b"] }, ctx()).route, "pass");
-  // The reviewer has no edit tools. Its only shell is Rex.
-  assert.deepEqual(nodes.review.allowedTools, ["Read", "Grep", "Glob", "Bash(rex:*)"]);
+  // A goal that nobody tried or reached cannot pass, whatever the review says.
+  const tried = (results) => ({ ...ctx(), outputs: { checks: { status: "pass" }, next: { results } } });
+  assert.throws(() => nodes.review.validate(passed, tried([])), /Nobody tried the app/);
+  assert.throws(() => nodes.review.validate(passed, tried([{ goal: "g", ...reached, reached: false }])), /not reached[^]*g/);
+  // The review can read source and cannot touch the app. The newcomer is the other way round.
+  assert.deepEqual(nodes.review.allowedTools, ["Read", "Grep", "Glob"]);
+  assert.deepEqual(nodes.try.allowedTools, [
+    "Bash(rex -S Mini-M1 send:*)", "Bash(rex -S Mini-M1 send-key:*)", "Bash(rex -S Mini-M1 capture:*)",
+  ]);
+  assert.throws(() => nodes.try.validate({ ...reached, reached: false }), /stuck must say/);
+  assert.throws(() => nodes.try.validate({ ...reached, steps: [] }), /steps must say/);
   assert.equal(nodes.review.model, "sonnet");
 });
 
@@ -541,7 +554,6 @@ test("the integrator has the model, tools and timeout of integrate-slices, and c
   project();
   const input = {
     task: "t",
-    done_when: "d",
     code: "/x/list.rs",
     suggested: "src/list.rs",
     wiring: ["a"],
@@ -581,6 +593,36 @@ test("the commit script names its files, never uses add -A and stays on main", (
   assert.match(script, /git commit -q -m 'm' -- 'a b\.rs'/);
   assert.doesNotMatch(script, /add (-A|\.|--all)|commit -a/);
   assert.match(script, /= main \]/);
+});
+
+test("each goal gets a new newcomer who sees only that goal, and no stage before them sees any goal", async () => {
+  const p = project();
+  const done_when = "A person with only the app can:\n\n- Find the GOAL-ONE rows.\n- Read the GOAL-TWO total.";
+  const ex = new Executor()
+    .on("scout/scout", found())
+    .on("build/build", { code: CODE })
+    .on("integrate/integrate", wire(p.dir), async () => ({ files: ["src/lib.rs"], controls: "SECRET-CONTROLS", issues: "" }))
+    .on("verify/try", reached, { reached: false, steps: ["Looked for a total."], stuck: ["No total on any screen."], guessed: [] },
+      reached, { ...reached, guessed: ["That l means list."] })
+    .on("verify/review", async (request) => {
+      assert.equal((await request.accept(passed)).ok, false, "a missed goal cannot pass");
+      return problem("integrate", "The total is not connected");
+    }, passed);
+  const { state } = await engineFor(ex).engine.run(compiled, { ...INPUT, task: "Add SECRET-TASK rows.", done_when });
+  assert.equal(state.status, "completed", state.error);
+  assert.equal(ex.count("verify/try"), 4, "two goals, then both again after the fix");
+  const tries = ex.prompts("verify/try");
+  assert.match(tries[0], /GOAL-ONE/);
+  assert.doesNotMatch(tries[0], /GOAL-TWO/);
+  assert.match(tries[1], /GOAL-TWO/);
+  for (const prompt of tries) assert.doesNotMatch(prompt, /SECRET|src\/|list\.rs|xai-grok|Press l|The total is not connected/);
+  for (const node of ["scout/scout", "build/build"]) assert.doesNotMatch(ex.prompts(node)[0], /GOAL-/);
+  assert.doesNotMatch(ex.prompts("integrate/integrate")[0], /GOAL-/);
+  // What a newcomer had to guess reaches the result, also on a pass.
+  assert.deepEqual(state.finalOutput.findings, [{ goal: "Read the GOAL-TWO total.", kind: "guessed", what: "That l means list." }]);
+  const log = readFileSync(join(process.env.FAKE_DIR, "log"), "utf8");
+  assert.match(log, /rex -S Mini-M1 new try-\S+-1 --cwd \/mini\/wt --env GB_PAGER=\/mini\/target\/release\/xai-grok-pager --env GB_GROK_ACPX_ACP=\/mini\/target\/release\/grok-acpx-acp/);
+  assert.match(log, /rex -S Mini-M1 kill try-\S+-2/);
 });
 
 test("the definition resolves with every exit the parent uses", () => {

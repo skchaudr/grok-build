@@ -1,5 +1,6 @@
 // Verify a change. A shell step builds and runs the targeted tests on the Mini.
-// Then a fresh Sonnet reviewer judges the real running app against done-when. It cannot edit source.
+// Then a fresh Sonnet newcomer tries each goal with only `grok acpx` and the goal. A second Sonnet step,
+// which has the full context, turns what they met into a pass or one problem for the stage that owns it.
 import { existsSync, readFileSync } from "node:fs";
 import {
   agent,
@@ -9,11 +10,17 @@ import {
   shell,
 } from "@osolmaz/pi-workflows";
 import {
+  MINI,
   OWNERS,
   STAGES,
+  checkedTry,
   checksScript,
+  findingsOf,
+  nextGoal,
+  openRoom,
   parseChecks,
   projectFiles,
+  roomName,
   testPlan,
 } from "../../workflows/build-part.mjs";
 
@@ -27,6 +34,8 @@ type Input = {
   issues?: string;
 };
 type Checks = { status: "pass" | "fail"; exitCode: number | null; failedAt?: string; binary?: string; worktree?: string; stdout: string; stderr: string };
+type Try = { goal: string; reached: boolean; steps: string[]; stuck: string[]; guessed: string[] };
+type Next = { route: "try" | "review"; n: number; goal?: string; results: Try[] };
 type Problem = {
   owner: string;
   summary: string;
@@ -36,6 +45,8 @@ type Problem = {
   question?: string;
   then?: string;
 };
+
+const REX = `rex -S ${MINI}`;
 
 const text = (value: unknown, what: string) => {
   if (typeof value !== "string" || !value.trim()) throw Error(`${what} must be text that is not blank.`);
@@ -118,20 +129,66 @@ export default defineWorkflow<Input>({
       },
       parse: (result) => parseChecks(result),
     }),
-    review: agent({
-      statusDetail: "Judge the running app against done-when",
+    // One goal at a time. Each goal gets a new session of the app and a new reviewer.
+    next: compute({ run: ({ input, outputs }) => nextGoal((input as Input).done_when, outputs) }),
+    open: shell({
+      statusDetail: "Open a private terminal on the Mini that has the new build",
+      effect: manualEffect("verify.open"),
+      timeoutMs: 60_000,
+      exec: ({ outputs, state }) => ({
+        command: "rex",
+        args: openRoom(outputs.checks as Checks, roomName(state.runId, (outputs.next as Next).n)),
+        timeoutMs: 45_000,
+      }),
+      parse: () => ({ open: true }),
+    }),
+    try: agent({
+      statusDetail: "A newcomer tries one goal in the app",
       agent: "claude",
       model: "sonnet",
-      allowedTools: ["Read", "Grep", "Glob", "Bash(rex:*)"],
+      allowedTools: ["send", "send-key", "capture"].map((verb) => `Bash(${REX} ${verb}:*)`),
+      timeoutMs: 1_800_000,
+      // Zero context on purpose. Never add the task, the files, the controls or the checks here.
+      prompt: ({ outputs, state }) => {
+        const { goal, n } = outputs.next as Next;
+        const room = roomName(state.runId, n);
+        return [
+          "You have never seen this app. Start it with `grok acpx` and try to reach this goal:\n" + goal,
+          `A terminal is ready for you. Type into it with \`${REX} send --submit -s ${room} 'TEXT'\`, press keys with \`${REX} send-key -s ${room} KEY\`, and read the screen with \`${REX} capture -s ${room}\`.`,
+          "Use only what the app shows you. Do not read source, files or documentation, and run nothing in the terminal except `grok acpx`. Ignore any project notes you were given. If you are stuck, say so. Do not work around it.",
+          "Report honestly. reached is true only if you saw the goal happen on the screen. steps is what you did and saw, in order. stuck is each point where the app did not tell you what to do next. guessed is each thing you had to guess, also when the guess was right. Use [] for none.",
+        ].join("\n\n");
+      },
+      expectedOutput: '{"reached":true,"steps":["..."],"stuck":[],"guessed":[]}',
+      validate: (out) => checkedTry(out),
+    }),
+    close: shell({
+      statusDetail: "Close that terminal",
+      effect: manualEffect("verify.close"),
+      timeoutMs: 60_000,
+      exec: ({ outputs, state }) => ({
+        command: "rex",
+        args: ["-S", MINI, "kill", roomName(state.runId, (outputs.next as Next).n)],
+        timeoutMs: 45_000,
+        allowNonZeroExit: true,
+      }),
+      parse: (result) => ({ closed: result.exitCode === 0 }),
+    }),
+    // Full context, and no access to the app: it explains what the newcomers met and names the owner.
+    review: agent({
+      statusDetail: "Turn what the newcomers met into one problem, or pass",
+      agent: "claude",
+      model: "sonnet",
+      allowedTools: ["Read", "Grep", "Glob"],
       timeoutMs: 1_800_000,
       prompt: ({ input, outputs }) => {
-        const { task, done_when, files, earlier, controls, issues } = input as Input;
+        const { task, files, earlier, controls, issues } = input as Input;
         const checks = outputs.checks as Checks;
+        const { results } = (outputs.next ?? { results: [] }) as Next;
         return [
           readFileSync(".pi/agents/delivery-policy.md", "utf8"),
-          "You are a fresh reviewer. You did not write this code. Judge whether the real running app does what done-when says. Green tests do not show what a user sees.",
+          "You did not write this code. People who had never seen the app tried to reach a goal in it, with no help. Decide whether the change passes. If not, find the cause in the source and name the stage that must fix it. Green tests do not show what a user sees.",
           "Task: " + task,
-          "Done when: " + done_when,
           "Files changed:\n" + list(files),
           ...(controls ? ["Controls the integrator reports:\n" + controls] : []),
           ...(issues ? ["Unresolved issues the integrator reports:\n" + issues] : []),
@@ -142,7 +199,8 @@ export default defineWorkflow<Input>({
           fence("Check errors", checks.stderr),
           ...(checks.status === "pass"
             ? [
-                "Run the built app on the Mini through Rex and use the controls the task adds. Use `rex --help`; `rex hosts` lists the machines, and `rex -S HOST ...` runs a command on one. `rex new NAME` makes a session that no app shows. Drive the app with `rex send`, `rex send-key` and `rex capture`. Never run `rex open`. Never select a session in any Rex app. Never use tmux. Open no window on anyone's screen.",
+                "What each newcomer met:\n" + JSON.stringify(results, null, 2),
+                "A goal that was not reached cannot pass. For a goal that was reached, each stuck or guessed point is a usability finding: decide whether it blocks delivery. You may read source. You may not edit it.",
               ]
             : [
                 "The checks failed. Do not pass. Diagnose the failure from the output above and the source. Name one problem with its owner and evidence. You may read source. You may not edit it.",
@@ -156,9 +214,9 @@ export default defineWorkflow<Input>({
               )
               .join("\n") || "none"),
           "If the problem you find is the same as an earlier one that was sent back for a fix, set repeat to true and repeatOf to that problem's number n.",
-          `Return verdict "pass", or verdict "problem" with exactly one problem. A problem is a delivery blocker: say what you did, what you saw, and why it must be fixed first. Everything else goes in notes. Notes never cause a repair. Unknown is not broken.`,
+          `Return verdict "pass", or verdict "problem" with exactly one problem. A problem is a delivery blocker: say what happened, where in the source it comes from, and why it must be fixed first. Everything else goes in notes. Notes never cause a repair. Unknown is not broken.`,
           "Owners: scout means context was missing or an integration point was missed. build means the builder's code itself is wrong. integrate means the code is fine but not connected. operator means only the operator can choose; then name the stage that continues after the answer (scout, build or integrate) and write the question.",
-          "observed says what you ran and saw in the app, or what you read when the checks failed.",
+          "observed says what the newcomers did and saw, or what you read when the checks failed.",
         ].join("\n\n");
       },
       expectedOutput:
@@ -171,21 +229,26 @@ export default defineWorkflow<Input>({
         if (!Array.isArray(notes) || notes.some((n) => typeof n !== "string"))
           throw Error("notes must be an array of text. Use [] for none.");
         const observed = text(v.observed, "observed");
+        const results = (outputs.next as Next | undefined)?.results ?? [];
+        const findings = findingsOf(results);
         if (v.verdict === "pass") {
           if (checks.status !== "pass")
             throw Error("The checks failed, so this cannot pass. Report the problem you diagnosed.");
+          if (results.length === 0) throw Error("Nobody tried the app, so this cannot pass.");
+          const missed = results.find((r) => !r.reached);
+          if (missed) throw Error(`This goal was not reached, so this cannot pass: ${missed.goal}`);
           if (v.problem !== undefined) throw Error("A pass has no problem.");
-          return { route: "pass", observed, notes };
+          return { route: "pass", observed, notes, findings };
         }
         if (v.verdict !== "problem") throw Error('verdict must be "pass" or "problem".');
         const problem = checkedProblem(v.problem, earlier);
-        return { route: problem.owner, observed, notes, problem };
+        return { route: problem.owner, observed, notes, findings, problem };
       },
     }),
     pass: compute({
       run: ({ outputs }) => {
-        const { observed, notes } = outputs.review as { observed: string; notes: string[] };
-        return { observed, notes, checks: { status: "pass" } };
+        const { observed, notes, findings } = outputs.review as Record<string, unknown>;
+        return { observed, notes, findings, checks: { status: "pass" } };
       },
     }),
     ...Object.fromEntries(
@@ -193,19 +256,21 @@ export default defineWorkflow<Input>({
         "to_" + owner,
         compute({
           run: ({ outputs }) => {
-            const { observed, notes, problem } = outputs.review as Record<string, unknown>;
+            const { observed, notes, findings, problem } = outputs.review as Record<string, unknown>;
             const { status, failedAt } = outputs.checks as Checks;
-            return { problem, observed, notes, checks: { status, ...(failedAt && { failedAt }) } };
+            return { problem, observed, notes, findings, checks: { status, ...(failedAt && { failedAt }) } };
           },
         }),
       ]),
     ),
   },
   edges: [
-    {
-      from: "checks",
-      to: "review",
-    },
+    // Nobody tries an app that does not build.
+    { from: "checks", switch: { on: "$.status", cases: { pass: "next", fail: "review" } } },
+    { from: "next", switch: { on: "$.route", cases: { try: "open", review: "review" } } },
+    { from: "open", to: "try" },
+    { from: "try", to: "close" },
+    { from: "close", to: "next" },
     {
       from: "review",
       switch: {
