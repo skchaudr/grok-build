@@ -19,7 +19,11 @@ Leads, checked 2026-12-16 on sab-air:
 
 - The pager already holds several agents at once: `crates/codegen/xai-grok-pager/src/app/agent_choice.rs`, filled from `--agent-choice NAME=CMD` or `[[agent_choice]]` in the config. Reuse it.
 - `~/.grok-hub/scripts/hub/gb` already starts it with several agents, for example `grok claude grok-pi acpx`. In that script `fork` is Grok (`grok agent stdio`). Several agents need a leader, which the script starts. `grok acpx` alone starts only the workflow driver.
-- Grok, Claude, Grok Pi and acpx each answered `initialize` and opened an empty session outside the pager. No message was sent. All four together in one pager is not tested.
+- Grok, Claude, Grok Pi and acpx each answered `initialize` and opened an empty session outside the pager. No message was sent.
+- All four also work together in one pager. Tested off-screen with the installed build: `gb fork claude grok-pi acpx`, then `/new` and the picker. Each opened its own session under one leader. F5 opened the Workflows list in each, and Esc closed it. No message was sent and no workflow was launched.
+- The picker is titled "Machine" and lists Grok as `fork`. Both names need to change for this screen.
+- Typing the first character on the welcome screen starts a session on the first agent without asking. Only `/new` opened the picker.
+- From the code, not tested: a Pi Workflows launch from F5 goes through the pager itself (`app/modals.rs`, `launch_piw`), not through the session's agent.
 - The existing picker always starts on the first agent. It does not remember the last one.
 - The F5 action is limited to the agent screen (`actions/defaults.rs`, `OpenWorkflows`).
 - acpx wording ("Steps" for "Subagents") is set once per launch, from the launch agent, not per session (`app/event_loop.rs`, near `ACPX_AGENT_NAME`).
