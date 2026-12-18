@@ -36,7 +36,7 @@ import {
   touchedNow,
   triage,
   verifyInput,
-} from "../../workflows/build-part.mjs";
+} from "./lib/build-part.mjs";
 import build from "./build-slice.workflow.ts";
 import integrate from "./integrate.workflow.ts";
 import scout from "./scout.workflow.ts";

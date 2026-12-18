@@ -202,7 +202,7 @@ pub fn preview(source: &str, width: usize) -> Vec<String> {
     match o.get("edges").map(|v| (v, literal_body(v, b'['))) {
         Some((_, Some(list))) => {
             for item in split_top(list) {
-                match object_body(item).map(Obj::new).and_then(|e| parse_edge(&e)) {
+                match parse_edge_item(item) {
                     Some(edge) => edges.push(edge),
                     None => unread += 1,
                 }
@@ -522,8 +522,15 @@ fn parse_step(id: String, expr: &str) -> Step {
         ..Default::default()
     };
     let mut body = object_body(expr);
+    let mut human = false;
     if body.is_none() {
         match call_parts(expr) {
+            // PIW's operator gate: a checkpoint built by its own helper.
+            Some((callee, args)) if callee == "humanDecision" => {
+                body = split_top(args).first().copied().and_then(object_body);
+                step.kind = Some("checkpoint".to_string());
+                human = true;
+            }
             Some((callee, args)) if NODE_KINDS.contains(&callee.as_str()) => {
                 body = split_top(args).first().copied().and_then(object_body);
                 if body.is_none() {
@@ -628,7 +635,7 @@ fn parse_step(id: String, expr: &str) -> Step {
         step.facts.push(timeout_label(timeout));
     }
     if kind == "checkpoint" {
-        step.gate = Some(if o.get("humanDecision").is_some() {
+        step.gate = Some(if human || o.get("humanDecision").is_some() {
             "verified human decision"
         } else {
             "waits for input"
@@ -641,6 +648,41 @@ fn parse_step(id: String, expr: &str) -> Step {
         ));
     }
     step
+}
+
+/// An entry of the `edges` array: an edge literal, or PIW's `humanDecisionEdge({from, cases})`.
+fn parse_edge_item(item: &str) -> Option<Edge> {
+    if let Some(body) = object_body(item) {
+        return parse_edge(&Obj::new(body));
+    }
+    let (callee, args) = call_parts(item)?;
+    if callee != "humanDecisionEdge" {
+        return None;
+    }
+    let e = Obj::new(object_body(split_top(args).first()?)?);
+    let Field::Static(from) = e.text("from") else {
+        return None;
+    };
+    if !e.spreads().is_empty() {
+        return None;
+    }
+    let cases = Obj::new(object_body(e.get("cases")?)?);
+    let mut targets = Vec::new();
+    let mut parts = Vec::new();
+    for case in &cases.props {
+        match string_lit(case.value) {
+            Some(target) if !case.spread => {
+                parts.push(format!("{} → {target}", case.key));
+                targets.push(target);
+            }
+            _ => parts.push(format!("{} → ?", case.key)),
+        }
+    }
+    Some(Edge {
+        from,
+        text: format!("→ on choice: {}", parts.join(", ")),
+        targets,
+    })
 }
 
 fn parse_edge(e: &Obj<'_>) -> Option<Edge> {
@@ -1243,4 +1285,37 @@ fn find_definitions(src: &str) -> Vec<(usize, usize)> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview;
+
+    #[test]
+    fn human_decision_gate_and_its_branches_are_listed() {
+        let source = r#"
+            export default defineWorkflow({
+              name: "gated",
+              startAt: "ask",
+              nodes: {
+                ask: humanDecision({ audience: "operator", choices, request: () => q() }),
+                ship: compute({ run: () => 1 }),
+                halt: compute({ run: () => 0 }),
+              },
+              edges: [
+                humanDecisionEdge({
+                  from: "ask",
+                  choices,
+                  cases: { approve: "ship", cancel: "halt" },
+                }),
+              ],
+            });
+        "#;
+        let text = preview(source, 120).join("\n");
+        assert!(text.contains("verified human decision"), "{text}");
+        assert!(text.contains("approve → ship"), "{text}");
+        assert!(text.contains("cancel → halt"), "{text}");
+        assert!(!text.contains("built by humanDecision"), "{text}");
+        assert!(!text.contains("could not be read statically"), "{text}");
+    }
 }

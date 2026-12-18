@@ -2524,7 +2524,7 @@ fn node_state_color(state: NodeState, theme: &Theme) -> Color {
     }
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }

@@ -985,9 +985,9 @@ impl AcpxModalState {
             Update::Unchanged => {}
             Update::Changed => changed = true,
             Update::Replaced(gate) => {
-                let run_id = flow.run_id().to_string();
                 let request = decision_request_for(&m, &gate);
-                self.decision = Some(DecisionFlow::new(run_id, gate, request));
+                let next = DecisionFlow::replacing(flow, gate, request);
+                self.decision = Some(next);
                 self.notice = Some(ModalNotice::warning(
                     "a new question is waiting on this run".to_string(),
                 ));
@@ -2000,24 +2000,11 @@ pub(super) fn wrap_display_line(text: &str, max_width: usize) -> Vec<String> {
     if max_width == 0 || text.is_empty() {
         return vec![String::new()];
     }
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut cur_w = 0usize;
-    for ch in text.chars() {
-        let mut utf8 = [0u8; 4];
-        let ch_str = ch.encode_utf8(&mut utf8);
-        let w = ch_str.width();
-        if cur_w > 0 && cur_w + w > max_width {
-            out.push(std::mem::take(&mut current));
-            cur_w = 0;
-        }
-        current.push(ch);
-        cur_w += w;
+    let mut rows = detail::wrap(text, max_width);
+    if rows.is_empty() {
+        rows.push(String::new());
     }
-    if !current.is_empty() || out.is_empty() {
-        out.push(current);
-    }
-    out
+    rows
 }
 
 fn build_waiting_group_preview_lines(label: &str, count: usize) -> Vec<PreviewLine> {
@@ -2445,20 +2432,144 @@ fn waiting_step_question(run: &Run, extra_question: Option<&str>) -> Option<Stri
 }
 
 fn completed_result_lines(run: &Run) -> Vec<String> {
-    const MAX_RESULT_LINES: usize = 3;
     for step in run.steps.iter().rev() {
-        let lines = extract_plain_value_lines(&step.output, MAX_RESULT_LINES);
+        let lines = result_value_lines(&step.output);
         if !lines.is_empty() {
             return lines;
         }
         if let Some(raw) = step.raw_text.as_deref() {
-            let lines = non_empty_trimmed_lines(raw, MAX_RESULT_LINES);
+            let lines = result_text_lines(raw, MAX_RESULT_FIELD_LINES);
             if !lines.is_empty() {
                 return lines;
             }
         }
     }
     Vec::new()
+}
+
+const MAX_RESULT_LINES: usize = 24;
+const MAX_RESULT_FIELD_LINES: usize = 8;
+
+/// Byte offsets where an inline numbered list ("1. a 2. b", "1) a 2) b", "(1) a (2) b") starts each item.
+/// Only a run counting up from 1 with at least two items is a list, so versions and decimals stay in place.
+fn inline_item_starts(line: &str) -> Vec<usize> {
+    let find = |number: usize, from: usize| -> Option<usize> {
+        let markers = [format!("({number}) "), format!("{number}. "), format!("{number}) ")];
+        markers
+            .iter()
+            .flat_map(|marker| {
+                line[from..]
+                    .match_indices(marker.as_str())
+                    .map(move |(at, _)| from + at)
+            })
+            .filter(|at| line[..*at].chars().next_back().is_none_or(char::is_whitespace))
+            .min()
+    };
+    let mut starts = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find(starts.len() + 1, from) {
+        starts.push(at);
+        from = at + 1;
+    }
+    if starts.len() < 2 {
+        starts.clear();
+    }
+    starts
+}
+
+/// The non-blank lines of `text`, with each item of an inline numbered list on its own line.
+fn result_text_lines(text: &str, max_lines: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in non_empty_trimmed_lines(text, max_lines) {
+        let mut from = 0;
+        for at in inline_item_starts(&line).into_iter().chain([line.len()]) {
+            let piece = line[from..at].trim_end();
+            if !piece.trim().is_empty() {
+                out.push(piece.to_string());
+            }
+            from = at;
+        }
+    }
+    out.truncate(max_lines);
+    out
+}
+
+fn result_field_lines(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::String(s) => result_text_lines(s, MAX_RESULT_FIELD_LINES),
+        serde_json::Value::Bool(b) => vec![b.to_string()],
+        serde_json::Value::Number(n) => vec![n.to_string()],
+        serde_json::Value::Array(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(s) => {
+                        let text = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                        (!text.is_empty()).then_some(text)
+                    }
+                    serde_json::Value::Bool(b) => Some(b.to_string()),
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .take(MAX_RESULT_FIELD_LINES)
+                .collect();
+            if items.len() < 2 {
+                items
+            } else {
+                items.into_iter().map(|item| format!("• {item}")).collect()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A step's output as preview lines: the headline text first, then each further field as `key: value`, or as its
+/// own blank-separated section when it has several lines or items.
+fn result_value_lines(value: &serde_json::Value) -> Vec<String> {
+    let serde_json::Value::Object(map) = value else {
+        return result_field_lines(value);
+    };
+    let headline = ["summary", "result", "message", "text", "answer", "output"]
+        .into_iter()
+        .find_map(|key| {
+            let lines = result_text_lines(map.get(key)?.as_str()?, MAX_RESULT_FIELD_LINES);
+            (!lines.is_empty()).then_some((key, lines))
+        });
+    let (headline_key, mut out) = match headline {
+        Some((key, lines)) => (Some(key), lines),
+        None => (None, Vec::new()),
+    };
+    let mut keys: Vec<&String> = map
+        .keys()
+        .filter(|key| match headline_key {
+            Some(_) => matches!(key.as_str(), "controls" | "issues" | "evidence"),
+            None => true,
+        })
+        .collect();
+    keys.sort();
+    let mut after_section = out.len() > 1;
+    for key in keys {
+        let lines = result_field_lines(&map[key]);
+        let section = lines.len() > 1;
+        if lines.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && (section || after_section) {
+            out.push(String::new());
+        }
+        if section {
+            out.push(format!("{key}:"));
+            out.extend(lines.into_iter().map(|line| format!("  {line}")));
+        } else {
+            out.push(format!("{key}: {}", lines[0]));
+        }
+        after_section = section;
+    }
+    if out.len() > MAX_RESULT_LINES {
+        out.truncate(MAX_RESULT_LINES - 1);
+        out.push("…".to_string());
+    }
+    out
 }
 
 fn extract_plain_value_lines(value: &serde_json::Value, max_lines: usize) -> Vec<String> {
@@ -4708,5 +4819,67 @@ mod decision_flow_tests {
         assert!(text.contains("Question · gate"), "{text}");
         assert!(text.contains("Ship it?"), "{text}");
         assert!(text.contains("Why?"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod preview_format_tests {
+    use super::{result_value_lines, wrap_display_line};
+    use serde_json::json;
+
+    #[test]
+    fn preview_rows_break_between_words() {
+        assert_eq!(
+            wrap_display_line("review the integration carefully", 14),
+            ["review the", "integration", "carefully"]
+        );
+        assert_eq!(wrap_display_line("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap_display_line("", 10), [""]);
+    }
+
+    #[test]
+    fn result_fields_become_separate_sections() {
+        let output = json!({
+            "files": ["a.rs", "b.rs"],
+            "controls": "1. Press d to read. 2. Press 2 to reply. 3. Enter to review.",
+            "issues": "none",
+        });
+        assert_eq!(
+            result_value_lines(&output),
+            [
+                "controls:",
+                "  1. Press d to read.",
+                "  2. Press 2 to reply.",
+                "  3. Enter to review.",
+                "",
+                "files:",
+                "  • a.rs",
+                "  • b.rs",
+                "",
+                "issues: none",
+            ]
+        );
+    }
+
+    #[test]
+    fn summary_stays_first_and_evidence_follows() {
+        let output = json!({
+            "summary": "Shipped.",
+            "evidence": ["12 tests passed", "built clean"],
+            "internal": "not shown",
+        });
+        assert_eq!(
+            result_value_lines(&output),
+            ["Shipped.", "", "evidence:", "  • 12 tests passed", "  • built clean"]
+        );
+    }
+
+    #[test]
+    fn versions_and_a_lone_number_are_not_split() {
+        let output = json!("Upgraded to 1. 5 line change, see v2.1) notes");
+        assert_eq!(
+            result_value_lines(&output),
+            ["Upgraded to 1. 5 line change, see v2.1) notes"]
+        );
     }
 }

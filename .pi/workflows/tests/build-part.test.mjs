@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const piw = join(here, "../../pi-workflows/dist");
+const piw = join(here, "../../../../pi-workflows/dist");
 const policy = readFileSync(join(here, "../.pi/agents/delivery-policy.md"), "utf8");
 const root = mkdtempSync(join(tmpdir(), "build-part-test-"));
 const fake = join(root, "fake-bin");
@@ -47,13 +47,13 @@ const { WorkflowEngine } = await import(piw + "/workflows/engine.js");
 const { WorkflowRunStore } = await import(piw + "/workflows/store.js");
 const { HumanDecisionStore } = await import(piw + "/workflows/human-decision.js");
 const { recordWorkflowSubmission, requestForAttempt } = await import(piw + "/workflows/requests.js");
-const part = await import("./build-part.mjs");
+const part = await import("../lib/build-part.mjs");
 
 const load = async (name) => (await resolveWorkflowRef(name, { cwd: process.cwd() })).definition;
 const definition = await load("build-part");
 const verifyFlow = await load("verify");
 const integrateFlow = await load("integrate");
-const oldIntegrate = await load(join(here, "integrate-slices.workflow.ts"));
+const oldIntegrate = await load(join(here, "../integrate-slices.workflow.ts"));
 const compiled = compileWorkflowDefinition(definition);
 const outsideCwd = process.cwd();
 after(() => {

@@ -101,6 +101,15 @@ function proseChange(label: string, before: unknown, after: unknown): Field[] {
   return [{ label, value: `${show(from)} → ${show(to)}` }];
 }
 
+/** An omitted tool list is "not specified" and an empty one is "no tools": moving between them is a change. */
+function permissionChange(before: unknown, after: unknown): Field[] {
+  if (Array.isArray(before) && Array.isArray(after)) return setChange("permissions", before, after);
+  if (!Array.isArray(before) && !Array.isArray(after)) return [];
+  const show = (value: unknown) =>
+    Array.isArray(value) ? entries(value).join(", ") || "(no tools)" : UNSET;
+  return [{ label: "permissions", value: `${show(before)} → ${show(after)}` }];
+}
+
 /** Lists are compared as sets: reordering or repeating entries is not a change. */
 function setChange(label: string, before: unknown, after: unknown): Field[] {
   const from = entries(before);
@@ -123,8 +132,9 @@ function diffSlice(before: PlanSlice, after: PlanSlice): Field[] {
     ...scalarChange("owner (agent)", before.agent, after.agent),
     ...scalarChange("owner (builder)", before.builder, after.builder),
     ...scalarChange("model", before.model, after.model),
-    ...setChange("permissions", before.allowedTools, after.allowedTools),
+    ...permissionChange(before.allowedTools, after.allowedTools),
     ...scalarChange("verification", before.verifyCmd, after.verifyCmd),
+    ...proseChange("commit message", before.commitMessage, after.commitMessage),
   ];
 }
 

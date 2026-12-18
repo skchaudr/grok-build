@@ -19,6 +19,10 @@ pub const DEFAULT_MAX_LENGTH: usize = 4_000;
 const GUTTER: &str = "│ ";
 const GUTTER_WIDTH: usize = 2;
 const TAB_DISPLAY: &str = "    ";
+/// Stands in for a grapheme that has no width of its own, so it stays visible and the cursor can rest on it.
+const ZERO_WIDTH_DISPLAY: &str = "\u{fffd}";
+/// Stands in for a grapheme wider than the whole row.
+const TOO_WIDE_DISPLAY: &str = "…";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionEditorPhase {
@@ -195,58 +199,78 @@ impl DecisionEditor {
     fn handle_edit_key(&mut self, key: KeyEvent) -> DecisionEditorOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let ctrl_only = ctrl && !alt;
         match key.code {
             KeyCode::Esc => return self.cancel(),
-            KeyCode::Char('c') if ctrl_only => return self.cancel(),
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
-                self.insert_str("\n")
+            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.insert_str("\n");
             }
             KeyCode::Enter => return self.review(),
-            KeyCode::Char('j') if ctrl_only => self.insert_str("\n"),
-            KeyCode::Char('a') if ctrl_only => self.cursor = self.line_start(),
-            KeyCode::Char('e') if ctrl_only => self.cursor = self.line_end(),
-            KeyCode::Char('h') if ctrl_only => self.delete_back(),
-            KeyCode::Char('w') if ctrl_only => self.delete_word_back(),
-            KeyCode::Char('u') if ctrl_only => {
-                let start = self.line_start();
-                self.delete_range(start, self.cursor);
-            }
-            KeyCode::Char('k') if ctrl_only => {
-                let end = self.line_end();
-                self.delete_range(self.cursor, end);
-            }
-            // Plain or shifted characters, and AltGr ones (reported as Ctrl+Alt), are text.
-            KeyCode::Char(c) if ctrl == alt && !c.is_control() => {
-                let mut buf = [0u8; 4];
-                self.insert_str(c.encode_utf8(&mut buf));
-            }
-            KeyCode::Backspace => self.delete_back(),
-            KeyCode::Delete => {
-                let end = self.next_boundary();
-                self.delete_range(self.cursor, end);
-            }
-            KeyCode::Left => self.cursor = self.prev_boundary(),
-            KeyCode::Right => self.cursor = self.next_boundary(),
-            KeyCode::Up => self.move_vertical(true),
-            KeyCode::Down => self.move_vertical(false),
-            KeyCode::Home => self.cursor = self.line_start(),
-            KeyCode::End => self.cursor = self.line_end(),
+            KeyCode::Char(c) => return self.handle_char(c, key.modifiers),
+            KeyCode::Backspace if ctrl || alt => self.delete(self.prev_word(), self.cursor),
+            KeyCode::Backspace => self.delete(self.prev_grapheme(), self.cursor),
+            KeyCode::Delete if ctrl || alt => self.delete(self.cursor, self.next_word()),
+            KeyCode::Delete => self.delete(self.cursor, self.next_grapheme()),
+            KeyCode::Left if ctrl || alt => self.cursor = self.prev_word(),
+            KeyCode::Left => self.cursor = self.prev_grapheme(),
+            KeyCode::Right if ctrl || alt => self.cursor = self.next_word(),
+            KeyCode::Right => self.cursor = self.next_grapheme(),
+            KeyCode::Up => self.move_up(),
+            KeyCode::Down => self.move_down(),
+            KeyCode::Home if ctrl => self.cursor = 0,
+            KeyCode::Home => self.cursor = self.line_start(self.cursor),
+            KeyCode::End if ctrl => self.cursor = self.text.len(),
+            KeyCode::End => self.cursor = self.line_end(self.cursor),
             _ => return DecisionEditorOutcome::Ignored,
         }
         DecisionEditorOutcome::Changed
     }
 
+    fn handle_char(&mut self, c: char, modifiers: KeyModifiers) -> DecisionEditorOutcome {
+        if modifiers.intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META) {
+            return DecisionEditorOutcome::Ignored;
+        }
+        let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+        let alt = modifiers.contains(KeyModifiers::ALT);
+        match (ctrl, alt) {
+            (true, false) => match c.to_ascii_lowercase() {
+                'c' => return self.cancel(),
+                'a' => self.cursor = self.line_start(self.cursor),
+                'e' => self.cursor = self.line_end(self.cursor),
+                // Many terminals send Ctrl+H for Backspace and Ctrl+J for a modified Enter.
+                'h' => self.delete(self.prev_grapheme(), self.cursor),
+                'j' => self.insert_str("\n"),
+                'k' => self.delete(self.cursor, self.line_end(self.cursor)),
+                'u' => self.delete(self.line_start(self.cursor), self.cursor),
+                'w' => self.delete(self.prev_word(), self.cursor),
+                _ => return DecisionEditorOutcome::Ignored,
+            },
+            (false, true) => match c.to_ascii_lowercase() {
+                'b' => self.cursor = self.prev_word(),
+                'f' => self.cursor = self.next_word(),
+                _ => return DecisionEditorOutcome::Ignored,
+            },
+            // Ctrl+Alt together is how AltGr characters such as `@` arrive on some layouts.
+            _ => match c {
+                '\n' | '\r' => self.insert_str("\n"),
+                '\t' => self.insert_str("\t"),
+                c if c.is_control() => return DecisionEditorOutcome::Ignored,
+                c => self.insert_str(c.encode_utf8(&mut [0; 4])),
+            },
+        }
+        DecisionEditorOutcome::Changed
+    }
+
     fn handle_review_key(&mut self, key: KeyEvent) -> DecisionEditorOutcome {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
         match key.code {
-            KeyCode::Enter => self.confirm(),
-            KeyCode::Char('c') if ctrl => self.cancel(),
-            KeyCode::Esc | KeyCode::Char('e') => self.edit(),
+            KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => self.cancel(),
+            // Esc keeps the typed text: it returns to editing, where a second Esc cancels.
+            KeyCode::Esc => self.edit(),
+            // A held Enter that opened the review must not also confirm it.
+            KeyCode::Enter if key.modifiers.is_empty() && key.kind == KeyEventKind::Press => {
+                self.confirm()
+            }
+            KeyCode::Char('e' | 'E') if plain => self.edit(),
             _ => DecisionEditorOutcome::Ignored,
         }
     }
@@ -257,7 +281,8 @@ impl DecisionEditor {
         self.error = None;
     }
 
-    fn delete_range(&mut self, start: usize, end: usize) {
+    /// Remove the bytes from `start` to `end` and leave the cursor at `start`.
+    fn delete(&mut self, start: usize, end: usize) {
         if start < end {
             self.text.replace_range(start..end, "");
             self.cursor = start;
@@ -265,207 +290,325 @@ impl DecisionEditor {
         }
     }
 
-    fn delete_back(&mut self) {
-        let start = self.prev_boundary();
-        self.delete_range(start, self.cursor);
+    fn line_start(&self, at: usize) -> usize {
+        self.text[..at].rfind('\n').map_or(0, |i| i + 1)
     }
 
-    fn delete_word_back(&mut self) {
-        let word_end = self.text[..self.cursor].trim_end();
-        let start = word_end
+    fn line_end(&self, at: usize) -> usize {
+        self.text[at..].find('\n').map_or(self.text.len(), |i| at + i)
+    }
+
+    fn prev_grapheme(&self) -> usize {
+        let start = self.line_start(self.cursor);
+        if self.cursor == start {
+            // Step over the newline before this line, if there is one.
+            return start.saturating_sub(1);
+        }
+        self.text[start..self.line_end(self.cursor)]
+            .grapheme_indices(true)
+            .map(|(i, _)| start + i)
+            .take_while(|at| *at < self.cursor)
+            .last()
+            .unwrap_or(start)
+    }
+
+    fn next_grapheme(&self) -> usize {
+        let end = self.line_end(self.cursor);
+        if self.cursor == end {
+            return (end + 1).min(self.text.len());
+        }
+        let start = self.line_start(self.cursor);
+        self.text[start..end]
+            .grapheme_indices(true)
+            .map(|(i, g)| start + i + g.len())
+            .find(|at| *at > self.cursor)
+            .unwrap_or(end)
+    }
+
+    fn prev_word(&self) -> usize {
+        self.text[..self.cursor]
+            .trim_end()
             .char_indices()
             .rev()
             .find(|(_, c)| c.is_whitespace())
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        self.delete_range(start, self.cursor);
+            .map_or(0, |(i, c)| i + c.len_utf8())
     }
 
-    /// The start of the grapheme before the cursor.
-    fn prev_boundary(&self) -> usize {
-        self.text[..self.cursor]
-            .grapheme_indices(true)
-            .next_back()
-            .map_or(0, |(i, _)| i)
+    fn next_word(&self) -> usize {
+        let tail = &self.text[self.cursor..];
+        let word = tail.len() - tail.trim_start().len();
+        let end = tail[word..]
+            .find(char::is_whitespace)
+            .map_or(tail.len(), |i| word + i);
+        self.cursor + end
     }
 
-    /// The end of the grapheme at the cursor.
-    fn next_boundary(&self) -> usize {
-        self.text[self.cursor..]
-            .graphemes(true)
-            .next()
-            .map_or(self.cursor, |g| self.cursor + g.len())
-    }
-
-    fn line_start(&self) -> usize {
-        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
-    }
-
-    fn line_end(&self) -> usize {
-        self.text[self.cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |i| self.cursor + i)
-    }
-
-    /// Move to the same display column on the previous or next logical line.
-    fn move_vertical(&mut self, up: bool) {
-        let line_start = self.line_start();
-        let column = text_width(&self.text[line_start..self.cursor]);
-        let (start, end) = if up {
-            if line_start == 0 {
-                return;
-            }
-            let end = line_start - 1;
-            (self.text[..end].rfind('\n').map_or(0, |i| i + 1), end)
+    /// To the same column of the line above, or to the start of the text from the first line.
+    fn move_up(&mut self) {
+        let start = self.line_start(self.cursor);
+        self.cursor = if start == 0 {
+            0
         } else {
-            let line_end = self.line_end();
-            if line_end == self.text.len() {
-                return;
-            }
-            let start = line_end + 1;
-            let end = self.text[start..]
-                .find('\n')
-                .map_or(self.text.len(), |i| start + i);
-            (start, end)
+            self.at_column(self.line_start(start - 1), self.cursor_column())
         };
+    }
+
+    /// To the same column of the line below, or to the end of the text from the last line.
+    fn move_down(&mut self) {
+        let end = self.line_end(self.cursor);
+        self.cursor = if end == self.text.len() {
+            end
+        } else {
+            self.at_column(end + 1, self.cursor_column())
+        };
+    }
+
+    fn cursor_column(&self) -> usize {
+        self.text[self.line_start(self.cursor)..self.cursor]
+            .graphemes(true)
+            .map(|g| display_grapheme(g, usize::MAX).1)
+            .sum()
+    }
+
+    /// The byte offset at display column `column`, or the end, of the line starting at `start`.
+    fn at_column(&self, start: usize, column: usize) -> usize {
+        let mut at = start;
         let mut used = 0;
-        let mut position = start;
-        for (i, g) in self.text[start..end].grapheme_indices(true) {
-            let w = grapheme_width(g);
-            if used + w > column {
+        for g in self.text[start..self.line_end(start)].graphemes(true) {
+            used += display_grapheme(g, usize::MAX).1;
+            if used > column {
                 break;
             }
-            used += w;
-            position = start + i + g.len();
+            at += g.len();
         }
-        self.cursor = position;
+        at
     }
 
     fn layout(&self, width: u16) -> (Vec<Line<'static>>, Option<usize>) {
-        let width = (width as usize).max(GUTTER_WIDTH + 1);
+        let width = usize::from(width);
+        if width == 0 {
+            return (Vec::new(), None);
+        }
         let editing = self.phase == DecisionEditorPhase::Editing;
         let dim = Style::default().add_modifier(Modifier::DIM);
         let red = Style::default().fg(Color::Red);
-        let mut lines: Vec<Line<'static>> = Vec::new();
 
-        let prompt_style = Style::default().add_modifier(Modifier::BOLD);
-        for row in wrap_plain(&self.prompt, width) {
-            lines.push(Line::from(Span::styled(row, prompt_style)));
-        }
-        if !editing {
-            lines.push(Line::from(Span::styled("Review your reply:", dim)));
-        }
+        let mut lines = Vec::new();
+        push_wrapped(
+            &mut lines,
+            &self.prompt,
+            width,
+            Style::default().add_modifier(Modifier::BOLD),
+        );
 
-        let (rows, cursor_row) = self.body_rows(width - GUTTER_WIDTH, editing);
+        // Drop the gutter when it would not leave room for a double-width character.
+        let gutter = width >= GUTTER_WIDTH + 2;
+        let text_width = if gutter { width - GUTTER_WIDTH } else { width };
+        let (rows, cursor_row) = self.text_rows(text_width, editing);
         let cursor_line = cursor_row.map(|row| lines.len() + row);
-        for mut spans in rows {
-            spans.insert(0, Span::styled(GUTTER, dim));
-            lines.push(Line::from(spans));
-        }
+        lines.extend(rows.into_iter().map(|row| row.into_line(gutter)));
 
-        let len = self.utf16_len();
-        let in_bounds = len >= self.min_length && len <= self.max_length;
-        lines.push(Line::from(Span::styled(
-            format!("{len}/{}", self.max_length),
-            if in_bounds { dim } else { red },
-        )));
         if let Some(error) = &self.error {
-            for row in wrap_plain(error, width) {
-                lines.push(Line::from(Span::styled(row, red)));
-            }
+            push_wrapped(&mut lines, error, width, red);
         }
-        let hint = if editing {
-            "Enter review · Ctrl+J newline · Esc cancel"
+        let len = self.utf16_len();
+        let mut status = format!("{len}/{} characters", self.max_length);
+        if len < self.min_length && self.min_length > 1 {
+            status.push_str(&format!(" (at least {})", self.min_length));
+        }
+        let status_style = if len > self.max_length { red } else { dim };
+        push_wrapped(&mut lines, &status, width, status_style);
+        let hints = if editing {
+            "Enter review · Shift+Enter or Ctrl+J new line · Esc cancel"
         } else {
             "Enter send · Esc edit · Ctrl+C cancel"
         };
-        for row in wrap_plain(hint, width) {
-            lines.push(Line::from(Span::styled(row, dim)));
-        }
+        push_wrapped(&mut lines, hints, width, dim);
         (lines, cursor_line)
     }
 
-    /// The text wrapped to `avail` columns, with the cursor reversed, and the row the cursor is on.
-    fn body_rows(
-        &self,
-        avail: usize,
-        show_cursor: bool,
-    ) -> (Vec<Vec<Span<'static>>>, Option<usize>) {
-        let cursor_style = Style::default().add_modifier(Modifier::REVERSED);
-        let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+    /// The text wrapped to `width` columns, and the row holding the cursor when it is shown.
+    fn text_rows(&self, width: usize, show_cursor: bool) -> (Vec<TextRow>, Option<usize>) {
+        let mut rows = Vec::new();
         let mut cursor_row = None;
         let mut offset = 0;
         for line in self.text.split('\n') {
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            let mut plain = String::new();
-            let mut used = 0;
-            for (i, g) in line.grapheme_indices(true) {
-                let shown = if g == "\t" { TAB_DISPLAY } else { g };
-                let w = grapheme_width(g);
-                if used > 0 && used + w > avail {
-                    flush_plain(&mut plain, &mut spans);
-                    rows.push(std::mem::take(&mut spans));
-                    used = 0;
+            let mut row = TextRow::default();
+            for g in line.graphemes(true) {
+                let (shown, shown_width) = display_grapheme(g, width);
+                if row.width + shown_width > width {
+                    rows.push(std::mem::take(&mut row));
                 }
-                let start = offset + i;
-                if show_cursor && start <= self.cursor && self.cursor < start + g.len() {
-                    flush_plain(&mut plain, &mut spans);
-                    spans.push(Span::styled(shown.to_string(), cursor_style));
+                let end = offset + g.len();
+                let under_cursor = show_cursor && (offset..end).contains(&self.cursor);
+                if under_cursor {
                     cursor_row = Some(rows.len());
-                } else {
-                    plain.push_str(shown);
                 }
-                used += w;
+                row.push(shown, shown_width, under_cursor);
+                offset = end;
             }
-            if show_cursor && self.cursor == offset + line.len() {
-                flush_plain(&mut plain, &mut spans);
-                if used > 0 && used + 1 > avail {
-                    rows.push(std::mem::take(&mut spans));
+            if show_cursor && self.cursor == offset {
+                // The cursor sits after the last character and needs a cell of its own.
+                if row.width + 1 > width {
+                    rows.push(std::mem::take(&mut row));
                 }
-                spans.push(Span::styled(" ", cursor_style));
                 cursor_row = Some(rows.len());
+                row.push(" ", 1, true);
             }
-            flush_plain(&mut plain, &mut spans);
-            rows.push(spans);
-            offset += line.len() + 1;
+            rows.push(row);
+            // Step over the newline.
+            offset += 1;
         }
         (rows, cursor_row)
     }
 }
 
-fn flush_plain(plain: &mut String, spans: &mut Vec<Span<'static>>) {
-    if !plain.is_empty() {
-        spans.push(Span::raw(std::mem::take(plain)));
+/// One display row of the text, split around the cursor cell.
+#[derive(Default)]
+struct TextRow {
+    before: String,
+    cursor: Option<String>,
+    after: String,
+    width: usize,
+}
+
+impl TextRow {
+    fn push(&mut self, shown: &str, width: usize, under_cursor: bool) {
+        if under_cursor {
+            self.cursor = Some(shown.to_string());
+        } else if self.cursor.is_some() {
+            self.after.push_str(shown);
+        } else {
+            self.before.push_str(shown);
+        }
+        self.width += width;
+    }
+
+    fn into_line(self, gutter: bool) -> Line<'static> {
+        let mut spans = Vec::new();
+        if gutter {
+            spans.push(Span::styled(GUTTER, Style::default().add_modifier(Modifier::DIM)));
+        }
+        if !self.before.is_empty() {
+            spans.push(Span::raw(self.before));
+        }
+        if let Some(cursor) = self.cursor {
+            spans.push(Span::styled(
+                cursor,
+                Style::default().add_modifier(Modifier::REVERSED),
+            ));
+        }
+        if !self.after.is_empty() {
+            spans.push(Span::raw(self.after));
+        }
+        Line::from(spans)
     }
 }
 
-fn grapheme_width(g: &str) -> usize {
+/// What to draw for one grapheme in a row of `max_width` (at least 1) columns, and its width in columns.
+fn display_grapheme(g: &str, max_width: usize) -> (&str, usize) {
     if g == "\t" {
-        TAB_DISPLAY.len()
-    } else {
-        g.width()
+        let width = TAB_DISPLAY.len().min(max_width);
+        return (&TAB_DISPLAY[..width], width);
+    }
+    match g.width() {
+        0 => (ZERO_WIDTH_DISPLAY, 1),
+        width if width > max_width => (TOO_WIDE_DISPLAY, 1),
+        width => (g, width),
     }
 }
 
-fn text_width(s: &str) -> usize {
-    s.graphemes(true).map(grapheme_width).sum()
+fn push_wrapped(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style: Style) {
+    lines.extend(
+        wrap_words(text, width)
+            .into_iter()
+            .map(|row| Line::from(Span::styled(row, style))),
+    );
 }
 
-/// Hard-wrap at grapheme boundaries to `width` columns, keeping explicit newlines.
-fn wrap_plain(s: &str, width: usize) -> Vec<String> {
+/// Wrap at whitespace, keeping line breaks; a word longer than a row is split between graphemes.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
-    for line in s.split('\n') {
+    for paragraph in text.trim().lines() {
         let mut row = String::new();
         let mut used = 0;
-        for g in line.graphemes(true) {
-            let w = grapheme_width(g);
-            if used > 0 && used + w > width {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
+        for word in paragraph.split_whitespace() {
+            let word: String = word.chars().filter(|c| !c.is_control()).collect();
+            if word.is_empty() {
+                continue;
             }
-            row.push_str(if g == "\t" { TAB_DISPLAY } else { g });
-            used += w;
+            if used > 0 {
+                if used + 1 + word.width() <= width {
+                    row.push(' ');
+                    used += 1;
+                } else {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+            }
+            for g in word.graphemes(true) {
+                let (shown, shown_width) = display_grapheme(g, width);
+                if used + shown_width > width {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                row.push_str(shown);
+                used += shown_width;
+            }
         }
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(editor: &mut DecisionEditor, code: KeyCode, modifiers: KeyModifiers) -> DecisionEditorOutcome {
+        editor.handle_key(KeyEvent::new(code, modifiers))
+    }
+
+    fn reviewing(text: &str) -> DecisionEditor {
+        let mut editor = DecisionEditor::new("Why?", 1, 20).unwrap();
+        editor.handle_paste(text);
+        press(&mut editor, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(editor.phase(), DecisionEditorPhase::Review);
+        editor
+    }
+
+    #[test]
+    fn escape_in_review_keeps_the_text_and_ctrl_c_cancels() {
+        let mut editor = reviewing("keep me");
+        assert_eq!(press(&mut editor, KeyCode::Esc, KeyModifiers::NONE), DecisionEditorOutcome::Changed);
+        assert_eq!((editor.phase(), editor.text()), (DecisionEditorPhase::Editing, "keep me"));
+        assert_eq!(press(&mut editor, KeyCode::Char('c'), KeyModifiers::CONTROL), DecisionEditorOutcome::Cancelled);
+        let mut editor = reviewing("x");
+        assert_eq!(press(&mut editor, KeyCode::Char('c'), KeyModifiers::CONTROL), DecisionEditorOutcome::Cancelled);
+    }
+
+    #[test]
+    fn a_held_enter_does_not_confirm_the_review() {
+        let mut editor = reviewing("ship");
+        let repeat = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert_eq!(editor.handle_key(repeat), DecisionEditorOutcome::Ignored);
+        assert_eq!(
+            press(&mut editor, KeyCode::Enter, KeyModifiers::NONE),
+            DecisionEditorOutcome::Confirmed("ship".to_string())
+        );
+    }
+
+    #[test]
+    fn bounds_count_utf16_units_and_whitespace_is_preserved() {
+        let mut editor = DecisionEditor::new("Why?", 1, 3).unwrap();
+        editor.handle_paste("\u{1f600}\u{1f600}");
+        press(&mut editor, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(editor.phase(), DecisionEditorPhase::Editing);
+        assert!(editor.error().is_some());
+        let mut editor = reviewing("  a\n b ");
+        assert_eq!(
+            press(&mut editor, KeyCode::Enter, KeyModifiers::NONE),
+            DecisionEditorOutcome::Confirmed("  a\n b ".to_string())
+        );
+    }
 }

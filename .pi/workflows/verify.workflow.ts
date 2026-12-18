@@ -22,7 +22,7 @@ import {
   projectFiles,
   roomName,
   testPlan,
-} from "../../workflows/build-part.mjs";
+} from "./lib/build-part.mjs";
 
 type Earlier = { n: number; owner: string; stage: string; summary: string; answer?: string };
 type Input = {

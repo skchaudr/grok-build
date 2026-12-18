@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { roots, slices } from "./briefs.mjs";
-import { query } from "./gortex.mjs";
+import { roots, slices } from "../lib/briefs.mjs";
+import { query } from "../lib/gortex.mjs";
 
 const loader = await import(
   pathToFileURL(resolve("../pi-workflows/dist/workflows/loader.js")).href
@@ -47,7 +47,7 @@ test("each scout can select any source under a declared alias, without mutable t
       "Read",
       "Grep",
       "Glob",
-      "Bash(node workflows/lookup.mjs:*)",
+      "Bash(node .pi/workflows/lib/lookup.mjs:*)",
     ]);
     const prompt = node.prompt({
       outputs: { index: { [id]: { matches: [{ file: "another.rs" }] } } },

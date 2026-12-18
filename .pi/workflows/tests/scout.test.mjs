@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveWorkflowRef } from "../../pi-workflows/dist/workflows/loader.js";
+import { resolveWorkflowRef } from "../../../../pi-workflows/dist/workflows/loader.js";
 
 const home = mkdtempSync(join(tmpdir(), "scout-test-"));
 process.env.HOME = home;

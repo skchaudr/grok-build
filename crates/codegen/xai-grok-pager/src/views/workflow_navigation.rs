@@ -12,6 +12,9 @@
 /// Maximum number of locations kept on the return stack.
 pub const MAX_DEPTH: usize = 16;
 
+// Eviction keeps the root and drops the entry above it, so both must exist.
+const _: () = assert!(MAX_DEPTH >= 2);
+
 /// A workflow surface, keyed by stable workflow name (or path) and run ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {

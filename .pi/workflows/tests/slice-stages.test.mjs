@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveWorkflowRef } from "../../pi-workflows/dist/workflows/loader.js";
-import { compileWorkflowDefinition, compositionMetadata } from "../../pi-workflows/dist/workflows/composition.js";
-import { slices } from "./briefs.mjs";
-import { workbench } from "./workbench.mjs";
+import { resolveWorkflowRef } from "../../../../pi-workflows/dist/workflows/loader.js";
+import { compileWorkflowDefinition, compositionMetadata } from "../../../../pi-workflows/dist/workflows/composition.js";
+import { slices } from "../lib/briefs.mjs";
+import { workbench } from "../lib/workbench.mjs";
 const load = async (name) => (await resolveWorkflowRef(name, { cwd: process.cwd() })).definition;
 test("each individual scout uses the intended brief and validation", async () => {
   const flow = await load("scout-slice");
@@ -62,7 +62,7 @@ test("the builder may say the code belongs elsewhere, and build-slice has a buil
 test("integrator is a separate tool-using stage with named areas", async () => {
   const {
     nodes: { integrate },
-  } = await load("./workflows/integrate-slices.workflow.ts");
+  } = await load("integrate-slices");
   assert.equal(integrate.model, "sonnet");
   assert.ok(integrate.allowedTools.includes("Edit"));
   assert.throws(() => integrate.prompt({ input: { area: "unknown" } }), /Choose/);

@@ -72,6 +72,9 @@ pub(super) struct DecisionFlow {
     banner: Option<String>,
     stale: Option<String>,
     sending: bool,
+    /// This question replaced one the user was in the middle of answering. Keys already on their way were meant
+    /// for the old question, so nothing but Esc is taken until the user acknowledges the new one.
+    held: bool,
 }
 
 impl DecisionFlow {
@@ -90,7 +93,19 @@ impl DecisionFlow {
             banner: None,
             stale,
             sending: false,
+            held: false,
         }
+    }
+
+    /// The flow for `gate`, which replaced the question `previous` was showing. A reply that was being typed or
+    /// confirmed holds the new flow until Esc, so its remaining keys cannot choose or send anything here.
+    pub(super) fn replacing(previous: &Self, gate: PiwGate, request: DecisionRequest) -> Self {
+        let mut flow = Self::new(previous.run_id.clone(), gate, request);
+        if previous.held || !matches!(previous.stage, Stage::Browse) {
+            flow.held = true;
+            flow.banner = Some(HELD_MESSAGE.to_string());
+        }
+        flow
     }
 
     pub(super) fn run_id(&self) -> &str {
@@ -199,6 +214,9 @@ impl DecisionFlow {
 
     /// Enter the confirm step (plain choice) or the editor (choice with a text input) for choice `index`.
     pub(super) fn begin_choice(&mut self, index: usize) {
+        if self.held {
+            return;
+        }
         self.banner = None;
         if self.sending {
             return;
@@ -257,6 +275,14 @@ impl DecisionFlow {
         if key.kind == KeyEventKind::Release {
             return FlowOutcome::Unchanged;
         }
+        if self.held {
+            if key.code != KeyCode::Esc {
+                return FlowOutcome::Unchanged;
+            }
+            self.held = false;
+            self.banner = None;
+            return FlowOutcome::Changed;
+        }
         if self.sending {
             return if key.code == KeyCode::Esc {
                 FlowOutcome::Close
@@ -297,7 +323,8 @@ impl DecisionFlow {
                 }
             }
             Stage::Confirm { key: choice_key } => match key.code {
-                KeyCode::Enter => {
+                // A held Enter that opened this step must not also send it.
+                KeyCode::Enter if key.kind == KeyEventKind::Press => {
                     self.stage = Stage::Confirm {
                         key: choice_key.clone(),
                     };
@@ -611,6 +638,9 @@ impl DecisionFlow {
     }
 }
 
+const HELD_MESSAGE: &str =
+    "The question changed while you were replying. Nothing was sent. Press Esc to answer the new question.";
+
 fn stale_message(request: &DecisionRequest) -> Option<String> {
     match request {
         DecisionRequest::Stale(message) => Some(message.clone()),
@@ -834,6 +864,40 @@ mod tests {
             fresh.update(Some(&gate("req-2")), ready("Second question")),
             Update::Replaced(gate("req-2"))
         );
+    }
+
+    #[test]
+    fn a_question_that_replaces_a_reply_in_progress_takes_nothing_until_esc() {
+        let mut old = flow();
+        old.handle_key(&key(KeyCode::Char('2')));
+        type_text(&mut old, "fix ");
+        let mut next =
+            DecisionFlow::replacing(&old, gate("req-2"), ready("Second question"));
+        // The rest of the reply, "1" and Enter included, must not choose or confirm anything.
+        type_text(&mut next, "1");
+        assert_eq!(next.handle_key(&key(KeyCode::Enter)), FlowOutcome::Unchanged);
+        assert_eq!(next.handle_key(&key(KeyCode::Enter)), FlowOutcome::Unchanged);
+        assert_eq!(next.stage_name(), "browse");
+        assert!(!next.is_sending());
+
+        assert_eq!(next.handle_key(&key(KeyCode::Esc)), FlowOutcome::Changed);
+        next.handle_key(&key(KeyCode::Char('1')));
+        assert_eq!(next.stage_name(), "confirm");
+
+        // Someone only reading is not held.
+        let mut browsing = DecisionFlow::replacing(&flow(), gate("req-2"), ready("Second"));
+        browsing.handle_key(&key(KeyCode::Char('1')));
+        assert_eq!(browsing.stage_name(), "confirm");
+    }
+
+    #[test]
+    fn a_held_enter_does_not_send_a_plain_choice() {
+        let mut flow = flow();
+        flow.handle_key(&key(KeyCode::Char('1')));
+        let repeat =
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert_eq!(flow.handle_key(&repeat), FlowOutcome::Unchanged);
+        assert!(!flow.is_sending());
     }
 
     #[test]

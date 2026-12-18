@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assemble, save, validate } from "./packets.mjs";
+import { assemble, save, validate } from "../lib/packets.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scouts-"));
 const src = path.join(dir, "src");

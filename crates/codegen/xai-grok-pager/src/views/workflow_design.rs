@@ -61,10 +61,7 @@ impl WorkflowDraft {
     pub fn new(name: &str, source: Option<&Path>, intent: &str) -> Result<Self, String> {
         let name = name.trim();
         validate_workflow_name(name)?;
-        let intent = clean_field(intent);
-        if intent.is_empty() {
-            return Err("Describe what the workflow should do".to_string());
-        }
+        let intent = clean_intent(intent)?;
         let mode = match source {
             None => DesignMode::New,
             Some(path) => {
@@ -88,29 +85,30 @@ impl WorkflowDraft {
         })
     }
 
-    /// Project-relative file the workflow lives in.
+    /// File the approved design would be written to: the source itself for a revision,
+    /// otherwise the project-relative path for the new name.
     pub fn target_path(&self) -> PathBuf {
-        workflow_relative_path(&self.name)
+        match (self.mode, &self.source) {
+            (DesignMode::Revise, Some(source)) => source.clone(),
+            _ => workflow_relative_path(&self.name),
+        }
     }
 
     /// Renders the draft as the prompt for the main agent. Fields are re-validated
     /// because they are public and may have been edited since construction.
     pub fn prompt(&self) -> Result<String, String> {
         validate_workflow_name(&self.name)?;
-        let intent = clean_field(&self.intent);
-        if intent.is_empty() {
-            return Err("Describe what the workflow should do".to_string());
-        }
+        let intent = clean_intent(&self.intent)?;
         let source = match (&self.source, self.mode) {
             (None, DesignMode::New) => None,
             (Some(_), DesignMode::New) => {
                 return Err("A new workflow cannot have a source file".to_string());
             }
-            (None, _) => {
-                return Err(format!(
-                    "A {} needs a source workflow file",
-                    self.mode.label()
-                ));
+            (None, DesignMode::Revise) => {
+                return Err("A revision needs a source workflow file".to_string());
+            }
+            (None, DesignMode::Duplicate) => {
+                return Err("A duplicate needs a source workflow file".to_string());
             }
             (Some(path), mode) => {
                 let source_name = source_workflow_name(path)?;
@@ -121,7 +119,7 @@ impl WorkflowDraft {
                             self.name
                         ));
                     }
-                    DesignMode::Duplicate if source_name == self.name => {
+                    DesignMode::Duplicate if source_name.eq_ignore_ascii_case(&self.name) => {
                         return Err(format!(
                             "A duplicate needs a new name: {} is the source's name",
                             self.name
@@ -132,7 +130,11 @@ impl WorkflowDraft {
                 Some(path.display().to_string())
             }
         };
-        let target = format!("{WORKFLOW_DIR}/{}{WORKFLOW_SUFFIX}", self.name);
+        // A revision stays in the file it came from, wherever that is.
+        let target = match (self.mode, &source) {
+            (DesignMode::Revise, Some(source)) => source.clone(),
+            _ => format!("{WORKFLOW_DIR}/{}{WORKFLOW_SUFFIX}", self.name),
+        };
 
         let mut out = String::new();
         match (self.mode, &source) {
@@ -154,12 +156,12 @@ impl WorkflowDraft {
              unspecified are open questions.\n",
         );
 
-        push_section(&mut out, "Intent", &intent);
-        push_section(&mut out, "Inputs", &self.inputs);
-        push_section(&mut out, "Model policy", &self.model_policy);
-        push_section(&mut out, "Tool policy", &self.tool_policy);
-        push_section(&mut out, "Outputs", &self.outputs);
-        push_section(&mut out, "Review gates", &self.review_gates);
+        push_section(&mut out, "Intent", &intent)?;
+        push_section(&mut out, "Inputs", &self.inputs)?;
+        push_section(&mut out, "Model policy", &self.model_policy)?;
+        push_section(&mut out, "Tool policy", &self.tool_policy)?;
+        push_section(&mut out, "Outputs", &self.outputs)?;
+        push_section(&mut out, "Review gates", &self.review_gates)?;
 
         out.push_str("\n## Before writing anything\n");
         out.push_str(
@@ -185,9 +187,16 @@ impl WorkflowDraft {
         out.push_str(&format!(
             "- Read one or two existing files in {WORKFLOW_DIR} and follow their conventions.\n"
         ));
-        out.push_str(
-            "- Ask me about every unspecified section that changes the design; do not guess.\n",
-        );
+        if self.mode == DesignMode::New {
+            out.push_str(
+                "- Ask me about every unspecified section that changes the design; do not guess.\n",
+            );
+        } else {
+            out.push_str(
+                "- For an unspecified section, keep what the source does. Ask me if the intent \
+                 changes it; do not guess.\n",
+            );
+        }
 
         out.push_str("\n## What a valid workflow needs\n");
         out.push_str(&format!(
@@ -221,7 +230,7 @@ impl WorkflowDraft {
                 out.push_str("3. The proposed change as a diff against the current file.\n");
             }
             DesignMode::Duplicate => {
-                out.push_str("3. The complete proposed file and what differs from the source.\n")
+                out.push_str("3. The complete proposed file and what differs from the source.\n");
             }
             DesignMode::New => out.push_str("3. The complete proposed file.\n"),
         }
@@ -264,6 +273,9 @@ pub fn validate_workflow_name(name: &str) -> Result<(), String> {
             "Workflow name cannot end with a hyphen or contain consecutive hyphens".to_string(),
         );
     }
+    if is_reserved_device_name(name) {
+        return Err(format!("Workflow name {name} is reserved on Windows"));
+    }
     Ok(())
 }
 
@@ -294,41 +306,79 @@ pub fn source_workflow_name(source: &Path) -> Result<String, String> {
 }
 
 /// Overwrite guard for the integrator, which supplies the workflow names it found on
-/// disk. A new or duplicated workflow must not take an existing name; a revision must
-/// target one that exists.
+/// disk. A new or duplicated workflow must not take an existing name, ignoring case
+/// because macOS and Windows file systems usually do; a revision must target a name
+/// that exists exactly.
 pub fn check_overwrite<S: AsRef<str>>(
     mode: DesignMode,
     name: &str,
     existing: &[S],
 ) -> Result<(), String> {
-    let exists = existing.iter().any(|known| known.as_ref() == name);
-    match (mode, exists) {
-        (DesignMode::New | DesignMode::Duplicate, true) => Err(format!(
-            "A workflow named {name} already exists; pick another name or revise it"
-        )),
-        (DesignMode::Revise, false) => Err(format!("No workflow named {name} to revise")),
-        _ => Ok(()),
+    match mode {
+        DesignMode::New | DesignMode::Duplicate => {
+            match existing
+                .iter()
+                .map(AsRef::as_ref)
+                .find(|known| known.eq_ignore_ascii_case(name))
+            {
+                Some(known) => Err(format!(
+                    "A workflow named {known} already exists; pick another name or revise it"
+                )),
+                None => Ok(()),
+            }
+        }
+        DesignMode::Revise => {
+            if existing.iter().any(|known| known.as_ref() == name) {
+                Ok(())
+            } else {
+                Err(format!("No workflow named {name} to revise"))
+            }
+        }
     }
 }
 
-fn push_section(out: &mut String, heading: &str, body: &str) {
-    let body = clean_field(body);
+/// Windows resolves these to devices even when an extension follows.
+fn is_reserved_device_name(name: &str) -> bool {
+    if matches!(name, "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    name.strip_prefix("com")
+        .or_else(|| name.strip_prefix("lpt"))
+        .is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'9']))
+}
+
+fn push_section(out: &mut String, heading: &str, body: &str) -> Result<(), String> {
+    let body = clean_field(heading, body)?;
     out.push_str("\n## ");
     out.push_str(heading);
     out.push('\n');
     out.push_str(if body.is_empty() { UNSPECIFIED } else { &body });
     out.push('\n');
+    Ok(())
 }
 
-/// Trims, drops control characters other than newline and tab, and bounds the length.
-fn clean_field(text: &str) -> String {
+fn clean_intent(text: &str) -> Result<String, String> {
+    let intent = clean_field("Intent", text)?;
+    if intent.is_empty() {
+        return Err("Describe what the workflow should do".to_string());
+    }
+    Ok(intent)
+}
+
+/// Normalizes line endings, drops control characters other than newline and tab, and
+/// trims. Overlong text is an error rather than a silent cut, so no instruction is lost.
+fn clean_field(label: &str, text: &str) -> Result<String, String> {
     let cleaned: String = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
         .chars()
         .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
         .collect();
     let trimmed = cleaned.trim();
-    match trimmed.char_indices().nth(MAX_FIELD_CHARS) {
-        Some((end, _)) => trimmed[..end].trim_end().to_string(),
-        None => trimmed.to_string(),
+    if trimmed.chars().count() > MAX_FIELD_CHARS {
+        return Err(format!(
+            "{label} is longer than {MAX_FIELD_CHARS} characters; shorten it"
+        ));
     }
+    Ok(trimmed.to_string())
 }

@@ -7,11 +7,13 @@
 //! short dim note; raw JSON is never dumped.
 
 use std::borrow::Cow;
+use std::iter::Peekable;
+use std::str::Chars;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 use crate::render::line_utils::is_unsafe_display_char;
 use crate::theme::Theme;
@@ -24,7 +26,12 @@ const MAX_BLOCKS: usize = 256;
 const MAX_ITEMS: usize = 256;
 /// Per-string cap. Above the server's 16k limit because the integrator may inline
 /// resolved artifacts.
-const MAX_TEXT_CHARS: usize = 64_000;
+const MAX_TEXT_CHARS: usize = 256_000;
+/// Line budget, applied to the presentation and to the choices separately so a huge
+/// artifact can never push the choices out.
+const MAX_LINES: usize = 20_000;
+/// Bound on nested `{"$escaped": ...}` sentinels.
+const MAX_ESCAPE_DEPTH: usize = 8;
 
 /// Render a resolved decision: summary, ordered presentation blocks, then the keyed
 /// choices with any text requirement.
@@ -42,22 +49,45 @@ pub fn decision_lines(
         width,
         theme,
         tight: false,
+        limit: MAX_LINES,
+        clipped: false,
     };
-    render_presentation(&mut out, &unwrap_escaped(presentation));
-    render_choices(&mut out, &unwrap_escaped(choices));
+    render_presentation(&mut out, &resolve(presentation));
+    out.next_budget();
+    render_choices(&mut out, &resolve(choices));
+    out.next_budget();
     out.lines
 }
 
-/// Contracts sometimes carry the object as a JSON-encoded string.
-fn unwrap_escaped(value: &Value) -> Cow<'_, Value> {
-    if let Value::String(raw) = value {
-        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-            if parsed.is_object() {
-                return Cow::Owned(parsed);
-            }
-        }
+/// Contracts sometimes wrap a value in `{"$escaped": ...}` sentinels.
+fn unwrap_escaped(mut value: &Value) -> &Value {
+    for _ in 0..MAX_ESCAPE_DEPTH {
+        let Some(inner) = value
+            .as_object()
+            .filter(|obj| obj.len() == 1)
+            .and_then(|obj| obj.get("$escaped"))
+        else {
+            break;
+        };
+        value = inner;
     }
-    Cow::Borrowed(value)
+    value
+}
+
+/// Unwrap sentinels, and parse the object when it arrives as a JSON-encoded string.
+fn resolve(value: &Value) -> Cow<'_, Value> {
+    let value = unwrap_escaped(value);
+    let parsed = value
+        .as_str()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    match parsed.as_ref().map(unwrap_escaped) {
+        Some(inner) if inner.is_object() => Cow::Owned(inner.clone()),
+        _ => Cow::Borrowed(value),
+    }
+}
+
+fn field<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
+    value.get(key).map(unwrap_escaped)
 }
 
 struct Out<'a> {
@@ -66,9 +96,32 @@ struct Out<'a> {
     theme: &'a Theme,
     /// Set after a section rule so the next block sits directly under it.
     tight: bool,
+    /// `lines` never grows past this; see `next_budget`.
+    limit: usize,
+    /// Set once a line was dropped because of `limit`.
+    clipped: bool,
 }
 
 impl Out<'_> {
+    fn push(&mut self, line: Line<'static>) {
+        if self.lines.len() >= self.limit {
+            self.clipped = true;
+        } else {
+            self.lines.push(line);
+        }
+    }
+
+    /// Say so if the part just rendered was cut, then open a fresh line budget.
+    fn next_budget(&mut self) {
+        self.limit = self.lines.len() + MAX_LINES;
+        if self.clipped {
+            self.clipped = false;
+            self.tight = false;
+            self.blank();
+            self.note("… content truncated");
+        }
+    }
+
     /// Separator between blocks: never leading, never doubled.
     fn blank(&mut self) {
         if self.tight {
@@ -77,7 +130,7 @@ impl Out<'_> {
         }
         let last_is_blank = self.lines.last().is_none_or(|l| l.spans.is_empty());
         if !last_is_blank {
-            self.lines.push(Line::default());
+            self.push(Line::default());
         }
     }
 
@@ -98,13 +151,16 @@ impl Out<'_> {
         let indent = if indent * 2 > self.width { 0 } else { indent };
         let body_w = self.width - indent;
         for src_line in text.split('\n') {
+            if self.clipped {
+                return;
+            }
             for row in wrap_words(src_line, body_w) {
                 let mut spans = Vec::with_capacity(2);
                 if indent > 0 {
                     spans.push(Span::raw(" ".repeat(indent)));
                 }
                 spans.push(Span::styled(row, style));
-                self.lines.push(Line::from(spans));
+                self.push(Line::from(spans));
             }
         }
     }
@@ -114,24 +170,25 @@ impl Out<'_> {
     fn hanging(&mut self, prefix: &str, prefix_style: Style, text: &str, style: Style) {
         let indent = display_width(prefix);
         if indent == 0 || indent * 2 > self.width {
-            for row in hard_wrap(prefix.trim_end(), self.width) {
-                self.lines.push(Line::from(Span::styled(row, prefix_style)));
-            }
+            self.text(prefix.trim_end(), prefix_style);
             self.indented(self.nest(), text, style);
             return;
         }
         let body_w = self.width - indent;
-        let rows = text
-            .split('\n')
-            .flat_map(|src_line| wrap_words(src_line, body_w));
-        for (idx, row) in rows.enumerate() {
-            let lead = if idx == 0 {
-                Span::styled(prefix.to_string(), prefix_style)
-            } else {
-                Span::raw(" ".repeat(indent))
-            };
-            self.lines
-                .push(Line::from(vec![lead, Span::styled(row, style)]));
+        let mut first = true;
+        for src_line in text.split('\n') {
+            if self.clipped {
+                return;
+            }
+            for row in wrap_words(src_line, body_w) {
+                let lead = if first {
+                    Span::styled(prefix.to_string(), prefix_style)
+                } else {
+                    Span::raw(" ".repeat(indent))
+                };
+                first = false;
+                self.push(Line::from(vec![lead, Span::styled(row, style)]));
+            }
         }
     }
 
@@ -140,22 +197,18 @@ impl Out<'_> {
         self.blank();
         let prefix = "── ";
         let used = display_width(prefix) + display_width(title) + 1;
+        let rule_style = Style::default().fg(self.theme.gray_dim);
+        let title_style = Style::default()
+            .fg(self.theme.gray)
+            .add_modifier(Modifier::BOLD);
         if used > self.width {
-            let style = Style::default()
-                .fg(self.theme.gray)
-                .add_modifier(Modifier::BOLD);
-            self.text(title, style);
+            self.text(title, title_style);
         } else {
             let trail = "─".repeat(self.width - used);
-            self.lines.push(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(self.theme.gray_dim)),
-                Span::styled(
-                    format!("{title} "),
-                    Style::default()
-                        .fg(self.theme.gray)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(trail, Style::default().fg(self.theme.gray_dim)),
+            self.push(Line::from(vec![
+                Span::styled(prefix, rule_style),
+                Span::styled(format!("{title} "), title_style),
+                Span::styled(trail, rule_style),
             ]));
         }
         self.tight = true;
@@ -164,58 +217,64 @@ impl Out<'_> {
     fn preformatted(&mut self, text: &str) {
         let gutter = if self.width >= 8 { "│ " } else { "" };
         let body_w = self.width - display_width(gutter);
+        let gutter_style = Style::default().fg(self.theme.gray_dim);
         let style = Style::default().fg(self.theme.md_code);
         for src_line in text.split('\n') {
+            if self.clipped {
+                return;
+            }
             for row in hard_wrap(src_line, body_w) {
                 let mut spans = Vec::with_capacity(2);
                 if !gutter.is_empty() {
-                    spans.push(Span::styled(
-                        gutter,
-                        Style::default().fg(self.theme.gray_dim),
-                    ));
+                    spans.push(Span::styled(gutter, gutter_style));
                 }
                 spans.push(Span::styled(row, style));
-                self.lines.push(Line::from(spans));
+                self.push(Line::from(spans));
             }
         }
     }
 }
 
 fn render_presentation(out: &mut Out<'_>, presentation: &Value) {
-    let Some(obj) = presentation.as_object() else {
+    if !presentation.is_object() {
         out.note("decision presentation unavailable");
         return;
-    };
-    if obj
-        .get("schema")
-        .is_some_and(|s| s.as_str() != Some(PRESENTATION_SCHEMA))
-    {
+    }
+    if field(presentation, "schema").is_some_and(|s| s.as_str() != Some(PRESENTATION_SCHEMA)) {
         out.note("unrecognized presentation schema; showing what can be read");
     }
 
-    let summary = display_text(obj.get("summary"), true);
-    if let Some(summary) = &summary {
-        let style = Style::default()
-            .fg(out.theme.text_primary)
-            .add_modifier(Modifier::BOLD);
-        out.text(summary, style);
-    }
+    let summary = display_text(field(presentation, "summary"), true);
+    let blocks = match field(presentation, "blocks") {
+        Some(Value::Array(blocks)) => Some(blocks.as_slice()),
+        Some(Value::Null) | None => Some(&[][..]),
+        Some(_) => None,
+    };
 
-    let blocks = match obj.get("blocks") {
-        Some(Value::Array(blocks)) => blocks.as_slice(),
-        Some(Value::Null) | None => &[],
-        Some(_) => {
-            out.blank();
-            out.note("[malformed blocks]");
+    match &summary {
+        Some(summary) => {
+            let style = Style::default()
+                .fg(out.theme.text_primary)
+                .add_modifier(Modifier::BOLD);
+            out.text(summary, style);
+        }
+        None if blocks.is_some_and(|b| b.is_empty()) => {
+            out.note("no presentation content");
             return;
         }
-    };
-    if summary.is_none() && blocks.is_empty() {
-        out.note("no presentation content");
-        return;
+        None => out.note("[summary unavailable]"),
     }
+
+    let Some(blocks) = blocks else {
+        out.blank();
+        out.note("[malformed blocks]");
+        return;
+    };
     for block in blocks.iter().take(MAX_BLOCKS) {
-        render_block(out, block);
+        if out.clipped {
+            return;
+        }
+        render_block(out, unwrap_escaped(block));
     }
     if blocks.len() > MAX_BLOCKS {
         out.blank();
@@ -224,13 +283,13 @@ fn render_presentation(out: &mut Out<'_>, presentation: &Value) {
 }
 
 fn render_block(out: &mut Out<'_>, block: &Value) {
-    let kind = block.get("kind").and_then(Value::as_str).unwrap_or("");
+    let kind = field(block, "kind").and_then(Value::as_str).unwrap_or("");
     match kind {
-        "section" => match display_text(block.get("title"), false) {
+        "section" => match display_text(field(block, "title"), false) {
             Some(title) => out.section(&title),
             None => malformed(out, kind),
         },
-        "paragraph" => match display_text(block.get("text"), true) {
+        "paragraph" => match display_text(field(block, "text"), true) {
             Some(text) => {
                 out.blank();
                 let style = Style::default().fg(out.theme.md_text);
@@ -238,7 +297,7 @@ fn render_block(out: &mut Out<'_>, block: &Value) {
             }
             None => malformed(out, kind),
         },
-        "preformatted" => match display_text(block.get("text"), true) {
+        "preformatted" => match display_text(field(block, "text"), true) {
             Some(text) => {
                 out.blank();
                 out.preformatted(&text);
@@ -248,14 +307,7 @@ fn render_block(out: &mut Out<'_>, block: &Value) {
         "bullets" => match non_empty_items(block) {
             Some(items) => {
                 out.blank();
-                let marker = Style::default().fg(out.theme.md_muted);
-                let body = Style::default().fg(out.theme.md_text);
-                for item in items.iter().take(MAX_ITEMS) {
-                    match display_text(Some(item), false) {
-                        Some(text) => out.hanging("• ", marker, &text, body),
-                        None => out.hanging("• ", marker, "[malformed item]", dim(out)),
-                    }
-                }
+                render_bullets(out, items);
                 note_more_items(out, items.len());
             }
             None => malformed(out, kind),
@@ -276,14 +328,30 @@ fn render_block(out: &mut Out<'_>, block: &Value) {
     }
 }
 
+fn render_bullets(out: &mut Out<'_>, items: &[Value]) {
+    let marker = Style::default().fg(out.theme.md_muted);
+    let body = Style::default().fg(out.theme.md_text);
+    for item in items.iter().take(MAX_ITEMS) {
+        if out.clipped {
+            return;
+        }
+        match display_text(Some(item), true) {
+            Some(text) => out.hanging("• ", marker, &text, body),
+            None => out.hanging("• ", marker, "[malformed item]", dim(out)),
+        }
+    }
+}
+
 fn render_fields(out: &mut Out<'_>, items: &[Value]) {
-    let fields: Vec<Option<(String, String)>> = items
+    // `None` is a malformed field; an inner `None` is a field whose value is blank.
+    let fields: Vec<Option<(String, Option<String>)>> = items
         .iter()
         .take(MAX_ITEMS)
         .map(|item| {
-            let label = display_text(item.get("label"), false)?;
-            let value = display_text(item.get("value"), false)?;
-            Some((label, value))
+            let item = unwrap_escaped(item);
+            let label = display_text(field(item, "label"), false)?;
+            let value = field(item, "value")?.as_str()?;
+            Some((label, display_text_str(value, true)))
         })
         .collect();
 
@@ -299,23 +367,35 @@ fn render_fields(out: &mut Out<'_>, items: &[Value]) {
 
     let label_style = Style::default().fg(out.theme.gray);
     let value_style = Style::default().fg(out.theme.text_primary);
-    for field in fields {
-        let Some((label, value)) = field else {
+    for entry in fields {
+        if out.clipped {
+            return;
+        }
+        let Some((label, value)) = entry else {
             out.note("[malformed field]");
             continue;
         };
-        let label_w = display_width(&label);
-        let pad = column.saturating_sub(label_w);
+        let pad = column.saturating_sub(display_width(&label));
         let prefix = format!("{label}: {}", " ".repeat(pad));
-        out.hanging(&prefix, label_style, &value, value_style);
+        match value {
+            Some(value) => out.hanging(&prefix, label_style, &value, value_style),
+            None => out.hanging(&prefix, label_style, "(empty)", dim(out)),
+        }
     }
 }
 
 fn render_choices(out: &mut Out<'_>, choices: &Value) {
     out.section("Choices");
-    let Some(map) = choices.as_object().filter(|m| !m.is_empty()) else {
-        out.note("no choices declared");
-        return;
+    let map = match choices {
+        Value::Object(map) if !map.is_empty() => map,
+        Value::Object(_) | Value::Null => {
+            out.note("no choices declared");
+            return;
+        }
+        _ => {
+            out.note("[malformed choices]");
+            return;
+        }
     };
     let key_style = Style::default()
         .fg(out.theme.warning)
@@ -326,17 +406,21 @@ fn render_choices(out: &mut Out<'_>, choices: &Value) {
     let input_style = Style::default().fg(out.theme.gray);
 
     for (key, choice) in map.iter().take(MAX_ITEMS) {
+        if out.clipped {
+            return;
+        }
+        let choice = unwrap_escaped(choice);
         let key = display_text_str(key, false).unwrap_or_else(|| "?".to_string());
         let prefix = format!("[{key}] ");
         let label = match choice {
-            Value::String(_) => display_text(Some(choice), false),
-            _ => display_text(choice.get("label"), false),
+            Value::String(label) => display_text_str(label, false),
+            _ => display_text(field(choice, "label"), false),
         };
         match label {
             Some(label) => out.hanging(&prefix, key_style, &label, label_style),
             None => out.hanging(&prefix, key_style, "(no label)", dim(out)),
         }
-        if let Some(input) = choice.get("input").filter(|v| !v.is_null()) {
+        if let Some(input) = field(choice, "input").filter(|v| !v.is_null()) {
             out.indented(out.nest(), &input_requirement(input), input_style);
         }
     }
@@ -344,22 +428,24 @@ fn render_choices(out: &mut Out<'_>, choices: &Value) {
 }
 
 fn input_requirement(input: &Value) -> String {
-    if input.get("kind").and_then(Value::as_str) != Some("text") {
+    if field(input, "kind").and_then(Value::as_str) != Some("text") {
         return "↳ requires input in an unsupported format".to_string();
     }
     let mut text = String::from("↳ requires text");
-    if let Some(name) = display_text(input.get("name"), false) {
+    if let Some(name) = display_text(field(input, "name"), false) {
         text.push_str(&format!(" \"{name}\""));
     }
-    let min = input.get("minLength").and_then(Value::as_u64);
-    let max = input.get("maxLength").and_then(Value::as_u64);
+    let min = field(input, "minLength").and_then(Value::as_u64);
+    let max = field(input, "maxLength").and_then(Value::as_u64);
     match (min, max) {
+        (Some(min), Some(max)) if min > max => text.push_str(" (invalid length limits)"),
+        (Some(min), Some(max)) if min == max => text.push_str(&format!(" (exactly {max} chars)")),
         (Some(min), Some(max)) => text.push_str(&format!(" ({min}–{max} chars)")),
         (Some(min), None) => text.push_str(&format!(" (at least {min} chars)")),
         (None, Some(max)) => text.push_str(&format!(" (up to {max} chars)")),
         (None, None) => {}
     }
-    if let Some(prompt) = display_text(input.get("prompt"), false) {
+    if let Some(prompt) = display_text(field(input, "prompt"), true) {
         text.push_str(": ");
         text.push_str(&prompt);
     }
@@ -386,22 +472,22 @@ fn note_more_items(out: &mut Out<'_>, total: usize) {
 }
 
 fn non_empty_items(block: &Value) -> Option<&[Value]> {
-    block
-        .get("items")
+    field(block, "items")
         .and_then(Value::as_array)
         .filter(|items| !items.is_empty())
         .map(Vec::as_slice)
 }
 
-/// A sanitized, non-blank string field; `None` for anything else.
+/// A sanitized, visible string field; `None` for anything else.
 fn display_text(value: Option<&Value>, multiline: bool) -> Option<String> {
-    display_text_str(value?.as_str()?, multiline)
+    display_text_str(unwrap_escaped(value?).as_str()?, multiline)
 }
 
 fn display_text_str(raw: &str, multiline: bool) -> Option<String> {
     let cleaned = clean(raw, multiline);
     let trimmed = cleaned.trim_end().trim_start_matches('\n');
-    if trimmed.trim().is_empty() {
+    // Zero width covers text made only of invisible characters.
+    if display_width(trimmed.trim()) == 0 {
         return None;
     }
     Some(if multiline {
@@ -434,6 +520,10 @@ fn clean(raw: &str, multiline: bool) -> String {
             }
             '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push(line_break),
             '\t' => out.push_str("    "),
+            '\u{1b}' => {
+                skip_csi(&mut chars);
+                continue;
+            }
             c if c.is_control() || is_unsafe_display_char(c) => continue,
             c => out.push(c),
         }
@@ -442,10 +532,28 @@ fn clean(raw: &str, multiline: bool) -> String {
     out
 }
 
+/// After an ESC, drop the rest of a CSI sequence so captured terminal output does not
+/// leave `[31m` residue behind.
+fn skip_csi(chars: &mut Peekable<Chars<'_>>) {
+    if chars.next_if_eq(&'[').is_none() {
+        return;
+    }
+    while chars.next_if(|c| ('0'..='?').contains(c)).is_some() {}
+    let _ = chars.next_if(|c| ('@'..='~').contains(c));
+}
+
+/// Columns `text` occupies when painted. Measured per grapheme with ratatui's own
+/// segmentation, because summing `char` widths is wrong for emoji sequences.
 fn display_width(text: &str) -> usize {
-    text.chars()
-        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
-        .sum()
+    if text.is_ascii() {
+        return text.len();
+    }
+    let span = Span::raw(text);
+    let mut total = 0usize;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        total += grapheme.symbol.width();
+    }
+    total
 }
 
 /// Word-wrap one source line to `width` (>= 1) columns. Always returns at least one
@@ -481,27 +589,72 @@ fn wrap_words(line: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Break at column boundaries, preserving spacing. A glyph wider than the whole
+/// Break at grapheme boundaries, preserving spacing. A glyph wider than the whole
 /// width is replaced with `…` so no row can overflow.
 fn hard_wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut cur_w = 0usize;
-    for mut ch in text.chars() {
-        let mut ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if ch_w > width {
-            ch = '…';
-            ch_w = 1;
+    let span = Span::raw(text);
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let mut symbol = grapheme.symbol;
+        let mut symbol_w = symbol.width();
+        if symbol_w > width {
+            symbol = "…";
+            symbol_w = 1;
         }
-        if cur_w + ch_w > width && !cur.is_empty() {
+        if cur_w + symbol_w > width && !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
             cur_w = 0;
         }
-        cur.push(ch);
-        cur_w += ch_w;
+        cur.push_str(symbol);
+        cur_w += symbol_w;
     }
     if !cur.is_empty() || out.is_empty() {
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn text(presentation: Value, choices: Value) -> String {
+        decision_lines(&presentation, &choices, 60, &Theme::current())
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn renders_summary_blocks_and_choice_metadata_without_the_raw_subject() {
+        let out = text(
+            json!({
+                "schema": "pi-workflows.decision-presentation.v1",
+                "summary": "Ship the release?",
+                "subject": "RAW-SUBJECT",
+                "blocks": [{ "kind": "paragraph", "text": "All checks passed." }],
+            }),
+            json!({ "rework": {
+                "label": "Request changes",
+                "input": { "kind": "text", "name": "reason", "prompt": "Why?", "minLength": 3, "maxLength": 20 }
+            }}),
+        );
+        for expected in ["Ship the release?", "All checks passed.", "[rework] Request changes", "Why?"] {
+            assert!(out.contains(expected), "missing {expected}: {out}");
+        }
+        assert!(!out.contains("RAW-SUBJECT"), "{out}");
+    }
+
+    #[test]
+    fn unwraps_escaped_sentinels() {
+        let out = text(
+            json!({ "$escaped": { "summary": { "$escaped": "Wrapped summary" }, "blocks": [] } }),
+            json!({ "$escaped": { "ok": { "label": "Fine" } } }),
+        );
+        assert!(out.contains("Wrapped summary") && out.contains("[ok] Fine"), "{out}");
+    }
 }

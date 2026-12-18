@@ -110,3 +110,19 @@ test("graph: revise loops through record back to the planner or demo; approve an
   assert.deepEqual(find("record")[0].switch.cases, { planner: "plan_agent", demo: "plan_demo" });
   assert.equal(find("approved").length + find("cancelled").length, 0);
 });
+
+test("comparison shows commit message changes and unset versus no-tools permissions", () => {
+  const plan = (slice) => ({
+    slices: [{ id: "a", task: "t", ...slice }],
+    rationale: "r",
+    openQuestions: [],
+  });
+  const blocks = (before, after) =>
+    text(flow.nodes.gate.humanDecision.request({
+      outputs: { proposal: { plan: plan(after), previous: plan(before), revisions: 1, notes: "" } },
+    }).presentation.blocks);
+  assert.match(blocks({}, { allowedTools: [] }), /\(unset\) → \(no tools\)/);
+  assert.match(blocks({ allowedTools: [] }, {}), /\(no tools\) → \(unset\)/);
+  assert.match(blocks({ commitMessage: "old" }, { commitMessage: "new" }), /commit message/);
+  assert.match(blocks({ allowedTools: [] }, { allowedTools: [] }), /No slice changes/);
+});
