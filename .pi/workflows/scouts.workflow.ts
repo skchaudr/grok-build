@@ -75,7 +75,10 @@ function packet(slice: (typeof slices)[number]) {
     run: ({ outputs, state }) => {
       // Environmental failures belong to the action. Never ask a model to repair source drift.
       const selection = outputs["scout_" + slice.id];
-      const packet = assemble(slice, selection, locations(), Date.parse(state.startedAt));
+      const began =
+        [...(state.steps ?? [])].reverse().find((step) => step.nodeId === "scout_" + slice.id)
+          ?.startedAt ?? state.startedAt;
+      const packet = assemble(slice, selection, locations(), Date.parse(began));
       return save(packet, state.runId, packetRoot());
     },
   });

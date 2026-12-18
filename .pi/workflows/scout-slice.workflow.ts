@@ -39,12 +39,16 @@ export default defineWorkflow({
     packet: action({
       effect: idempotentEffect("slice.packet"),
       timeoutMs: 30000,
-      run: ({ input, outputs, state }) =>
-        save(
-          assemble(brief(input), outputs.scout, locations(), Date.parse(state.startedAt)),
+      run: ({ input, outputs, state }) => {
+        const began =
+          [...(state.steps ?? [])].reverse().find((step) => step.nodeId === "scout")?.startedAt ??
+          state.startedAt;
+        return save(
+          assemble(brief(input), outputs.scout, locations(), Date.parse(began)),
           state.runId,
           join(homedir(), ".pi/agent/workflows/scout-packets"),
-        ),
+        );
+      },
     }),
   },
   edges: [

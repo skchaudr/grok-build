@@ -149,3 +149,30 @@ test("integrate-slices has Bash enabled and includes generated paths and scout f
   assert.ok(prompt.includes(saved));
   assert.ok(readFileSync(saved, "utf8").includes("generated"));
 });
+
+test("scout-slice checks source mtimes against the latest scout step startedAt, not root state.startedAt", async () => {
+  const { definition } = await resolveWorkflowRef("scout-slice", { cwd: process.cwd() });
+  const target = "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs";
+  // Use a future step startedAt after root startedAt; assemble/save should not reject the file based on root startedAt.
+  const futureStepStart = new Date(Date.now() + 60_000).toISOString();
+  const oldRootStart = new Date(0).toISOString();
+  const runId = `test-scout-started-${Date.now()}`;
+  tempDirs.push(path.join(homedir(), ".pi/agent/workflows/scout-packets", runId));
+
+  const receipt = definition.nodes.packet.run({
+    input: { id: 8 },
+    state: {
+      runId,
+      startedAt: oldRootStart,
+      steps: [{ nodeId: "scout", startedAt: futureStepStart, status: "completed" }],
+    },
+    outputs: {
+      scout: {
+        picks: [{ root: "pager", file: "src/views/acpx_modal.rs", from: 1, to: 5 }],
+        reason: "Check modal",
+        gap: "",
+      },
+    },
+  });
+  assert.ok(receipt.digest);
+});
