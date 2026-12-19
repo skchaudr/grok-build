@@ -27,6 +27,12 @@ export default defineWorkflow({
           id,
           start: [root, symbol],
         } = brief(input);
+        // MISS (2026-12-17 run-slices audit, preserved intentionally):
+        // Problem: `index` only runs a single symbol `search` (no callers/callees/types) and
+        //   paid ~20s per slice because `gortex.mjs` cold-indexed a throwaway daemon each time.
+        //   Scouts then spent 10–30 follow-up tool calls chasing graph context Gortex already had.
+        // Fix: Query the live Gortex daemon once and pre-fetch `explore` (graph neighborhood +
+        //   definitions/callers) here in `index` before the LLM scout starts.
         const [result] = await query(roots[root], "search", [symbol], signal);
         return { [id]: { root, ...result } };
       },
@@ -40,6 +46,13 @@ export default defineWorkflow({
       effect: idempotentEffect("slice.packet"),
       timeoutMs: 30000,
       run: ({ input, outputs, state }) => {
+        // MISS (2026-12-17 run-slices `8f1e3aa2`, preserved intentionally):
+        // Problem: When mounted inside `run-slices` via `includeWorkflow`, the step's compiled
+        //   `nodeId` is `"scout/scout"`, not `"scout"`, so `.find(step => step.nodeId === "scout")`
+        //   missed and fell back to `state.startedAt` (root run start, ~19m earlier), causing
+        //   `packets.mjs` to abort on an earlier unrelated edit to `acpx_modal.rs`.
+        // Fix: Match `step.nodeId === "scout" || step.nodeId.endsWith("/scout")` (and fix
+        //   whole-file `mtimeMs` checks in `lib/packets.mjs`).
         const began =
           [...(state.steps ?? [])].reverse().find((step) => step.nodeId === "scout")?.startedAt ??
           state.startedAt;

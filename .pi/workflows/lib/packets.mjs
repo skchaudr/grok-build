@@ -95,6 +95,15 @@ export function sourceLines(roots, alias, file, since = 0) {
   if (!before.isFile()) throw Error("Not a source file: " + file);
   const lines = readFile(real, "utf8").split("\n");
   const after = statSync(real);
+  // MISS (2026-12-17 run-slices `8f1e3aa2`, preserved intentionally):
+  // Problem: Whole-file `after.mtimeMs > since` aborted `workbench` try 1 at slice 5 after 19m
+  //   when another run edited an out-of-scope region of `src/views/acpx_modal.rs` (compounded
+  //   by `scout-slice.workflow.ts` falling back to root `state.startedAt` for `since`). The
+  //   scouted lines themselves were unaffected, so the abort threw away 4 completed builds.
+  // Why: Written as a coarse whole-file freshness guard to prevent stale excerpts.
+  // Fix: Anchor freshness to the scout's own start time (handling mounted `*/scout` nodeIds)
+  //   and check whether the selected line range/hash actually drifted rather than aborting on
+  //   any unrelated touch anywhere in the file.
   if (
     (since && Math.floor(after.mtimeMs) > since) ||
     before.mtimeMs !== after.mtimeMs ||

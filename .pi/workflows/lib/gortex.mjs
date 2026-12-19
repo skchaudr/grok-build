@@ -15,6 +15,18 @@ export async function query(root, mode, terms, signal) {
   )
     throw Error("Use search <symbol> ... or explore <task>");
   const cwd = await realpath(root);
+  // MISS (2026-12-17 run-slices audit, preserved intentionally):
+  // Problem: Every `scout/index` step and every `lookup.mjs search|explore` call creates a new
+  //   `/tmp/scout-*` HOME, spawns a private `gortex daemon start`, waits ~20s to re-index the
+  //   entire repo from scratch, runs one query, kills the daemon, and deletes `/tmp/scout-*`.
+  //   This completely bypassed the user's already-running, already-indexed Gortex daemon and
+  //   made Gortex lookups sluggish enough that scouts fell back to `Grep`/`Read` loops.
+  // Why: Written in commit 02d28926 (Dec 15) to avoid assuming the user's daemon tracked all
+  //   three sibling roots (`grok-build`, `../pi-workflows`, `../aa-cli/workflows`) or mutating
+  //   `~/.gortex/config.yaml`. Became much worse once `scout-slice` ran `query()` per slice.
+  // Fix: Query the live user Gortex daemon directly (`gortex call search` / `gortex explore`
+  //   with `--index <cwd>` and normal `HOME`) so queries take milliseconds, and fail fast if
+  //   the daemon isn't running or tracking `<cwd>` (only spawn a temp daemon on explicit opt-in).
   const home = await realpath(await mkdtemp("/tmp/scout-"));
   const env = { ...process.env, HOME: home, GORTEX_DAEMON_HTTP_ADDR: "", GORTEX_TOOLS: "readonly" };
   let daemon;

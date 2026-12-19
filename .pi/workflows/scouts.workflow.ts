@@ -38,6 +38,12 @@ export function scout(slice: (typeof slices)[number]) {
     statusDetail: slice.title,
     agent: "claude",
     model: "sonnet",
+    // MISS (2026-12-17 run-slices audit, preserved intentionally):
+    // Problem: Scouts emitted 32–91 `tool_events` (~10–30 tool calls, 17–81s) per slice to
+    //   produce 4–23.8 KB packets because `Grep`/`Glob` were allowed alongside a slow
+    //   cold-starting `lookup.mjs`, so Sonnet fell back to brute-force grep/read loops.
+    // Fix: Point `lib/gortex.mjs` at the live daemon, pre-fetch `explore` context in `index`,
+    //   and drop `Grep`/`Glob` here so scouts use Gortex + targeted line reads in 2–5 calls.
     allowedTools: ["Read", "Grep", "Glob", "Bash(node .pi/workflows/lib/lookup.mjs:*)"],
     timeoutMs: 600_000,
     prompt: ({ outputs }) =>
