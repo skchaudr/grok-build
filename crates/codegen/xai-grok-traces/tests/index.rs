@@ -90,6 +90,66 @@ fn by_source(idx: &TraceIndex, s: &str) -> xai_grok_traces::SessionRow {
 }
 
 #[test]
+fn pi_model_switch_changes_the_label_before_a_reply_and_survives_a_switch_back() {
+    let e = env();
+    let path = e.home.join(".pi/agent/sessions/--w-pi--/p.jsonl");
+    let root = e.roots.iter().find(|root| root.source == "pi").unwrap();
+    let mut trace = String::from(concat!(
+        r#"{"type":"session","version":3,"id":"p","cwd":"/w/pi"}"#,
+        "\n",
+        r#"{"type":"model_change","provider":"google","modelId":"gemini-4-argon"}"#,
+        "\n",
+    ));
+    write(&path, &trace);
+    let mut idx = TraceIndex::open(&e.db).unwrap();
+    assert!(idx.index_file(root, &path).unwrap());
+    let opened = by_source(&idx, "pi");
+    assert_eq!(opened.model.as_deref(), Some("gemini-4-argon"));
+    assert_eq!(opened.previous_model, None);
+
+    trace.push_str(concat!(
+        r#"{"type":"model_change","provider":"openai-codex","modelId":"gpt-6.2-sol"}"#,
+        "\n",
+    ));
+    write(&path, &trace);
+    assert!(idx.index_file(root, &path).unwrap());
+    let switched = idx.session(&opened.id).unwrap().unwrap();
+    assert_eq!(switched.assistant_count, 0);
+    assert_eq!(
+        switched.model_label().as_deref(),
+        Some("gpt-6.2-sol (was gemini-4-argon)")
+    );
+    let wire = xai_grok_traces::remote::session_to_json(&switched);
+    assert_eq!(
+        xai_grok_traces::remote::session_from_json(&wire)
+            .unwrap()
+            .previous_model,
+        switched.previous_model
+    );
+    let matches = idx
+        .list_sessions(&SessionFilter {
+            text: Some("gpt-6.2-sol".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, opened.id);
+
+    trace.push_str(concat!(
+        r#"{"type":"message","message":{"role":"assistant","model":"gpt-6.2-sol","content":[{"type":"text","text":"OK"}]}}"#, "\n",
+        r#"{"type":"model_change","provider":"google","modelId":"gemini-4-argon"}"#, "\n",
+        r#"{"type":"model_change","provider":"google","modelId":"gemini-4-argon"}"#, "\n",
+    ));
+    write(&path, &trace);
+    assert!(idx.index_file(root, &path).unwrap());
+    let returned = by_source(&idx, "pi");
+    assert_eq!(
+        returned.model_label().as_deref(),
+        Some("gemini-4-argon (was gpt-6.2-sol)")
+    );
+}
+
+#[test]
 fn each_source_discovers_its_fixture() {
     let e = env();
     let mut idx = TraceIndex::open(&e.db).unwrap();

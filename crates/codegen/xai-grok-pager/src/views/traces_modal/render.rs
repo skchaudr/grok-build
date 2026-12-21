@@ -722,7 +722,17 @@ pub(super) fn render_compact_header(buf: &mut Buffer, area: Rect, state: &Traces
     let width = area.width as usize;
     let source = source_label(&session.source);
     let head = match session.model.as_deref() {
-        Some(model) => format!("{source} · {}", short_model(model)),
+        Some(model) => {
+            let full = session
+                .previous_model
+                .as_ref()
+                .and_then(|_| session.model_label())
+                .filter(|label| source.width() + 3 + label.width() + tail.width() <= width);
+            format!(
+                "{source} · {}",
+                full.as_deref().unwrap_or_else(|| short_model(model))
+            )
+        }
         None => source.to_string(),
     };
     let prefix = format!("{head} · ");
@@ -752,8 +762,21 @@ pub(super) fn render_trajectory(buf: &mut Buffer, area: Rect, state: &mut Traces
 
         // Meta line: status, agent type / model, age, counts, parent.
         let (glyph, glyph_color) = status_glyph(&session, theme);
-        let mut segs: Vec<(String, Style)> = vec![(format!("{glyph} {}", if session.failed && session.status != Status::Active { "failed" } else { session.status.as_str() }), Style::default().fg(glyph_color))];
-        for t in [session.agent_type.clone(), session.model.clone()].into_iter().flatten() {
+        let mut segs: Vec<(String, Style)> = vec![(
+            format!(
+                "{glyph} {}",
+                if session.failed && session.status != Status::Active {
+                    "failed"
+                } else {
+                    session.status.as_str()
+                }
+            ),
+            Style::default().fg(glyph_color),
+        )];
+        for t in [session.agent_type.clone(), session.model_label()]
+            .into_iter()
+            .flatten()
+        {
             segs.push((t, dim));
         }
         let age = age_of(&session, now_ms());

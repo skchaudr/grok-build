@@ -161,7 +161,8 @@ pub fn merge(local: Vec<SessionRow>, remote: Vec<Vec<SessionRow>>, limit: usize)
 
 pub fn session_to_json(s: &SessionRow) -> Value {
     json!({
-        "id": s.id, "source": s.source, "title": s.title, "path": s.file_path, "model": s.model, "cwd": s.cwd,
+        "id": s.id, "source": s.source, "title": s.title, "path": s.file_path,
+        "model": s.model, "previous_model": s.previous_model, "cwd": s.cwd,
         "started_at": s.started_at, "updated_at": s.updated_at, "event_count": s.event_count, "user_count": s.user_count,
         "assistant_count": s.assistant_count, "tool_count": s.tool_count, "error_count": s.error_count,
         "input_tokens": s.input_tokens, "output_tokens": s.output_tokens, "duration_ms": s.duration_ms,
@@ -191,6 +192,7 @@ pub fn session_from_json(v: &Value) -> Option<SessionRow> {
         title: str_of(v, "title").unwrap_or_default(),
         file_path: PathBuf::from(str_of(v, "path").unwrap_or_default()),
         model: str_of(v, "model"),
+        previous_model: str_of(v, "previous_model"),
         cwd: str_of(v, "cwd"),
         started_at: i64_of(v, "started_at"),
         updated_at: i64_of(v, "updated_at"),

@@ -305,18 +305,28 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         return;
     }
     let now = now_ms();
-    let agents = roster(&state.shown_roots, &state.shown_children, state.board.as_ref().map(|b| &b.live));
-    let (title, live, source, cwd, id, model) = state
+    let agents = roster(
+        &state.shown_roots,
+        &state.shown_children,
+        state.board.as_ref().map(|b| &b.live),
+    );
+    let (title, live, source, cwd, id, model, model_history) = state
         .follow_view
         .as_ref()
         .map(|f| {
+            let root = state.fresh(f.root.clone());
+            let history = root
+                .previous_model
+                .as_ref()
+                .and_then(|_| root.model_label());
             (
-                clean_name(&f.root),
+                clean_name(&root),
                 f.is_live(),
-                f.root.source.clone(),
-                f.root.cwd.clone(),
-                f.root.id.clone(),
-                f.root.model.clone(),
+                root.source,
+                root.cwd,
+                root.id,
+                root.model,
+                history,
             )
         })
         .unwrap_or_default();
@@ -339,6 +349,7 @@ pub(super) fn render(buf: &mut Buffer, area: Rect, state: &mut TracesModalState)
         &source,
         badge,
         model.as_deref(),
+        model_history.as_deref(),
         cwd.as_deref(),
         others.len(),
         &theme,
@@ -392,6 +403,7 @@ fn render_header(
     source: &str,
     badge: Option<&str>,
     model: Option<&str>,
+    model_history: Option<&str>,
     cwd: Option<&str>,
     others: usize,
     theme: &Theme,
@@ -411,9 +423,29 @@ fn render_header(
     let optional = [model.map(short_model), Some(board::project(cwd)), (others > 0).then(|| format!("{others} other live"))];
     let forms: Vec<String> = (0..=optional.len())
         .rev()
-        .map(|keep| {
-            let parts: Vec<String> = fixed.iter().cloned().chain(optional[..keep].iter().flatten().cloned()).collect();
-            format!("  {}", parts.join(" · "))
+        .flat_map(|keep| {
+            let form =
+                |history| {
+                    let parts: Vec<String> =
+                        fixed
+                            .iter()
+                            .cloned()
+                            .chain(optional[..keep].iter().enumerate().filter_map(
+                                |(index, part)| {
+                                    if index == 0 && history {
+                                        model_history.map(str::to_owned)
+                                    } else {
+                                        part.clone()
+                                    }
+                                },
+                            ))
+                            .collect();
+                    format!("  {}", parts.join(" · "))
+                };
+            (keep > 0 && model_history.is_some())
+                .then(|| form(true))
+                .into_iter()
+                .chain(std::iter::once(form(false)))
         })
         .collect();
     let meta = match forms.iter().find(|m| m.width() <= meta_room) {
@@ -566,7 +598,19 @@ mod tests {
         let area = Rect::new(0, 0, w, 1);
         let mut buf = Buffer::empty(area);
         let theme = Theme::current();
-        render_header(&mut buf, area, title, true, "claude", Some("rex"), Some("claude-opus-5-5"), Some("/Users/x/repos/grok-build"), 2, &theme);
+        render_header(
+            &mut buf,
+            area,
+            title,
+            true,
+            "claude",
+            Some("rex"),
+            Some("claude-opus-5-5"),
+            None,
+            Some("/Users/x/repos/grok-build"),
+            2,
+            &theme,
+        );
         (0..w).map(|x| buf[(x, 0)].symbol().to_string()).collect()
     }
 

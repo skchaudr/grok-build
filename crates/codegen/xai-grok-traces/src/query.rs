@@ -107,6 +107,8 @@ pub struct SessionRow {
     pub title: String,
     pub file_path: PathBuf,
     pub model: Option<String>,
+    /// The most recent distinct model before the current model, when the harness records a switch.
+    pub previous_model: Option<String>,
     pub cwd: Option<String>,
     pub started_at: Option<i64>,
     pub updated_at: Option<i64>,
@@ -149,6 +151,17 @@ pub struct SessionRow {
     pub pane: Option<String>,
     /// The newest hook receipt's event (`StopFailure`, `Stop`, …); not on the wire from older remotes.
     pub last_receipt_event: Option<String>,
+}
+
+impl SessionRow {
+    pub fn model_label(&self) -> Option<String> {
+        self.model
+            .as_ref()
+            .map(|current| match &self.previous_model {
+                Some(previous) => format!("{current} (was {previous})"),
+                None => current.clone(),
+            })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -200,9 +213,21 @@ const SESSION_COLS: &str = "s.id, s.source_id, s.title, s.file_path, s.model, s.
   s.event_count, s.user_count, s.assistant_count, s.tool_count, s.error_count, s.input_tokens, s.output_tokens,
   s.duration_ms, s.status, f.mtime_ms";
 
+// Pi records the selected model even before it answers. Read those already-indexed entries
+// so existing sessions show the switch without a database rebuild or a transcript rescan.
+const PI_MODEL_CHANGES: &str =
+    "e.type_id = (SELECT id FROM trace_names WHERE name = 'model_change')";
+
 pub(crate) fn session_cols() -> String {
     format!("{SESSION_COLS}, {}, {}, {PARENT_ID}, s.label, s.agent_type, s.now_text, s.last_event_at, {CHILDREN}, s.failed,
-  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via, {}", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT, *PANE)
+  s.native_id, s.harness_pid, s.harness_start, s.context_tokens, s.context_window, s.via, {},
+  CASE WHEN s.source_id = 'pi' THEN (
+    SELECT json_group_array(name) FROM (
+      SELECT m.name FROM trace_events e JOIN trace_names m ON m.id = e.model_id
+      WHERE e.sk = s.sk AND {PI_MODEL_CHANGES}
+      GROUP BY e.model_id ORDER BY MAX(e.line_number) DESC LIMIT 2
+    )
+  ) END", *LAST_RECEIPT_AT, *LAST_RECEIPT_EVENT, *PANE)
 }
 
 fn terminal_list() -> String {
@@ -223,12 +248,28 @@ pub(crate) fn session_row(r: &Row<'_>, now: i64) -> rusqlite::Result<SessionRow>
         "open" => Status::Idle,
         _ => Status::Unknown,
     };
+    let opening: Option<String> = r.get(4)?;
+    let switches: Option<String> = r.get(34)?;
+    let mut switches = switches
+        .and_then(|models| serde_json::from_str::<Vec<String>>(&models).ok())
+        .unwrap_or_default()
+        .into_iter();
+    let (model, previous_model) = match switches.next() {
+        Some(current) => {
+            let previous = switches
+                .next()
+                .or_else(|| opening.filter(|first| first != &current));
+            (Some(current), previous)
+        }
+        None => (opening, None),
+    };
     Ok(SessionRow {
         id: r.get(0)?,
         source: r.get(1)?,
         title: r.get(2)?,
         file_path: PathBuf::from(r.get::<_, String>(3)?),
-        model: r.get(4)?,
+        model,
+        previous_model,
         cwd: r.get(5)?,
         started_at: r.get(6)?,
         updated_at: r.get(7)?,
@@ -278,6 +319,11 @@ impl TraceIndex {
         if let Some(text) = filter.text.as_deref().filter(|t| !t.trim().is_empty()) {
             sql.push_str(" AND (s.title LIKE ?1x ESCAPE '\\' OR s.cwd LIKE ?1x ESCAPE '\\' OR s.model LIKE ?1x ESCAPE '\\'");
             sql.push_str(" OR s.file_path LIKE ?1x ESCAPE '\\' OR s.id LIKE ?1x ESCAPE '\\'");
+            sql.push_str(&format!(
+                " OR (s.source_id = 'pi' AND EXISTS (
+                   SELECT 1 FROM trace_events e JOIN trace_names m ON m.id = e.model_id
+                   WHERE e.sk = s.sk AND {PI_MODEL_CHANGES} AND m.name LIKE ?1x ESCAPE '\\'))"
+            ));
             if filter.deep {
                 sql.push_str(
                     " OR s.sk IN (SELECT e.sk FROM trace_events e JOIN trace_names ti ON ti.id = e.title_id

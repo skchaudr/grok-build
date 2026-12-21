@@ -65,8 +65,18 @@ pub fn header(s: &SessionRow, home: Option<&str>) -> String {
             _ => c.to_string(),
         },
     );
-    let model = s.model.as_deref().map_or_else(|| "-".to_string(), short_model);
+    let model = model_label(s.model.as_deref(), s.previous_model.as_deref());
     format!("{} · {model} · {} · {cwd}", s.source, first_line(&s.title))
+}
+
+fn model_label(current: Option<&str>, previous: Option<&str>) -> String {
+    match (current, previous) {
+        (Some(current), Some(previous)) => {
+            format!("{} (was {})", short_model(current), short_model(previous))
+        }
+        (Some(current), None) => short_model(current),
+        (None, _) => "-".to_string(),
+    }
 }
 
 pub fn idle_line(s: u64) -> String {
@@ -81,9 +91,16 @@ pub fn ended_line(depth: usize) -> String {
 pub fn recent_table(rows: &[crate::live::LiveRow], now_ms: i64) -> String {
     rows.iter()
         .map(|r| {
-            let model = r.model.as_deref().map_or_else(|| "-".to_string(), short_model);
-            let age = r.ended_at.map_or_else(|| "-".to_string(), |t| format!("{} ago", crate::live::fmt_age(now_ms - t)));
-            format!("{}  {model}  {age}  {}", r.session_id, clip(first_line(&r.title), 60))
+            let model = model_label(r.model.as_deref(), r.previous_model.as_deref());
+            let age = r.ended_at.map_or_else(
+                || "-".to_string(),
+                |t| format!("{} ago", crate::live::fmt_age(now_ms - t)),
+            );
+            format!(
+                "{}  {model}  {age}  {}",
+                r.session_id,
+                clip(first_line(&r.title), 60)
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")

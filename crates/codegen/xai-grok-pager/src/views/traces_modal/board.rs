@@ -966,6 +966,7 @@ const TITLE_MIN: usize = 28;
 pub(super) struct Cells {
     harness: String,
     model: String,
+    model_history: Option<String>,
     project: String,
     machine: String,
     age: String,
@@ -986,7 +987,7 @@ pub(super) fn session_text(row: &SessionRow, state: RowState, local: &str) -> St
     [
         ("Title", clean_name(row)),
         ("Harness", source_label(&row.source).to_string()),
-        ("Model", row.model.clone().unwrap_or_default()),
+        ("Model", row.model_label().unwrap_or_default()),
         ("Project", row.cwd.clone().unwrap_or_default()),
         ("Id", super::own_id(row)),
         ("State", state.to_string()),
@@ -1007,15 +1008,31 @@ fn cells(b: &Board, row: &SessionRow, depth: u8, owner: Option<&str>, local: &st
         h.extend(owner.map(|o| format!(" {o}")));
         h
     };
-    let model = row.model.as_deref().map(|m| super::render::short_model(m.rsplit('/').next().unwrap_or(m)).to_string()).unwrap_or_default();
-    let project = if depth > 0 || b.view == View::Projects { String::new() } else { project(row.cwd.as_deref()) };
+    let model = row
+        .model
+        .as_deref()
+        .map(|m| super::render::short_model(m.rsplit('/').next().unwrap_or(m)).to_string())
+        .unwrap_or_default();
+    let model_history = row.previous_model.as_ref().and_then(|_| row.model_label());
+    let project = if depth > 0 || b.view == View::Projects {
+        String::new()
+    } else {
+        project(row.cwd.as_deref())
+    };
     let machine = row.host.clone().unwrap_or_else(|| local.to_string());
     let age = if b.view == View::Longest {
         b.active_of(row).map(active_label).unwrap_or_default()
     } else {
         fmt_age(now - last_at(row))
     };
-    Cells { harness, model, project, machine, age }
+    Cells {
+        harness,
+        model,
+        model_history,
+        project,
+        machine,
+        age,
+    }
 }
 
 impl Cols {
@@ -1050,6 +1067,18 @@ impl Cols {
                 3 => c.machine = 0,
                 _ => c.project = 0,
             }
+        }
+        if c.model > 0 {
+            let spare = c.title_room(w).saturating_sub(TITLE_MIN);
+            let max = c.model + spare;
+            c.model = all
+                .iter()
+                .filter_map(|cell| cell.model_history.as_deref())
+                .map(UnicodeWidthStr::width)
+                .filter(|width| *width <= max)
+                .max()
+                .unwrap_or(c.model)
+                .max(c.model);
         }
         c
     }
@@ -1119,7 +1148,18 @@ fn row_lines(
     let (title, _) = split_at_width(&clean_name(row), room.saturating_sub(tree.width()));
     let title_style = Style::default().fg(theme.text_primary).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
     let pad = room.saturating_sub(tree.width() + title.width());
-    let right = cols.right_text([&cells.harness, &cells.model, &cells.project, &cells.machine, &cells.age]);
+    let model = cells
+        .model_history
+        .as_deref()
+        .filter(|m| m.width() <= cols.model)
+        .unwrap_or(&cells.model);
+    let right = cols.right_text([
+        &cells.harness,
+        model,
+        &cells.project,
+        &cells.machine,
+        &cells.age,
+    ]);
     let first = Line::from(vec![
         Span::styled(format!("{glyph} "), Style::default().fg(color)),
         Span::styled(format!("{word:<w$}", w = STATE_W - 2), Style::default().fg(color)),
@@ -1456,6 +1496,24 @@ mod tests {
                 assert!(head.contains("Model") && lines[a].contains("sonnet-5-5"), "{}", lines[a]);
             }
         }
+    }
+
+    #[test]
+    fn a_model_switch_shows_both_models_when_the_column_has_room() {
+        let mut rows = sample_rows(now_ms());
+        let switched = &mut rows[1];
+        switched.model = Some("gpt-6.2-sol".into());
+        switched.previous_model = Some("gemini-4-argon".into());
+        let label = "gpt-6.2-sol (was gemini-4-argon)";
+        assert!(session_text(switched, RowState::Done, "local").contains(label));
+        let mut state = TracesModalState::open(None);
+        state.set_shown_for_test(rows, HashMap::new());
+        state.board.as_mut().unwrap().prefs.inspector = false;
+        assert!(
+            screen(&mut state, 160, 20)
+                .iter()
+                .any(|line| line.contains(label))
+        );
     }
 
     #[test]

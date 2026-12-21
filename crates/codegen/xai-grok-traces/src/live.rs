@@ -623,9 +623,11 @@ pub struct LiveRow {
     /// Where the harness was launched from (`bb`, `zed`, `herdr`, `cursor`), from its receipts' `harness_chain`.
     #[serde(default)]
     pub via: Option<String>,
-    /// The session's model as recorded in its transcript.
+    /// The current model as recorded in the transcript.
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_model: Option<String>,
     /// First event time, ms.
     #[serde(default)]
     pub started_at: Option<i64>,
@@ -947,6 +949,7 @@ pub fn fold_session(source: &str, row: &SessionRow, receipts: &[LiveReceipt], ki
         context_window: row.context_window,
         via: row.via.clone(),
         model: row.model.clone(),
+        previous_model: row.previous_model.clone(),
         started_at: row.started_at,
         ..Default::default()
     };
@@ -1003,6 +1006,7 @@ pub fn fold_children(source: &str, parent: &SessionRow, receipts: &[LiveReceipt]
             context_window: kid.context_window,
             via: parent.via.clone(),
             model: kid.model.clone(),
+            previous_model: kid.previous_model.clone(),
             started_at: kid.started_at,
             ..Default::default()
         });
@@ -1165,6 +1169,7 @@ pub fn recent_ended(index: &TraceIndex, live: &[LiveRow], n: usize, now_ms: i64)
                 context_window: s.context_window,
                 via: s.via,
                 model: s.model,
+                previous_model: s.previous_model,
                 started_at: s.started_at,
                 ..Default::default()
             }

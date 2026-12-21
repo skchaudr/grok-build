@@ -214,6 +214,8 @@ pub(super) fn remote_session(row: &LiveRow) -> SessionRow {
         host: row.host.clone(),
         source: row.source.clone(),
         title: row.title.clone(),
+        model: row.model.clone(),
+        previous_model: row.previous_model.clone(),
         parent_id: row.parent_id.clone(),
         native_id: row.native_id.clone(),
         context_tokens: row.context_tokens,
