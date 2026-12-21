@@ -380,7 +380,10 @@ impl AcpxModalState {
                 }
                 let moved = match self.mode {
                     Mode::Ledger => self.ledger.scroll(delta),
-                    Mode::Run => self.run_view.as_mut().is_some_and(|rv| rv.scroll(delta)),
+                    Mode::Run => self.run_view.as_mut().is_some_and(|rv| {
+                        rv.graph_wheel(mouse.column, mouse.row, delta)
+                            .unwrap_or_else(|| rv.scroll(delta))
+                    }),
                     Mode::Step => self
                         .inspector
                         .as_mut()
@@ -1009,16 +1012,20 @@ impl AcpxModalState {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return AcpxOutcome::Unchanged;
         }
+        if rv.graph_zoomed() {
+            self.detail.set_focused(false);
+        }
+        let was_detail_zoomed = rv.detail_zoomed();
         let captures = rv.captures_keys();
         let has_detail = rv.detail_area().is_some();
 
-        if !captures && matches!(key.code, KeyCode::Char('M' | 'Z')) {
+        if !captures && matches!(key.code, KeyCode::Char('m' | 'z' | 'M' | 'Z')) {
             rv.handle_key(key);
             self.detail.set_focused(rv.detail_zoomed());
             return AcpxOutcome::Changed;
         }
         if !captures && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            if rv.detail_zoomed() {
+            if rv.detail_zoomed() || rv.graph_zoomed() {
                 return AcpxOutcome::Unchanged;
             }
             if has_detail {
@@ -1099,7 +1106,12 @@ impl AcpxModalState {
 
         match rv.handle_key(key) {
             RunOutcome::Unchanged => AcpxOutcome::Unchanged,
-            RunOutcome::Changed => AcpxOutcome::Changed,
+            RunOutcome::Changed => {
+                if rv.detail_zoomed() != was_detail_zoomed {
+                    self.detail.set_focused(rv.detail_zoomed());
+                }
+                AcpxOutcome::Changed
+            }
             RunOutcome::Back => {
                 self.detail.set_focused(false);
                 self.ledger_preview.clear_focus();
@@ -1298,7 +1310,9 @@ impl AcpxModalState {
             }
             Mode::Run => {
                 let captures = self.run_view.as_ref().is_some_and(|rv| rv.captures_keys());
-                if self.detail.is_focused() && !captures {
+                if let Some(rv) = self.run_view.as_ref().filter(|rv| rv.graph_zoomed()) {
+                    rv.shortcuts()
+                } else if self.detail.is_focused() && !captures {
                     let mut labels = vec!["j/k line", "v range", "y copy", "Y all", "Esc tree"];
                     if self.detail.cursor_on_tool() {
                         labels.insert(1, "Enter/Space expand");
@@ -1481,7 +1495,8 @@ pub fn render_acpx_modal(
 
     state.detail_rect = None;
     if state.help_open {
-        render_help_overlay(buf, content, state.mode, &theme);
+        let graph_zoomed = state.run_view.as_ref().is_some_and(|rv| rv.graph_zoomed());
+        render_help_overlay(buf, content, state.mode, graph_zoomed, &theme);
     } else {
         match state.mode {
             Mode::Ledger => {
@@ -2769,10 +2784,23 @@ const LEDGER_KEYS: &[(&str, &str)] = &[
     ("Esc", "End preview selection / focus, clear filter, or close modal"),
 ];
 
+const GRAPH_KEYS: &[(&str, &str)] = &[
+    ("↑ / ↓, k / j", "Select the stage above or below"),
+    ("← / →, h / l", "Select a stage beside the current one"),
+    ("PgUp / PgDn", "Select a stage one page away"),
+    ("Enter", "Open the selected stage's details"),
+    ("m / z, Esc", "Return to the stage list"),
+    ("?", "Toggle this key reference"),
+];
+
 const RUN_KEYS: &[(&str, &str)] = &[
     ("j / k / ↑ / ↓", "Move through stages and their substeps"),
     ("[ / ]", "Previous / next stage"),
-    ("Tab / Shift+Tab", "Switch between stages and linewise detail copy"),
+    (
+        "Tab / Shift+Tab",
+        "Switch between stages and linewise detail copy",
+    ),
+    ("m / z", "Maximize the graph to select stages with arrows"),
     ("M / Z", "Zoom the detail panel and focus its line cursor"),
     ("J / K, D / U", "Scroll the detail panel by a few rows / by a page"),
     ("Detail: j / k, PgUp / PgDn", "Move the detail cursor by a row / a page"),
@@ -2807,12 +2835,19 @@ const STEP_KEYS: &[(&str, &str)] = &[
     ("Esc", "End visual range, or back to run view"),
 ];
 
-fn render_help_overlay(buf: &mut Buffer, area: Rect, mode: Mode, theme: &Theme) {
+fn render_help_overlay(
+    buf: &mut Buffer,
+    area: Rect,
+    mode: Mode,
+    graph_zoomed: bool,
+    theme: &Theme,
+) {
     let base_style = Style::default().fg(theme.text_primary).bg(theme.bg_base);
     buf.set_style(area, base_style);
 
     let (screen_label, table) = match mode {
         Mode::Ledger => ("Ledger", LEDGER_KEYS),
+        Mode::Run if graph_zoomed => ("Graph", GRAPH_KEYS),
         Mode::Run => ("Run", RUN_KEYS),
         Mode::Step => ("Step Inspector", STEP_KEYS),
     };
@@ -3347,6 +3382,51 @@ mod tests {
         assert_eq!(state.handle_key(&key(KeyCode::BackTab)), AcpxOutcome::Changed);
         assert!(!state.detail.is_focused());
         assert!(!state.active_shortcut_labels().contains(&"Esc tree"));
+    }
+
+    #[test]
+    fn acpx_graph_moves_the_shared_selection_and_enter_returns_to_graph() {
+        let fx = write_fixture("completed");
+        let mut state = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
+        assert!(state.open_run(&fx.run_dir));
+        let area = Rect::new(0, 0, 140, 35);
+        let draw = |state: &mut AcpxModalState| {
+            let mut buf = Buffer::empty(area);
+            render_acpx_modal(&mut buf, area, state, false);
+        };
+
+        draw(&mut state);
+        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
+        assert!(state.detail.is_focused());
+
+        assert_eq!(
+            state.handle_key(&key(KeyCode::Char('m'))),
+            AcpxOutcome::Changed
+        );
+        draw(&mut state);
+        assert!(!state.detail.is_focused());
+        assert!(state.run_view.as_ref().unwrap().graph_zoomed());
+        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
+        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Unchanged);
+        assert_eq!(
+            state.handle_key(&key(KeyCode::BackTab)),
+            AcpxOutcome::Unchanged
+        );
+        assert_eq!(state.handle_key(&key(KeyCode::Up)), AcpxOutcome::Changed);
+        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(0));
+
+        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
+        assert_eq!(state.mode(), Mode::Step);
+        assert_eq!(state.inspector.as_ref().map(|(index, _)| *index), Some(0));
+        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
+        assert!(state.run_view.as_ref().unwrap().graph_zoomed());
+        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(0));
+
+        assert_eq!(state.handle_key(&key(KeyCode::Down)), AcpxOutcome::Changed);
+        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
+        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
+        assert!(!state.run_view.as_ref().unwrap().graph_zoomed());
+        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
     }
 
     #[test]

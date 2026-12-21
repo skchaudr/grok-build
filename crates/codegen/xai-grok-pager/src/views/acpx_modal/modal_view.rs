@@ -1,5 +1,5 @@
 //! Pure view-model helpers for the `/acpx` single-run modal: pane zoom/layout,
-//! branch-pruned graph views, vertical graph viewport slicing, waiting-gate
+//! branch-pruned graph views, spatial selection, waiting-gate
 //! banners with preceding failure context, and per-step structural badges.
 
 use std::collections::HashSet;
@@ -223,68 +223,56 @@ pub fn prune_run_for_graph(run: &Run) -> Run {
     pruned
 }
 
-/// Slice a rendered graph (`lines`) to fit `budget_rows` at `scroll_y`, returning `(visible_lines, clamped_scroll_y)`.
-pub fn slice_graph_viewport(
-    lines: &[Line<'static>],
-    budget_rows: usize,
-    scroll_y: usize,
-    zoom: ModalZoom,
-    width: usize,
-    theme: &Theme,
-) -> (Vec<Line<'static>>, usize) {
-    if budget_rows == 0 || lines.is_empty() {
-        return (Vec::new(), 0);
-    }
+#[derive(Clone, Copy)]
+pub(super) enum GraphDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
 
-    if lines.len() <= budget_rows {
-        return (lines.to_vec(), 0);
-    }
-
-    let content_rows = budget_rows.saturating_sub(1);
-    let hint_style = Style::default().fg(theme.gray_dim);
-
-    match zoom {
-        ModalZoom::Graph => {
-            let max_scroll = lines.len().saturating_sub(content_rows);
-            let clamped = scroll_y.min(max_scroll);
-            let mut visible: Vec<Line<'static>> = lines
-                .iter()
-                .skip(clamped)
-                .take(content_rows)
-                .cloned()
-                .collect();
-
-            let start_row = clamped.saturating_add(1).min(lines.len());
-            let end_row = clamped.saturating_add(content_rows).min(lines.len());
-            let hint = if content_rows == 0 {
-                format!(
-                    "↕ {} graph lines (j/k scroll, m/Esc back)",
-                    lines.len()
-                )
-            } else {
-                format!(
-                    "↕ rows {start_row}-{end_row}/{} (j/k scroll, m/Esc back)",
-                    lines.len()
-                )
+pub(super) fn graph_neighbour<'a>(
+    nodes: &'a [(String, Rect)],
+    current: Rect,
+    direction: GraphDirection,
+) -> Option<(&'a str, Rect)> {
+    let cx = u32::from(current.x) * 2 + u32::from(current.width);
+    let cy = u32::from(current.y) * 2 + u32::from(current.height);
+    nodes
+        .iter()
+        .filter_map(|(id, rect)| {
+            let nx = u32::from(rect.x) * 2 + u32::from(rect.width);
+            let ny = u32::from(rect.y) * 2 + u32::from(rect.height);
+            let (dx, dy) = (nx.abs_diff(cx), ny.abs_diff(cy));
+            let same_row = rect.y < current.bottom() && current.y < rect.bottom();
+            let (ahead, score) = match direction {
+                GraphDirection::Up => (rect.bottom() <= current.y, dy * 2 + dx),
+                GraphDirection::Down => (current.bottom() <= rect.y, dy * 2 + dx),
+                GraphDirection::Left => (same_row && rect.right() <= current.x, dx + dy * 4),
+                GraphDirection::Right => (same_row && current.right() <= rect.x, dx + dy * 4),
             };
-            visible.push(Line::from(Span::styled(
-                truncate_str(&hint, width),
-                hint_style,
-            )));
-            (visible, clamped)
-        }
-        ModalZoom::Split | ModalZoom::Detail => {
-            let mut visible: Vec<Line<'static>> =
-                lines.iter().take(content_rows).cloned().collect();
-            let hidden = lines.len().saturating_sub(content_rows);
-            let hint = format!("… press m to maximize graph ({hidden} more)");
-            visible.push(Line::from(Span::styled(
-                truncate_str(&hint, width),
-                hint_style,
-            )));
-            (visible, 0)
-        }
+            ahead.then_some((score, rect.y, rect.x, id.as_str(), *rect))
+        })
+        .min_by_key(|(score, y, x, id, _)| (*score, *y, *x, *id))
+        .map(|(_, _, _, id, rect)| (id, rect))
+}
+
+/// Keep the selected node in view using the closest valid vertical offset.
+pub(super) fn graph_scroll(
+    total_rows: usize,
+    viewport_rows: usize,
+    previous: usize,
+    selected: Option<Rect>,
+) -> usize {
+    if viewport_rows == 0 {
+        return previous;
     }
+    let offset = selected.map_or(previous, |rect| {
+        let top = usize::from(rect.y);
+        let bottom = usize::from(rect.bottom()).saturating_sub(viewport_rows);
+        previous.clamp(top.min(bottom), top.max(bottom))
+    });
+    offset.min(total_rows.saturating_sub(viewport_rows))
 }
 
 /// Build the multi-line banner for a waiting gate in `/acpx`, automatically querying
@@ -726,46 +714,28 @@ mod tests {
     }
 
     #[test]
-    fn slice_graph_viewport_scrolls_in_graph_zoom_and_hints_in_split() {
-        let theme = Theme::default();
-        let lines: Vec<Line<'static>> = (0..12)
-            .map(|i| Line::from(format!("graph-row-{i}")))
-            .collect();
+    fn graph_scroll_keeps_visible_nodes_still_and_reveals_clipped_nodes() {
+        assert_eq!(graph_scroll(40, 10, 4, Some(Rect::new(0, 7, 8, 3))), 4);
+        assert_eq!(graph_scroll(40, 10, 4, Some(Rect::new(0, 13, 8, 3))), 6);
+        assert_eq!(graph_scroll(40, 10, 6, Some(Rect::new(0, 5, 8, 3))), 5);
+        assert_eq!(graph_scroll(40, 10, 9, Some(Rect::new(0, 7, 8, 15))), 9);
+        assert_eq!(graph_scroll(12, 16, 4, Some(Rect::new(0, 7, 8, 3))), 0);
+    }
 
-        // Graph zoom scrolls vertically and clamps at the end.
-        let (vis_top, scroll_top) =
-            slice_graph_viewport(&lines, 5, 0, ModalZoom::Graph, 80, &theme);
-        assert_eq!(scroll_top, 0);
-        assert_eq!(vis_top.len(), 5);
-        assert_eq!(line_text(&vis_top[0]), "graph-row-0");
-        assert_eq!(line_text(&vis_top[3]), "graph-row-3");
-        assert!(line_text(&vis_top[4]).contains("1-4/12"));
-
-        let (vis_mid, scroll_mid) =
-            slice_graph_viewport(&lines, 5, 4, ModalZoom::Graph, 80, &theme);
-        assert_eq!(scroll_mid, 4);
-        assert_eq!(line_text(&vis_mid[0]), "graph-row-4");
-        assert_eq!(line_text(&vis_mid[3]), "graph-row-7");
-
-        let (vis_end, scroll_end) =
-            slice_graph_viewport(&lines, 5, 99, ModalZoom::Graph, 80, &theme);
-        assert_eq!(scroll_end, 8);
-        assert_eq!(line_text(&vis_end[0]), "graph-row-8");
-        assert_eq!(line_text(&vis_end[3]), "graph-row-11");
-
-        // Split mode truncates and appends the maximize hint.
-        let (vis_split, scroll_split) =
-            slice_graph_viewport(&lines, 5, 3, ModalZoom::Split, 80, &theme);
-        assert_eq!(scroll_split, 0);
-        assert_eq!(vis_split.len(), 5);
-        assert_eq!(line_text(&vis_split[0]), "graph-row-0");
-        assert!(line_text(&vis_split[4]).contains("press m to maximize graph"));
-
-        // Fits without truncation.
-        let (vis_all, scroll_all) =
-            slice_graph_viewport(&lines[..3], 5, 2, ModalZoom::Graph, 80, &theme);
-        assert_eq!(scroll_all, 0);
-        assert_eq!(vis_all.len(), 3);
+    #[test]
+    fn graph_navigation_stays_on_the_row_for_left_and_right() {
+        let source = Rect::new(20, 8, 10, 4);
+        let nodes = vec![
+            ("source".into(), source),
+            ("left".into(), Rect::new(2, 8, 9, 5)),
+            ("above_right".into(), Rect::new(33, 1, 9, 3)),
+            ("below".into(), Rect::new(19, 15, 10, 3)),
+        ];
+        let select = |direction| graph_neighbour(&nodes, source, direction).map(|(id, _)| id);
+        assert_eq!(select(GraphDirection::Left), Some("left"));
+        assert_eq!(select(GraphDirection::Right), None);
+        assert_eq!(select(GraphDirection::Up), Some("above_right"));
+        assert_eq!(select(GraphDirection::Down), Some("below"));
     }
 
     #[test]

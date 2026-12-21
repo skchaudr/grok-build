@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Theme-derived styles used when painting a diagram.
-#[derive(Clone, Copy)]
-pub(crate) struct MermaidStyles {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MermaidStyles {
     pub border: Style,
     pub node_text: Style,
     pub edge: Style,
@@ -23,6 +24,50 @@ pub(crate) struct MermaidStyles {
 pub(crate) struct MermaidArt {
     pub styled_lines: Vec<Line<'static>>,
     pub plain_lines: Vec<String>,
+}
+
+/// Terminal art and node bounds in display cells, keyed by Mermaid node ID.
+pub struct RenderedFlowchart {
+    pub lines: Vec<Line<'static>>,
+    pub nodes: HashMap<String, Rect>,
+    pub width: usize,
+}
+
+/// Render an ungrouped flowchart that fits the given width and renderer limits.
+pub fn render_flat_flowchart(
+    source: &str,
+    styles: &MermaidStyles,
+    max_width: usize,
+) -> Option<RenderedFlowchart> {
+    let graph = parse_graph(source)?;
+    if !graph.groups.is_empty() {
+        return None;
+    }
+    let (canvas, placed) = flowchart_canvas(&graph, Some(max_width)).ok()?;
+    let (lines, _) = canvas.to_lines(styles);
+    let nodes = graph
+        .index
+        .into_iter()
+        .filter_map(|(id, index)| {
+            let p = placed.get(index)?;
+            let x = if graph.dir == Dir::Left {
+                canvas.w - p.x - p.w
+            } else {
+                p.x
+            };
+            let y = if graph.dir == Dir::Up {
+                canvas.h - p.y - p.h
+            } else {
+                p.y
+            };
+            Some((id, Rect::new(x as u16, y as u16, p.w as u16, p.h as u16)))
+        })
+        .collect();
+    Some(RenderedFlowchart {
+        lines,
+        nodes,
+        width: canvas.w,
+    })
 }
 
 const MAX_LABEL: usize = 28;
@@ -1425,7 +1470,7 @@ fn render_class(
             NodeExtra::Compartments(vec![title, info.attrs.clone(), info.methods.clone()])
         })
         .collect();
-    let mut canvas = layout_canvas(graph, &extras, max_width)?;
+    let (mut canvas, _) = layout_canvas(graph, &extras, max_width)?;
     match graph.dir {
         Dir::Up => canvas.flip_vertical(),
         Dir::Left => canvas.flip_horizontal(),
@@ -1845,18 +1890,26 @@ fn layout_flowchart(
     styles: &MermaidStyles,
     max_width: Option<usize>,
 ) -> Result<MermaidArt, Oversize> {
-    let extras: Vec<NodeExtra> = (0..graph.nodes.len()).map(|_| NodeExtra::Plain).collect();
-    let mut canvas = layout_canvas(graph, &extras, max_width)?;
-    match graph.dir {
-        Dir::Up => canvas.flip_vertical(),
-        Dir::Left => canvas.flip_horizontal(),
-        _ => {}
-    }
+    let (canvas, _) = flowchart_canvas(graph, max_width)?;
     let (styled_lines, plain_lines) = canvas.to_lines(styles);
     Ok(MermaidArt {
         styled_lines,
         plain_lines,
     })
+}
+
+fn flowchart_canvas(
+    graph: &Graph,
+    max_width: Option<usize>,
+) -> Result<(Canvas, Vec<Placed>), Oversize> {
+    let extras: Vec<NodeExtra> = (0..graph.nodes.len()).map(|_| NodeExtra::Plain).collect();
+    let (mut canvas, placed) = layout_canvas(graph, &extras, max_width)?;
+    match graph.dir {
+        Dir::Up => canvas.flip_vertical(),
+        Dir::Left => canvas.flip_horizontal(),
+        _ => {}
+    }
+    Ok((canvas, placed))
 }
 
 enum NodeExtra {
@@ -1869,7 +1922,7 @@ fn layout_canvas(
     graph: &Graph,
     extras: &[NodeExtra],
     max_width: Option<usize>,
-) -> Result<Canvas, Oversize> {
+) -> Result<(Canvas, Vec<Placed>), Oversize> {
     let n = graph.nodes.len();
     if n == 0 {
         return Err(Oversize::Cells);
@@ -2053,7 +2106,7 @@ fn layout_canvas(
     }
 
     canvas.finalize_mask();
-    Ok(canvas)
+    Ok((canvas, placed))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -2236,7 +2289,7 @@ fn build_scope(
         over_cap: false,
         dir: graph.dir,
     };
-    layout_canvas(&synth, &extras, max_width)
+    layout_canvas(&synth, &extras, max_width).map(|(canvas, _)| canvas)
 }
 
 fn draw_class_box(canvas: &mut Canvas, p: &Placed, sections: &[Vec<String>]) {
@@ -4108,6 +4161,32 @@ mod tests {
         assert_eq!(node(&g, 0).label, "Start");
         assert_eq!(node(&g, 1).label, "End");
         assert!(g.dir == Dir::Right);
+    }
+
+    #[test]
+    fn exposed_node_bounds_match_the_rendered_directions() {
+        for dir in ["TD", "BT", "LR", "RL"] {
+            let source = format!("flowchart {dir}\n  a[\"広い\"] --> b[End]");
+            let art = render_flat_flowchart(&source, &styles(), 120).unwrap();
+            let a = *art.nodes.get("a").unwrap();
+            let b = *art.nodes.get("b").unwrap();
+            match dir {
+                "TD" => assert!(a.bottom() <= b.y),
+                "BT" => assert!(b.bottom() <= a.y),
+                "LR" => assert!(a.right() <= b.x),
+                "RL" => assert!(b.right() <= a.x),
+                _ => unreachable!(),
+            }
+            assert!(usize::from(a.right()) <= art.width);
+            assert!(usize::from(a.bottom()) <= art.lines.len());
+            assert!(
+                art.lines
+                    .get(usize::from(a.y) + 1)
+                    .unwrap()
+                    .to_string()
+                    .contains("広い")
+            );
+        }
     }
 
     #[test]

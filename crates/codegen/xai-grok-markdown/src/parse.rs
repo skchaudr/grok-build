@@ -26,6 +26,19 @@ use crate::style::{MarkdownStyle, TableBorders};
 use crate::syntax::{Syntect, syntax_highlight_raw};
 use crate::url_scan;
 
+impl From<&MarkdownStyle> for crate::mermaid::MermaidStyles {
+    fn from(style: &MarkdownStyle) -> Self {
+        let rule = style.rule.style_into();
+        Self {
+            border: rule,
+            node_text: style.text.style_into(),
+            edge: rule,
+            edge_label: style.emphasis_inner.style_into(),
+            title: style.strong_inner.style_into(),
+        }
+    }
+}
+
 /// Trait for converting anstyle to ratatui style.
 trait StyleInto<T> {
     fn style_into(self) -> T;
@@ -1374,14 +1387,7 @@ impl<'a, 'b, 'syn, 'oc> MarkdownParser<'a, 'b, 'syn, 'oc> {
 
     /// Render a mermaid code block into a [`MermaidReplace`]; `true` if drawn.
     fn try_push_mermaid(&mut self, text: &str, range: &Range<usize>) -> bool {
-        let line_style = self.ms.rule.style_into();
-        let styles = crate::mermaid::MermaidStyles {
-            border: line_style,
-            node_text: self.ms.text.style_into(),
-            edge: line_style,
-            edge_label: self.ms.emphasis_inner.style_into(),
-            title: self.ms.strong_inner.style_into(),
-        };
+        let styles = crate::mermaid::MermaidStyles::from(&self.ms);
         match crate::mermaid::render(text, &styles, self.max_table_width) {
             Some(art) => {
                 self.buffers

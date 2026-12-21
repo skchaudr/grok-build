@@ -11,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use xai_grok_markdown::{MermaidStyles, RenderedFlowchart, render_flat_flowchart};
 
 use crate::acpx::bundle::{
     self, AgentSettings, NodeKind, NodeState, Outcome, Run, RunStatus, Step, TraceEvent,
@@ -18,12 +19,11 @@ use crate::acpx::bundle::{
 };
 use crate::acpx::graph::{Direction, mermaid_source};
 use crate::render::line_utils::truncate_str;
-use crate::scrollback::blocks::markdown_content::MarkdownContent;
-use crate::theme::Theme;
+use crate::theme::{Theme, md_style};
 use crate::views::acpx_modal::detail::{DetailTarget, value_inline_summary};
 use crate::views::acpx_modal::modal_view::{
-    ModalZoom, build_waiting_gate_banner, compute_run_body_layout, format_step_structure_annotation,
-    prune_run_for_graph, slice_graph_viewport,
+    GraphDirection, ModalZoom, build_waiting_gate_banner, compute_run_body_layout,
+    format_step_structure_annotation, graph_neighbour, graph_scroll, prune_run_for_graph,
 };
 use crate::views::traces_fold::{FoldNode, FoldState, FoldTree};
 use crate::views::traces_modal::fmt_age;
@@ -84,13 +84,47 @@ enum StageOwner {
     Live(String),
 }
 
-#[derive(Debug, Clone)]
 struct GraphCache {
     width: u16,
+    styles: MermaidStyles,
+    node_ids: Vec<String>,
     lr_src: String,
     td_src: String,
-    lr_lines: Vec<Line<'static>>,
-    td_lines: Vec<Line<'static>>,
+    lr: Option<GraphArt>,
+    td: Option<GraphArt>,
+}
+
+struct GraphArt {
+    lines: Vec<Line<'static>>,
+    width: u16,
+    nodes: Vec<(String, Rect)>,
+}
+
+impl GraphArt {
+    fn from_rendered(rendered: RenderedFlowchart, node_ids: &[String]) -> Self {
+        let nodes = node_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                rendered
+                    .nodes
+                    .get(&format!("n{index}"))
+                    .map(|rect| (id.clone(), *rect))
+            })
+            .collect();
+        Self {
+            lines: rendered.lines,
+            width: rendered.width as u16,
+            nodes,
+        }
+    }
+
+    fn bounds(&self, id: &str) -> Option<Rect> {
+        self.nodes
+            .iter()
+            .find(|(node, _)| node == id)
+            .map(|(_, rect)| *rect)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,7 +153,9 @@ pub struct RunViewState {
     graph_cache: Option<GraphCache>,
     answered: Option<String>,
     zoom: ModalZoom,
-    graph_scroll: usize,
+    return_to_graph: bool,
+    graph_rect: Rect,
+    graph_scroll: [usize; 2],
 }
 
 impl RunViewState {
@@ -142,7 +178,9 @@ impl RunViewState {
             graph_cache: None,
             answered: None,
             zoom: ModalZoom::Split,
-            graph_scroll: 0,
+            return_to_graph: false,
+            graph_rect: Rect::default(),
+            graph_scroll: [0; 2],
         };
         st.rebuild_tree();
         st.select_initial_stage();
@@ -208,6 +246,10 @@ impl RunViewState {
         self.zoom == ModalZoom::Detail
     }
 
+    pub fn graph_zoomed(&self) -> bool {
+        self.zoom == ModalZoom::Graph
+    }
+
     pub fn captures_keys(&self) -> bool {
         self.gate_confirm.is_some()
     }
@@ -259,6 +301,10 @@ impl RunViewState {
             .and_then(|&i| self.tree.nodes.get(i))
             .map(|n| n.key.clone());
 
+        let previous_stage = (self.graph_zoomed() || self.return_to_graph)
+            .then(|| self.selected_graph_node())
+            .flatten();
+
         // Find the nearest earlier root key as fallback.
         let prev_root_keys: Vec<String> = vis
             .iter()
@@ -271,7 +317,6 @@ impl RunViewState {
 
         self.rebuild_tree();
         self.fold.retain(&self.tree);
-        self.graph_cache = None;
 
         let new_vis = self.visible();
         if new_vis.is_empty() {
@@ -285,6 +330,10 @@ impl RunViewState {
                 .position(|&i| self.tree.nodes.get(i).is_some_and(|n| &n.key == key))
         {
             self.selected = pos;
+            return;
+        }
+
+        if previous_stage.is_some_and(|id| self.select_graph_node(&id)) {
             return;
         }
 
@@ -323,6 +372,15 @@ impl RunViewState {
     }
 
     pub fn shortcuts(&self) -> Vec<&'static str> {
+        if self.graph_zoomed() {
+            return vec![
+                "↑↓/jk stages",
+                "←→ branches",
+                "Enter detail",
+                "m/Esc split",
+                "? keys",
+            ];
+        }
         let mut out = vec!["Enter step", "r replay"];
         if self.run.summary.status == RunStatus::Waiting
             && self.answered.is_none()
@@ -386,35 +444,29 @@ impl RunViewState {
         }
 
         if self.zoom != ModalZoom::Split && matches!(key.code, KeyCode::Esc) {
-            self.zoom = ModalZoom::Split;
-            self.graph_scroll = 0;
+            self.zoom = if std::mem::take(&mut self.return_to_graph) {
+                ModalZoom::Graph
+            } else {
+                ModalZoom::Split
+            };
             return RunOutcome::Changed;
         }
         if matches!(key.code, KeyCode::Char('m') | KeyCode::Char('z')) {
             self.zoom = self.zoom.toggle_graph();
-            self.graph_scroll = 0;
+            self.return_to_graph = false;
             return RunOutcome::Changed;
         }
         if matches!(key.code, KeyCode::Char('M') | KeyCode::Char('Z')) {
-            self.zoom = self.zoom.toggle_detail();
+            if self.detail_zoomed() && std::mem::take(&mut self.return_to_graph) {
+                self.zoom = ModalZoom::Graph;
+            } else {
+                self.return_to_graph = self.graph_zoomed();
+                self.zoom = self.zoom.toggle_detail();
+            }
             return RunOutcome::Changed;
         }
-        if self.zoom == ModalZoom::Graph {
-            match key.code {
-                KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => {
-                    self.graph_scroll = self.graph_scroll.saturating_add(1);
-                    return RunOutcome::Changed;
-                }
-                KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => {
-                    let next = self.graph_scroll.saturating_sub(1);
-                    if next == self.graph_scroll {
-                        return RunOutcome::Unchanged;
-                    }
-                    self.graph_scroll = next;
-                    return RunOutcome::Changed;
-                }
-                _ => {}
-            }
+        if self.graph_zoomed() && !matches!(key.code, KeyCode::Char('r' | 'y')) {
+            return self.handle_graph_key(key);
         }
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -653,6 +705,114 @@ impl RunViewState {
         }
     }
 
+    fn selected_graph_node(&self) -> Option<String> {
+        match self.detail_target() {
+            DetailTarget::Step(index) => self.run.steps.get(index).map(|step| step.node_id.clone()),
+            DetailTarget::Node(id) => Some(id),
+            DetailTarget::Run => None,
+        }
+    }
+
+    fn select_graph_node(&mut self, id: &str) -> bool {
+        // Later attempts and the live stage take precedence over earlier attempts.
+        let Some(index) = self.payloads.iter().rposition(|payload| match payload {
+            NodePayload::StepStage { step_idx, .. } => self
+                .run
+                .steps
+                .get(*step_idx)
+                .is_some_and(|step| step.node_id == id),
+            NodePayload::LiveStage { node_id, .. } | NodePayload::SkippedNode { node_id, .. } => {
+                node_id == id
+            }
+            _ => false,
+        }) else {
+            return false;
+        };
+        if let Some(parent) = self.tree.nodes.get(index).and_then(|node| node.parent) {
+            self.fold.expand(&self.tree, parent);
+        }
+        let Some(pos) = self.visible().iter().position(|&node| node == index) else {
+            return false;
+        };
+        self.selected = pos;
+        true
+    }
+
+    fn move_graph(&mut self, direction: GraphDirection, page: bool) -> bool {
+        let Some(graph) = self.graph_art() else {
+            return false;
+        };
+        let Some(from) = self.selected_graph_node().and_then(|id| graph.bounds(&id)) else {
+            return false;
+        };
+        let Some((mut id, mut rect)) = graph_neighbour(&graph.nodes, from, direction) else {
+            return false;
+        };
+        if page {
+            let rows = self.graph_rect.height.saturating_sub(1);
+            while rect.y.abs_diff(from.y) < rows {
+                let Some((next_id, next_rect)) = graph_neighbour(&graph.nodes, rect, direction)
+                else {
+                    break;
+                };
+                (id, rect) = (next_id, next_rect);
+            }
+        }
+        let target = id.to_owned();
+        self.select_graph_node(&target)
+    }
+
+    pub fn graph_wheel(&mut self, x: u16, y: u16, delta: isize) -> Option<bool> {
+        let over_graph = x >= self.graph_rect.x
+            && x < self.graph_rect.right()
+            && y >= self.graph_rect.y
+            && y < self.graph_rect.bottom();
+        if !self.graph_zoomed() && !over_graph {
+            return None;
+        }
+        let direction = if delta > 0 {
+            GraphDirection::Down
+        } else {
+            GraphDirection::Up
+        };
+        Some(over_graph && !self.captures_keys() && self.move_graph(direction, false))
+    }
+
+    fn handle_graph_key(&mut self, key: &KeyEvent) -> RunOutcome {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+        {
+            return RunOutcome::Unchanged;
+        }
+        let direction = match key.code {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => GraphDirection::Up,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => GraphDirection::Down,
+            KeyCode::Left | KeyCode::Char('h') => GraphDirection::Left,
+            KeyCode::Right | KeyCode::Char('l') => GraphDirection::Right,
+            KeyCode::Enter => {
+                return match self.detail_target() {
+                    DetailTarget::Step(index) => RunOutcome::OpenStep(index),
+                    DetailTarget::Node(_) => {
+                        self.return_to_graph = true;
+                        self.zoom = ModalZoom::Detail;
+                        RunOutcome::Changed
+                    }
+                    DetailTarget::Run => RunOutcome::Unchanged,
+                };
+            }
+            _ => return RunOutcome::Unchanged,
+        };
+        if self.move_graph(
+            direction,
+            matches!(key.code, KeyCode::PageUp | KeyCode::PageDown),
+        ) {
+            RunOutcome::Changed
+        } else {
+            RunOutcome::Unchanged
+        }
+    }
+
     #[cfg(test)]
     fn render(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme, now_ms: i64) {
         let facts = self.header_facts(now_ms);
@@ -668,6 +828,7 @@ impl RunViewState {
         overflow_facts: Option<&str>,
     ) {
         self.detail_rect = None;
+        self.graph_rect = Rect::default();
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -688,32 +849,21 @@ impl RunViewState {
             y = y.saturating_add(1);
         }
 
-        let want_graph = self.zoom == ModalZoom::Graph
-            || (self.show_graph && self.zoom != ModalZoom::Detail);
-        let prepared = if want_graph {
-            self.prepare_graph_lines(area.width, usize::MAX, theme)
+        let want_graph = self.graph_zoomed() || (self.show_graph && self.zoom != ModalZoom::Detail);
+        let graph_lines = if want_graph {
+            self.prepare_graph(area.width);
+            self.graph_art()
+                .map_or(usize::from(!self.run.flow.nodes.is_empty()), |graph| {
+                    graph.lines.len()
+                })
         } else {
-            Vec::new()
+            0
         };
-        let layout = compute_run_body_layout(area, y, prepared.len(), self.show_graph, self.zoom);
+        let layout = compute_run_body_layout(area, y, graph_lines, self.show_graph, self.zoom);
 
         if layout.graph_rows > 0 {
-            let (visible, scroll) = slice_graph_viewport(
-                &prepared,
-                layout.graph_rows,
-                self.graph_scroll,
-                self.zoom,
-                area.width as usize,
-                theme,
-            );
-            self.graph_scroll = scroll;
-            for (i, gline) in visible.into_iter().enumerate() {
-                let row = y.saturating_add(i as u16);
-                if row >= max_y {
-                    break;
-                }
-                buf.set_line(area.x, row, &gline, area.width);
-            }
+            let rect = Rect::new(area.x, y, area.width, layout.graph_rows as u16);
+            self.render_graph(buf, rect, theme);
         }
 
         if layout.show_separator {
@@ -1316,67 +1466,154 @@ impl RunViewState {
             .collect()
     }
 
-    fn prepare_graph_lines(
-        &mut self,
-        width: u16,
-        max_rows: usize,
-        theme: &Theme,
-    ) -> Vec<Line<'static>> {
-        let w = width as usize;
-        let graph_run = prune_run_for_graph(&self.run);
-        let lr_src = mermaid_source(&graph_run, Direction::LeftRight, self.answered.is_some());
-        let td_src = mermaid_source(&graph_run, Direction::TopDown, self.answered.is_some());
+    fn prepare_graph(&mut self, width: u16) {
+        let run = prune_run_for_graph(&self.run);
+        let lr_src = mermaid_source(&run, Direction::LeftRight, self.answered.is_some());
+        let td_src = mermaid_source(&run, Direction::TopDown, self.answered.is_some());
+        let node_ids: Vec<_> = run.flow.nodes.iter().map(|node| node.id.clone()).collect();
+        let styles = MermaidStyles::from(&md_style::style());
 
-        let cache_valid = self.graph_cache.as_ref().is_some_and(|c| {
-            c.width == width && c.lr_src == lr_src && c.td_src == td_src
-        });
-
-        if !cache_valid {
-            let lr_lines = render_mermaid_lines(&lr_src, w);
-            let td_lines = render_mermaid_lines(&td_src, w);
-            self.graph_cache = Some(GraphCache {
-                width,
-                lr_src,
-                td_src,
-                lr_lines,
-                td_lines,
-            });
+        if self.graph_cache.as_ref().is_some_and(|cache| {
+            cache.width == width
+                && cache.styles == styles
+                && cache.node_ids == node_ids
+                && cache.lr_src == lr_src
+                && cache.td_src == td_src
+        }) {
+            return;
         }
 
-        let Some(cache) = self.graph_cache.as_ref() else {
-            return Vec::new();
+        let to_art = |src: &str| {
+            render_flat_flowchart(src, &styles, usize::from(width))
+                .map(|rendered| GraphArt::from_rendered(rendered, &node_ids))
+        };
+        let (lr, td) = (to_art(&lr_src), to_art(&td_src));
+        self.graph_cache = Some(GraphCache {
+            width,
+            styles,
+            node_ids,
+            lr_src,
+            td_src,
+            lr,
+            td,
+        });
+    }
+
+    fn graph_art(&self) -> Option<&GraphArt> {
+        let cache = self.graph_cache.as_ref()?;
+        if self.graph_zoomed() {
+            // In zoom, give the workflow a vertical reading order when it fits.
+            cache.td.as_ref().or(cache.lr.as_ref())
+        } else {
+            cache.lr.as_ref().or(cache.td.as_ref())
+        }
+    }
+
+    fn render_graph(&mut self, buf: &mut Buffer, area: Rect, theme: &Theme) {
+        let Some(graph) = self.graph_art() else {
+            if !self.run.flow.nodes.is_empty() {
+                buf.set_stringn(
+                    area.x,
+                    area.y,
+                    "Graph exceeds the width or renderer limits",
+                    usize::from(area.width),
+                    Style::default().fg(theme.gray_dim),
+                );
+            }
+            return;
         };
 
-        let lr_bad = is_source_listing(&cache.lr_lines)
-            || cache.lr_lines.len() > max_rows
-            || any_line_wider(&cache.lr_lines, w);
-
-        if !lr_bad {
-            return cache.lr_lines.clone();
+        if self.graph_zoomed()
+            && self
+                .selected_graph_node()
+                .and_then(|id| graph.bounds(&id))
+                .is_none()
+        {
+            // If the list is on a group header, make a stage the shared selection.
+            let first = graph
+                .nodes
+                .iter()
+                .min_by_key(|(id, rect)| (id != &self.run.flow.start_at, rect.y, rect.x))
+                .map(|(id, _)| id.clone());
+            if let Some(id) = first {
+                self.select_graph_node(&id);
+            }
         }
 
-        if is_source_listing(&cache.td_lines) || any_line_wider(&cache.td_lines, w) {
-            return vec![Line::from(Span::styled(
-                truncate_str("graph does not fit at this width (v hides this line)", w),
-                Style::default().fg(theme.gray_dim),
-            ))];
-        }
-
-        if cache.td_lines.len() <= max_rows {
-            return cache.td_lines.clone();
-        }
-
-        let mut out: Vec<Line<'static>> = cache
-            .td_lines
+        let zoom = self.graph_zoomed();
+        let scroll_slot = usize::from(zoom);
+        let Some(graph) = self.graph_art() else {
+            return;
+        };
+        let selected = self.selected_graph_node().and_then(|id| graph.bounds(&id));
+        let total = graph.lines.len();
+        let clipped = total > usize::from(area.height);
+        let content_rows = usize::from(area.height).saturating_sub(usize::from(clipped));
+        let scroll = graph_scroll(
+            total,
+            content_rows,
+            self.graph_scroll[scroll_slot],
+            selected,
+        );
+        let x = if zoom {
+            area.x + area.width.saturating_sub(graph.width) / 2
+        } else {
+            area.x
+        };
+        let y = if zoom && !clipped {
+            area.y + (content_rows.saturating_sub(total) / 2) as u16
+        } else {
+            area.y
+        };
+        let drawn_rows = total.saturating_sub(scroll).min(content_rows) as u16;
+        for (row, line) in graph
+            .lines
             .iter()
-            .take(max_rows.saturating_sub(1))
-            .cloned()
-            .collect();
-        out.push(Line::from(Span::styled(
-            truncate_str("… graph cut (v hides it)", w),
-            Style::default().fg(theme.gray_dim),
-        )));
-        out
+            .skip(scroll)
+            .take(content_rows)
+            .enumerate()
+        {
+            buf.set_line(x, y + row as u16, line, graph.width);
+        }
+        if let Some(rect) = selected {
+            let top = i32::from(y) + i32::from(rect.y) - scroll as i32;
+            let bottom = top + i32::from(rect.height) - 1;
+            let border = Style::default()
+                .fg(theme.text_primary)
+                .add_modifier(Modifier::BOLD);
+            for row in top.max(i32::from(y))..=bottom.min(i32::from(y) + i32::from(drawn_rows) - 1)
+            {
+                let row = row as u16;
+                if i32::from(row) == top || i32::from(row) == bottom {
+                    buf.set_style(Rect::new(x + rect.x, row, rect.width, 1), border);
+                } else {
+                    buf.set_style(Rect::new(x + rect.x, row, 1, 1), border);
+                    buf.set_style(Rect::new(x + rect.right() - 1, row, 1, 1), border);
+                }
+            }
+        }
+        if clipped {
+            let hint = if content_rows == 0 {
+                format!("Graph has {total} rows")
+            } else if zoom {
+                format!(
+                    "↑↓ rows {}–{} of {total}",
+                    scroll + 1,
+                    (scroll + content_rows).min(total)
+                )
+            } else {
+                "m/z maximizes graph".to_string()
+            };
+            buf.set_stringn(
+                area.x,
+                area.bottom() - 1,
+                hint,
+                usize::from(area.width),
+                Style::default().fg(theme.gray_dim),
+            );
+        }
+        self.graph_rect = Rect::new(x, y, graph.width, drawn_rows);
+        self.graph_scroll[scroll_slot] = scroll;
     }
 
     fn render_stages_pane(
@@ -2028,36 +2265,6 @@ fn wrap_banner(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn render_mermaid_lines(src: &str, width: usize) -> Vec<Line<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let md = format!("```mermaid\n{src}\n```");
-    let out = MarkdownContent::new_with_table_width(md, Some(width)).output(width);
-    out.lines.into_iter().map(|bl| bl.content).collect()
-}
-
-fn line_plain_text(line: &Line<'_>) -> String {
-    let mut s = String::new();
-    for span in &line.spans {
-        s.push_str(span.content.as_ref());
-    }
-    s
-}
-
-fn is_source_listing(lines: &[Line<'static>]) -> bool {
-    lines.iter().any(|l| {
-        let t = line_plain_text(l);
-        t.contains("mermaid: flowchart") || t.contains("too wide to display")
-    })
-}
-
-fn any_line_wider(lines: &[Line<'static>], width: usize) -> bool {
-    lines
-        .iter()
-        .any(|l| UnicodeWidthStr::width(line_plain_text(l).as_str()) > width)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2256,6 +2463,80 @@ mod tests {
         let st = RunViewState::new(run);
         assert_eq!(st.selected_step(), Some(2));
         assert_eq!(st.detail_target(), DetailTarget::Step(2));
+    }
+
+    #[test]
+    fn graph_keeps_its_camera_and_opens_unexecuted_stage_details() {
+        let mut view = RunViewState::new(sample_waiting_run(json!({})));
+        let area = Rect::new(0, 0, 145, 40);
+        let theme = Theme::default();
+        let draw = |view: &mut RunViewState| {
+            let mut buf = Buffer::empty(area);
+            view.render(&mut buf, area, &theme, 10_000);
+            buf
+        };
+        assert_eq!(
+            view.handle_key(&key(KeyCode::Char('m'))),
+            RunOutcome::Changed
+        );
+        let before = draw(&mut view);
+        let graph_rect = view.graph_rect;
+        let gate = view.graph_art().unwrap().bounds("gate").unwrap();
+        assert!(
+            before[(graph_rect.x + gate.x, graph_rect.y + gate.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+
+        assert_eq!(view.handle_key(&key(KeyCode::Down)), RunOutcome::Changed);
+        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
+        let after = draw(&mut view);
+        assert_eq!(graph_rect, view.graph_rect);
+        assert_eq!(view.graph_scroll[1], 0);
+        assert_eq!(buf_text(&before), buf_text(&after));
+        let deploy = view.graph_art().unwrap().bounds("deploy").unwrap();
+        assert!(
+            after[(graph_rect.x + deploy.x, graph_rect.y + deploy.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            !after[(graph_rect.x + gate.x, graph_rect.y + gate.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+
+        assert_eq!(view.handle_key(&key(KeyCode::Enter)), RunOutcome::Changed);
+        assert!(view.detail_zoomed());
+        assert_eq!(view.handle_key(&key(KeyCode::Esc)), RunOutcome::Changed);
+        assert!(view.graph_zoomed());
+        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
+    }
+
+    #[test]
+    fn graph_starts_on_live_stage_and_keeps_it_when_the_attempt_record_arrives() {
+        let mut run = sample_waiting_run(json!({}));
+        run.summary.status = RunStatus::Running;
+        run.summary.waiting_on = None;
+        run.summary.current_node = Some("deploy".into());
+        let mut view = RunViewState::new(run);
+        view.handle_key(&key(KeyCode::Char('m')));
+        let area = Rect::new(0, 0, 120, 35);
+        view.render(&mut Buffer::empty(area), area, &Theme::default(), 10_000);
+        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
+
+        let mut attempt = make_step(
+            "deploy#1",
+            "deploy",
+            NodeKind::Action,
+            Outcome::Ok,
+            Value::Null,
+        );
+        attempt.finished_ms = 0;
+        view.run_mut().steps.push(attempt);
+        view.sync();
+        assert_eq!(view.detail_target(), DetailTarget::Step(3));
+        assert_eq!(view.selected_graph_node().as_deref(), Some("deploy"));
     }
 
     #[test]
