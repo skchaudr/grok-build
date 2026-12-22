@@ -1297,7 +1297,7 @@ impl WorkbenchState {
             match self.route() {
                 Route::Library if self.searching => &["type to filter", "Enter keep", "Esc clear"],
                 Route::Library if self.is_home => {
-                    &["↵ open", "n new", "/ filter", "g menu", "Ctrl+D quit"]
+                    &["↵ open", "n new", "/ filter", "g menu", "Ctrl+D twice: quit"]
                 }
                 Route::Library => &["↵ open", "n new", "/ filter", "g menu"],
                 Route::Preview { .. } => &[

@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use xai_grok_pager_render::theme::Theme;
 
 const MENU_W: u16 = 44;
-const HINT_W: u16 = 5;
+const HINT_W: u16 = 6;
 const VALUE_W: u16 = 10;
 const MARKER: &str = "\u{25B8}";
 
