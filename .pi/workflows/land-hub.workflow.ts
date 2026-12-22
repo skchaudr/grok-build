@@ -1,4 +1,4 @@
-// Put the built bench-hub slices together: place, wire, test, review, repair, land on main. Needs a clean checkout.
+// Put the built bench-hub slices together: place, wire, test, review, repair, land on main, build, install. Needs a clean checkout.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { homedir } from "node:os";
@@ -12,8 +12,7 @@ import { action, agent, compute, defineWorkflow, idempotentEffect, manualEffect,
  *   review    fresh  read the diff against Sab's words and the approved screens
  *   repair    work   on a fail, fix the findings in place, then integrate again; 2 rounds at most
  *   land             commit every change and push main (action)
- *
- * The release build, the install and a look at the real screens come after, by hand.
+ *   install          one release build, installed on this Mac and on sab-air, checksums compared (action)
  */
 
 const HUB = ".pi/workflows/bench-hub";
@@ -275,6 +274,21 @@ export default defineWorkflow({
         return { commit: hash, files };
       },
     }),
+
+    install: action({
+      effect: manualEffect("fork.build-install"),
+      timeoutMs: 120 * 60_000,
+      run: async ({ signal }) => {
+        // The script refuses to start beside another cargo, so wait for that one to end.
+        while (spawnSync("pgrep", ["-x", "cargo"]).status === 0) {
+          signal.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 10_000));
+        }
+        const r = await run("zsh scripts/install-fork.sh", signal);
+        if (!r.ok) fail(`main has the change, but the build or install failed:\n${clip(r.out, 5000)}`);
+        return { installed: r.out.split("\n").filter((l) => l.includes(" matches here and on ")) };
+      },
+    }),
   },
   edges: [
     { from: "place", to: "integrate" },
@@ -283,5 +297,6 @@ export default defineWorkflow({
     { from: "verify_failed", to: "integrate" },
     { from: "review", switch: { on: "$.verdict", cases: { pass: "land", fail: "repair" } } },
     { from: "repair", to: "integrate" },
+    { from: "land", to: "install" },
   ],
 });
