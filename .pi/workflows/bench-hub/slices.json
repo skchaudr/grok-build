@@ -371,6 +371,136 @@
    ],
    "result": "The ledger keeps the default Sections view (glyph, flow name, state word, age) as the home list. The extra columns in the other orders (step marks, step count, agents, age, duration, inline path) go behind one column toggle and are off by default, on a key the builder checks is free in LedgerState::handle_key. The narrow inline preview and the wide side preview stay as they are. The footer shortcut list is cut to the few keys used most, and the rest stay reachable through `?`.",
    "title": "Ledger list: one calm row, detail on demand"
+  },
+  {
+   "id": "modal-2",
+   "check": "Open a run in grok acpx at 80 columns and at 160 columns in every shipped theme (GROK_THEME=<name>). Unselected stage rows read like `▸ 3 ✓ build  sonnet  2m` with no badge string; the selected stage and any failed stage show their badges; the footer is one short line; ? still lists m/z, M/Z, J/K, y; v, n, m, z, M, Z, J, K, y, 1-9, Space, ! all still work; a waiting run still shows the full gate banner at both widths.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/modal_view.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "endLine": 260,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 137
+    },
+    {
+     "endLine": 403,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 374
+    },
+    {
+     "endLine": 600,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 584
+    },
+    {
+     "endLine": 906,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 817
+    },
+    {
+     "endLine": 1467,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 1368
+    },
+    {
+     "endLine": 1830,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 1737
+    },
+    {
+     "endLine": 1983,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 1914
+    },
+    {
+     "endLine": 151,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/modal_view.rs",
+     "startLine": 21
+    },
+    {
+     "endLine": 427,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/modal_view.rs",
+     "startLine": 353
+    },
+    {
+     "endLine": 3045,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/run.rs",
+     "startLine": 2828
+    },
+    {
+     "endLine": 650,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/modal_view.rs",
+     "startLine": 599
+    }
+   ],
+   "result": "Run view keeps every key and capability but shows less at once. (1) Stage header rows show only number, glyph, node id, agent/kind label and duration; the structural badges (loop count, time budget, exit code, validator rejections, verdict, file summary, trace link) stay in the detail pane and show on the stage row only for the selected stage, or when a stage failed/timed out, instead of on every row. (2) The footer hint list from shortcuts() shrinks to the few keys needed now (Enter step, r replay, 1-9 gate when waiting, Space fold, v graph, n noise, Esc back, ? keys); m/z, M/Z, J/K, y stay bound and listed in the ? keys popup (builder confirms the popup lists them; if it does not, report it as wiring). (3) The facts header line (status · Steps visited · Elapsed · Finished ago · zoom badge) stays one row, is dropped from the wrapped multi-row form at widths under 100 by truncating to status · visited · elapsed. (4) The Running banner stays one row; the waiting-gate banner is untouched and always visible, the failure/stalled banners are untouched. (5) Graph: at widths under 100 the graph starts hidden unless the run is waiting (v still toggles it), and the clipped-graph hint stays. (6) Trace-event child rows keep the existing n toggle for heartbeat/artifact noise; the Result row stays. No new keys, no new widgets.",
+   "title": "De-cram the run view: quiet stage rows, short footer, one header line"
+  },
+  {
+   "id": "modal-3",
+   "check": "Open a finished action step with stderr output and events: the panel shows title, facts, Failure and Command, then `▸ stderr`, `▸ stdout`, `▸ Events (N)` as one-line rules instead of 30-row dumps. Put the cursor on `▸ Events (N)` and press Enter or Space: it flips to `▾`, the rows appear, and the cursor stays on the rule; the footer says 'Enter/Space expand' on a rule. Press Y with sections folded: the clipboard still holds the Events and stdout text. Switching to another step re-folds (existing expanded.clear() on target change). Look at the rule markers in every shipped theme with GROK_THEME=<name> (use theme.accent_tool like tool_row_line).",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "endLine": 132,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 43
+    },
+    {
+     "endLine": 245,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 225
+    },
+    {
+     "endLine": 471,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 413
+    },
+    {
+     "endLine": 1369,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 1056
+    },
+    {
+     "endLine": 1603,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 1574
+    },
+    {
+     "endLine": 1690,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 1641
+    },
+    {
+     "endLine": 2101,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 2027
+    },
+    {
+     "endLine": 2388,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 2365
+    },
+    {
+     "endLine": 2477,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 2433
+    },
+    {
+     "endLine": 4400,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/detail.rs",
+     "startLine": 4380
+    }
+   ],
+   "result": "On a Step detail (and the running-node Events), the bulky sections start folded: their rule row reads `▸ Events (14)` and Enter/Space on it (or on any row inside it) opens it to `▾`, the same way a conversation tool row folds today. Folded by default: Events, Prompt (only shown when no digest suppresses it), stdout, stderr. Always open: title and facts row, Failure, Gate, Digest, Command, Result, and the Conversation (its tool rows already fold). The 'Enter inspect · r replay' hint stays. Nothing is removed: a folded section's rule row carries the section's full text as its copy unit, so y on the rule and Y (copy all) copy exactly what they copy now. inspector.rs is left unchanged, see why.",
+   "title": "Step detail: fold the long sections behind the existing Enter/Space fold"
   }
  ],
  "wiring": {
@@ -389,7 +519,9 @@
    "acpx_modal.rs active_shortcut_labels (lines 1284-1341): add the new ledger column key and any new run/detail toggle labels, and keep `? keys` last.",
    "acpx_modal.rs LEDGER_KEYS, RUN_KEYS, GRAPH_KEYS and STEP_KEYS tables, found by name, and render_help_overlay (lines 2838-2913): list the new toggle keys.",
    "acpx_modal.rs render_acpx_modal (lines 1421-1572): the PREVIEW_MIN_WIDTH split at line 38 and the header facts overflow logic at lines 1445-1462, if slices 1 or 2 change what the header or side preview shows.",
-   "acpx_modal.rs handle_key (lines 262-312): route a new modal-level key to the ledger or run view if one is needed."
+   "acpx_modal.rs handle_key (lines 262-312): route a new modal-level key to the ledger or run view if one is needed.",
+   "If the ? keys popup in acpx_modal.rs (header_facts is consumed around line 1451, render_body around 1538) does not already list m/z, M/Z, J/K and y, add them there so shortening shortcuts() loses no discoverability.",
+   "Optional, acpx_modal.rs 1311-1321: the focused-detail footer says 'Enter/Space expand' when cursor_on_tool() is true, which already works for section rules; if wording that fits both is wanted, change it to 'Enter/Space fold'."
   ]
  }
 }
