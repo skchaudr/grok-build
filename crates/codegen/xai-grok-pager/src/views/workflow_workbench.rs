@@ -620,6 +620,9 @@ impl WorkbenchState {
         let Some(bench) = self.bench.as_mut() else {
             return self.back();
         };
+        if key.code == KeyCode::F(4) {
+            return self.open_inspector(None);
+        }
         let outcome = bench.state.handle_key(key);
         self.bench_outcome(outcome)
     }
@@ -1730,6 +1733,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn f4_opens_the_runs_from_the_bench_and_esc_returns_to_it() {
+        let sb = Sandbox::new(&["ship"]);
+        let mut state = sb.open();
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::F(4));
+        assert!(state.inspector.is_some());
+        press(&mut state, KeyCode::Esc);
+        assert!(state.inspector.is_none());
+        assert!(matches!(state.route(), Route::Bench { .. }));
     }
 
     #[test]

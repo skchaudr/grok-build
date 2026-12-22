@@ -138,6 +138,10 @@ pub struct RunViewState {
     run: Run,
     node_settings: HashMap<String, AgentSettings>,
     step_settings: HashMap<String, AgentSettings>,
+    /// Tool calls per finished attempt id, as shown on its row.
+    step_calls: HashMap<String, String>,
+    /// The running step and its tool calls so far.
+    live_calls: Option<(String, String)>,
     tree: FoldTree<String>,
     payloads: Vec<NodePayload>,
     fold: FoldState<String>,
@@ -168,6 +172,8 @@ impl RunViewState {
             run,
             node_settings: HashMap::new(),
             step_settings: HashMap::new(),
+            step_calls: HashMap::new(),
+            live_calls: None,
             tree: FoldTree { nodes: Vec::new() },
             payloads: Vec::new(),
             fold: FoldState::new(),
@@ -200,6 +206,28 @@ impl RunViewState {
     ) {
         self.node_settings = nodes;
         self.step_settings = steps;
+        self.step_calls = self
+            .run
+            .steps
+            .iter()
+            .filter_map(|s| Some((s.attempt_id.clone(), super::detail::step_tool_calls(&self.run, s)?)))
+            .collect();
+        self.refresh_live_calls();
+    }
+
+    /// Count the running step's tool calls again; true when the number shown changes.
+    pub fn refresh_live_calls(&mut self) -> bool {
+        let calls = self.run.summary.current_node.as_ref().and_then(|node| {
+            let handle = self
+                .node_settings
+                .get(node)
+                .and_then(|s| s.handle.as_deref())
+                .unwrap_or("main");
+            Some((node.clone(), super::detail::live_tool_calls(&self.run, node, handle)?))
+        });
+        let changed = self.live_calls != calls;
+        self.live_calls = calls;
+        changed
     }
 
     pub fn set_answered(&mut self, choice: Option<String>) {
@@ -1796,6 +1824,9 @@ impl RunViewState {
                 };
                 let arrow = self.fold_arrow(node_idx, &node.key);
                 let mut label = self.stage_agent_or_kind_label(Some(step), &step.node_id, step.kind);
+                if let Some(calls) = self.step_calls.get(&step.attempt_id) {
+                    label = format!("{label} · {calls}");
+                }
                 // Badges live in the detail pane; a row shows them only when selected or failed.
                 let annotation = if selected || node_state_color(*state, theme) == theme.accent_error {
                     format_step_structure_annotation(&self.run, *step_idx, now_ms)
@@ -1835,7 +1866,12 @@ impl RunViewState {
                     .iter()
                     .find(|n| &n.id == node_id)
                     .map_or(NodeKind::Unknown, |n| n.kind);
-                let label = self.stage_agent_or_kind_label(None, node_id, kind);
+                let mut label = self.stage_agent_or_kind_label(None, node_id, kind);
+                if let Some((node, calls)) = &self.live_calls
+                    && node == node_id
+                {
+                    label = format!("{label} · {calls}");
+                }
                 let dur_ms = self.live_stage_duration_ms(node_id, now_ms);
                 let dur = if *state == NodeState::Running {
                     format!("running {}", fmt_duration(dur_ms))
@@ -2913,6 +2949,33 @@ mod tests {
         let not_run_at = text.find("── not run ──").unwrap_or(0);
         assert!(row_at < not_run_at, "the running row sits above the not-run group");
         assert!(text.contains("○ middle") && text.contains("○ cool_down"));
+
+        // Its row counts tool calls while the live text grows.
+        let events = tmp.path().join("events.ndjson");
+        let call = |seq: u64| {
+            serde_json::json!({"seq": seq, "direction": "inbound", "message": {"method": "session/update",
+                "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": format!("t{seq}"), "title": "Bash"}}}})
+            .to_string()
+        };
+        std::fs::write(&events, call(1)).expect("write");
+        for node in st.run.flow.nodes.iter_mut().filter(|n| n.id == "warm_up") {
+            node.kind = NodeKind::Acp;
+        }
+        st.run.sessions = vec![crate::acpx::bundle::SessionRef {
+            id: "s1".to_string(),
+            handle: "main".to_string(),
+            events_path: events.clone(),
+            agent_name: None,
+        }];
+        assert!(st.refresh_live_calls());
+        assert!(!st.refresh_live_calls(), "nothing new, nothing to redraw");
+        std::fs::write(&events, [call(1), call(2)].join("\n")).expect("write");
+        assert!(st.refresh_live_calls());
+        let mut buf = Buffer::empty(area);
+        st.render(&mut buf, area, &Theme::default(), now_ms);
+        let text = buf_text(&buf);
+        let row = text.lines().find(|l| l.contains("1 ● warm_up")).unwrap_or_default();
+        assert!(row.contains("2 calls") || row.contains("2 of "), "{row}");
     }
 
     #[test]

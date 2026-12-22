@@ -227,7 +227,8 @@ impl AcpxModalState {
                     rv.sync();
                     true
                 } else {
-                    answerers_changed
+                    // The run's own files only change between steps; its live text grows meanwhile.
+                    rv.refresh_live_calls() | answerers_changed
                 }
             }
         }

@@ -1162,14 +1162,7 @@ fn build_step_lines_at(
         }
     }
     facts.push(format!("attempt {}", attempt_budget.attempt));
-    if let Some(conv) = &step.conversation
-        && let Some(path) = run.session_events_path(&conv.session_id)
-    {
-        facts.extend(tool_call_fact(
-            count_tool_calls(path, Some((conv.event_start_seq, conv.event_end_seq)), None),
-            bundle::tool_call_limit(&run.summary.dir, &step.node_id),
-        ));
-    }
+    facts.extend(step_tool_calls(run, step));
     if let Some(code) = recorded_exit_code {
         facts.push(format!("exit {code}"));
     }
@@ -1667,22 +1660,8 @@ fn build_node_lines(
     let live_session = (state == NodeState::Running)
         .then(|| run.sessions.iter().find(|s| s.handle == handle))
         .flatten();
-    let min_exclusive = live_session.and_then(|sess| {
-        run.steps
-            .iter()
-            .filter_map(|s| s.conversation.as_ref())
-            .filter(|c| c.session_id == sess.id)
-            .map(|c| c.event_end_seq)
-            .max()
-    });
-    if let Some(sess) = live_session
-        && flow_node.is_some_and(|n| n.kind == NodeKind::Acp)
-    {
-        facts.extend(tool_call_fact(
-            count_tool_calls(&sess.events_path, None, min_exclusive),
-            bundle::tool_call_limit(&run.summary.dir, node_id),
-        ));
-    }
+    let min_exclusive = live_session.and_then(|sess| last_recorded_seq(run, &sess.id));
+    facts.extend(live_tool_calls(run, node_id, handle));
     if !facts.is_empty() {
         out.push(Line::from(Span::styled(
             truncate_str(&facts.join(" · "), width),
@@ -2004,6 +1983,39 @@ fn tool_output_text(update: &Value) -> Option<String> {
         .and_then(value_text)
         .or_else(|| update.get("content").and_then(value_text))
         .filter(|s| !s.is_empty())
+}
+
+/// The last event of session `session_id` that a finished step already claims.
+fn last_recorded_seq(run: &Run, session_id: &str) -> Option<u64> {
+    run.steps
+        .iter()
+        .filter_map(|s| s.conversation.as_ref())
+        .filter(|c| c.session_id == session_id)
+        .map(|c| c.event_end_seq)
+        .max()
+}
+
+/// `62 of 200 calls` for a finished agent step.
+pub(super) fn step_tool_calls(run: &Run, step: &Step) -> Option<String> {
+    let conv = step.conversation.as_ref()?;
+    let path = run.session_events_path(&conv.session_id)?;
+    tool_call_fact(
+        count_tool_calls(path, Some((conv.event_start_seq, conv.event_end_seq)), None),
+        bundle::tool_call_limit(&run.summary.dir, &step.node_id),
+    )
+}
+
+/// `62 of 200 calls` so far for the agent step running now, whose session is `handle`.
+pub(super) fn live_tool_calls(run: &Run, node_id: &str, handle: &str) -> Option<String> {
+    let agent = run.flow.nodes.iter().any(|n| n.id == node_id && n.kind == NodeKind::Acp);
+    if !agent || run.node_state(node_id) != NodeState::Running {
+        return None;
+    }
+    let sess = run.sessions.iter().find(|s| s.handle == handle)?;
+    tool_call_fact(
+        count_tool_calls(&sess.events_path, None, last_recorded_seq(run, &sess.id)),
+        bundle::tool_call_limit(&run.summary.dir, node_id),
+    )
 }
 
 /// Tool calls started in a session's events file, over the same range as [`append_conversation`].
