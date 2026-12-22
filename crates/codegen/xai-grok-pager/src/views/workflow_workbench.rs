@@ -164,6 +164,8 @@ pub struct WorkbenchState {
     notice: Option<String>,
     /// The `g` menu over the current screen.
     menu: Option<ActionMenu>,
+    /// The chat behind is empty, so the list is the home screen: Esc stays on it.
+    is_home: bool,
 }
 
 /// Home rereads the last results every this many one-second ticks.
@@ -210,6 +212,7 @@ impl WorkbenchState {
             awaiting: false,
             notice: None,
             menu: None,
+            is_home: false,
         }
     }
 
@@ -519,6 +522,7 @@ impl WorkbenchState {
                 items.push(MenuItem::action("Latest run", ch('l')));
                 items.push(MenuItem::action("All runs", KeyCode::F(4)));
                 items.push(MenuItem::action("Refresh the list", ch('r')));
+                items.push(MenuItem::action("Go to the chat (F5 returns)", ch('t')));
                 items.push(top());
                 items.push(bottom());
                 items
@@ -560,8 +564,14 @@ impl WorkbenchState {
         }
         match self.nav.back() {
             Some(_) => Out::Changed,
+            None if self.is_home => Out::Unchanged,
             None => Out::Close,
         }
+    }
+
+    /// Make the list the home screen; `t` is then the way to the chat.
+    pub fn set_home(&mut self, is_home: bool) {
+        self.is_home = is_home;
     }
 
     fn drop_pending_route(&mut self) {
@@ -621,6 +631,7 @@ impl WorkbenchState {
                 self.open_design(entry, DesignMode::Duplicate)
             }
             KeyCode::Char('l') if plain => self.open_latest_run(),
+            KeyCode::Char('t') if plain => Out::Close,
             KeyCode::Char('r') if plain => {
                 self.refresh_library();
                 self.notice = Some(format!("{} workflows", self.library.entries().len()));
@@ -1285,6 +1296,9 @@ impl WorkbenchState {
         } else {
             match self.route() {
                 Route::Library if self.searching => &["type to filter", "Enter keep", "Esc clear"],
+                Route::Library if self.is_home => {
+                    &["↵ open", "n new", "/ filter", "g menu", "Ctrl+D quit"]
+                }
                 Route::Library => &["↵ open", "n new", "/ filter", "g menu"],
                 Route::Preview { .. } => &[
                     "Enter review inputs",
@@ -2104,6 +2118,21 @@ mod tests {
         press(&mut state, KeyCode::Esc);
         assert_eq!(state.route(), Route::Library);
         assert_eq!(press(&mut state, KeyCode::Esc), Out::Close);
+    }
+
+    #[test]
+    fn esc_stays_on_the_list_when_it_is_the_home_screen() {
+        let sandbox = Sandbox::new(&["alpha"]);
+        let mut state = sandbox.open();
+        state.set_home(true);
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Esc);
+        assert_eq!(state.route(), Route::Library);
+        assert_eq!(press(&mut state, KeyCode::Esc), Out::Unchanged);
+        assert_eq!(press(&mut state, KeyCode::Esc), Out::Unchanged);
+        assert_eq!(state.route(), Route::Library);
+        press(&mut state, KeyCode::Char('g'));
+        assert_eq!(press(&mut state, KeyCode::Char('t')), Out::Close);
     }
 
     #[test]

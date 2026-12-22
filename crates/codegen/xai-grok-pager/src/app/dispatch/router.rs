@@ -1808,6 +1808,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::OpenWorkbench { run } => {
             with_active_agent(app, |agent| {
                 let mut state = crate::views::workflow_workbench::WorkbenchState::open(std::path::PathBuf::from(&agent.session.cwd));
+                state.set_home(crate::appearance::cache::load_acpx_mode() && agent.scrollback.is_empty());
                 if let Some(id) = run.as_deref() {
                     let given = std::path::Path::new(id);
                     let dir = crate::piw::runtime::mirror_root()
