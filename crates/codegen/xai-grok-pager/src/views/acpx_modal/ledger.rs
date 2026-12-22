@@ -12,6 +12,7 @@ use crate::acpx::bundle::{NodeState, Outcome, RunStatus, RunSummary, fmt_duratio
 use crate::acpx::sessions::SessionSummary;
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
+use crate::views::action_menu::MenuItem;
 use crate::views::traces_modal::fmt_age;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,11 +529,42 @@ impl LedgerState {
         !self.filter_open && self.active_filter().is_empty()
     }
 
+    /// The list's actions and settings for the `g` menu.
+    pub fn menu_items(&self) -> Vec<MenuItem> {
+        let ch = KeyCode::Char;
+        let flows = self.tab == LedgerTab::Flows;
+        let mut items = vec![
+            MenuItem::action("Open", KeyCode::Enter),
+            MenuItem::action("Filter the list", ch('/')),
+        ];
+        if flows {
+            items.push(MenuItem::toggle("Only active runs", ch('a'), self.flow_active_only));
+            items.push(MenuItem::setting("Order", ch('s'), self.flow_order.label()));
+            if self.flow_order != FlowOrder::Sections {
+                items.push(MenuItem::toggle("Extra columns", ch('c'), self.flow_columns));
+            }
+            items.push(MenuItem::toggle("Show hidden runs", ch('H'), self.show_hidden));
+            let label = if self.show_hidden { "Restore this run" } else { "Hide this run" };
+            items.push(MenuItem::action(label, ch('x')));
+            items.push(MenuItem::action("Copy the open command", ch('y')));
+            items.push(MenuItem::action("Agent turns", ch('l')));
+        } else {
+            items.push(MenuItem::toggle("Only active turns", ch('a'), self.session_active_only));
+            items.push(MenuItem::setting("Order", ch('s'), self.session_order.label()));
+            items.push(MenuItem::action("Copy the id", ch('y')));
+            items.push(MenuItem::action("Workflow runs", ch('h')));
+        }
+        items.push(MenuItem::action("Refresh the list", ch('R')));
+        items.push(MenuItem::action("Top", KeyCode::Home));
+        items.push(MenuItem::action("Bottom", ch('G')));
+        items
+    }
+
     pub fn shortcuts(&self) -> Vec<&'static str> {
         if self.filter_open {
             vec!["Enter apply", "Esc clear"]
         } else if self.tab == LedgerTab::Flows {
-            vec!["Enter open", "Tab switch", "/ filter", "s sort", "Esc close"]
+            vec!["Enter open", "Tab switch", "/ filter", "Esc close"]
         } else {
             vec!["Enter open", "Tab switch", "/ filter", "Esc close"]
         }

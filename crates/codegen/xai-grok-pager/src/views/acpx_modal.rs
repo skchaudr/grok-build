@@ -8,7 +8,7 @@ pub(crate) mod run;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -22,6 +22,7 @@ use crate::piw::mirror;
 use crate::piw::runtime;
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
+use crate::views::action_menu::{ActionMenu, MenuItem, MenuOutcome};
 use crate::views::modal_window::{
     self, ModalContentArea, ModalSizing, ModalWindowConfig, ModalWindowOutcome, ModalWindowState,
     Shortcut,
@@ -114,6 +115,8 @@ pub struct AcpxModalState {
     open_mirror_run: Option<String>,
     /// Where the right-hand preview or run-detail panel was last drawn, for the mouse wheel.
     detail_rect: Option<Rect>,
+    /// The `g` menu over the current screen.
+    menu: Option<ActionMenu>,
 }
 
 impl AcpxModalState {
@@ -155,6 +158,7 @@ impl AcpxModalState {
             decision_answer: None,
             open_mirror_run: None,
             detail_rect: None,
+            menu: None,
         };
         state.rescan_runs();
         state.rescan_sessions();
@@ -236,6 +240,7 @@ impl AcpxModalState {
 
     pub fn wants_esc(&self) -> bool {
         self.help_open
+            || self.menu.is_some()
             || self.decision.is_some()
             || self.mode != Mode::Ledger
             || self.ledger_preview.is_focused()
@@ -279,8 +284,28 @@ impl AcpxModalState {
             Mode::Run => self.run_view.as_ref().is_some_and(|rv| rv.captures_keys()),
             Mode::Step => false,
         };
+        if let Some(menu) = self.menu.as_mut() {
+            return match menu.handle_key(key) {
+                MenuOutcome::Unchanged if had_notice => AcpxOutcome::Changed,
+                MenuOutcome::Unchanged => AcpxOutcome::Unchanged,
+                MenuOutcome::Changed => AcpxOutcome::Changed,
+                MenuOutcome::Close => {
+                    self.menu = None;
+                    AcpxOutcome::Changed
+                }
+                MenuOutcome::Choose { keys, stay } => self.run_menu_choice(&keys, stay),
+            };
+        }
         if !captures && matches!(key.code, KeyCode::Char('?')) {
             self.help_open = true;
+            return AcpxOutcome::Changed;
+        }
+        if key.code == KeyCode::Char('g')
+            && key.kind != KeyEventKind::Release
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && let Some(items) = self.menu_items()
+        {
+            self.menu = Some(ActionMenu::new("Menu", items));
             return AcpxOutcome::Changed;
         }
         // Beside the list, J / K scroll the preview (the list itself owns j / k).
@@ -310,6 +335,65 @@ impl AcpxModalState {
         } else {
             outcome
         }
+    }
+
+    /// Hand the screen the keys of the chosen menu row; a setting leaves the menu open.
+    fn run_menu_choice(&mut self, keys: &[KeyEvent], stay: bool) -> AcpxOutcome {
+        let menu = self.menu.take();
+        let mut outcome = AcpxOutcome::Changed;
+        for key in keys {
+            outcome = self.handle_key(key);
+        }
+        if stay && let (Some(mut menu), Some(items)) = (menu, self.menu_items()) {
+            menu.set_items(items);
+            self.menu = Some(menu);
+        }
+        match outcome {
+            AcpxOutcome::Unchanged => AcpxOutcome::Changed,
+            other => other,
+        }
+    }
+
+    /// Every action of the current screen; None where typed letters are text.
+    fn menu_items(&self) -> Option<Vec<MenuItem>> {
+        let ch = KeyCode::Char;
+        // A focused text panel owns the letters, so its menu is about that text.
+        let text_items = |leave: MenuItem| {
+            vec![
+                MenuItem::action("Select a range of lines", ch('v')),
+                MenuItem::action("Copy the line or range", ch('y')),
+                MenuItem::action("Copy all of it", ch('Y')),
+                MenuItem::action("Top", KeyCode::Home),
+                MenuItem::action("Bottom, follow new text", ch('G')),
+                leave,
+            ]
+        };
+        let mut items = match self.mode {
+            Mode::Ledger if self.ledger.captures_text() => return None,
+            Mode::Ledger if self.ledger_preview.is_focused() => {
+                text_items(MenuItem::action("Back to the list", KeyCode::Tab))
+            }
+            Mode::Ledger => self.ledger.menu_items(),
+            Mode::Run => {
+                let rv = self.run_view.as_ref()?;
+                if rv.captures_keys() {
+                    return None;
+                }
+                if self.detail.is_focused() {
+                    let key = if rv.detail_zoomed() { ch('M') } else { KeyCode::Tab };
+                    text_items(MenuItem::action("Back to the steps", key))
+                } else {
+                    let mut items = rv.menu_items();
+                    if self.open_run_decision_gate().is_some() {
+                        items.insert(0, MenuItem::action("Answer the question", ch('d')));
+                    }
+                    items
+                }
+            }
+            Mode::Step => self.inspector.as_ref()?.1.menu_items(),
+        };
+        items.push(MenuItem::action("Every key", ch('?')));
+        Some(items)
     }
 
     /// Pasted text. Only an open reply editor takes it; nothing else in the modal reads paste.
@@ -1300,6 +1384,9 @@ impl AcpxModalState {
         if self.decision.is_some() {
             return vec!["1-9 choose", "Enter select", "Tab next", "j/k scroll", "Esc close"];
         }
+        if self.menu.is_some() {
+            return vec!["\u{21B5} choose", "Esc close"];
+        }
         let mut labels = match self.mode {
             Mode::Ledger => {
                 let captures = self.ledger.captures_text();
@@ -1349,8 +1436,8 @@ impl AcpxModalState {
                 .as_ref()
                 .map_or_else(Vec::new, |(_, ins)| ins.shortcuts()),
         };
-        if !labels.contains(&"? keys") {
-            labels.push("? keys");
+        if !labels.contains(&"g menu") && self.menu_items().is_some() {
+            labels.push("g menu");
         }
         labels
     }
@@ -1579,6 +1666,13 @@ pub fn render_acpx_modal(
         let width = content.width as usize;
         let blank = Style::default().fg(theme.text_primary).bg(theme.bg_base);
         buf.set_stringn(content.x, content.y + content.height - 1, " ".repeat(width), width, blank);
+    }
+
+    if !state.help_open
+        && state.decision.is_none()
+        && let Some(menu) = state.menu.as_ref()
+    {
+        menu.render(buf, content, &theme);
     }
 
     if let Some(notice) = state.notice.as_ref() {
@@ -2783,7 +2877,8 @@ const LEDGER_KEYS: &[(&str, &str)] = &[
     ),
     ("h / l / ← / →", "Switch between Flows and Agent Turns"),
     ("j / k / ↑ / ↓", "Move selection"),
-    ("g / G", "Jump to first / last row"),
+    ("g", "Menu of every action here"),
+    ("gg / G", "Jump to first / last row"),
     ("J / K", "Scroll the preview of the selected run"),
     ("Preview: j / k, PgUp / PgDn", "Move the preview cursor by a row / a page"),
     ("Preview: v, y / Y", "Select line range; copy exact line/range or whole preview"),
@@ -2811,6 +2906,7 @@ const GRAPH_KEYS: &[(&str, &str)] = &[
 
 const RUN_KEYS: &[(&str, &str)] = &[
     ("j / k / ↑ / ↓", "Move through stages and their substeps"),
+    ("g", "Menu of every action here"),
     ("[ / ]", "Previous / next stage"),
     (
         "Tab / Shift+Tab",
@@ -2842,7 +2938,8 @@ const STEP_KEYS: &[(&str, &str)] = &[
     ),
     ("← / → , [ / ]", "Previous / next step in run"),
     ("j / k / ↑ / ↓", "Move line cursor"),
-    ("PgUp / PgDn, g / G", "Page up / down, top / bottom"),
+    ("g", "Menu of every action here"),
+    ("PgUp / PgDn, gg / G", "Page up / down, top / bottom"),
     ("v", "Start / end visual line range"),
     ("y", "Copy cursor line or visual range"),
     ("Y", "Copy whole tab content"),
@@ -3231,6 +3328,39 @@ mod tests {
         // Esc in Ledger with empty filter returns Close
         let out = state.handle_key(&key(KeyCode::Esc));
         assert_eq!(out, AcpxOutcome::Close);
+    }
+
+    #[test]
+    fn g_menu_changes_settings_in_place_and_esc_closes_only_the_menu() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        let area = Rect::new(0, 0, 100, 30);
+        let draw = |state: &mut AcpxModalState| {
+            let mut buf = Buffer::empty(area);
+            render_acpx_modal(&mut buf, area, state, false);
+            buffer_text(&buf)
+        };
+        let row = |text: &str| {
+            text.lines().find(|l| l.contains("Only active runs")).unwrap_or_default().to_string()
+        };
+        assert!(state.active_shortcut_labels().contains(&"g menu"));
+        state.handle_key(&key(KeyCode::Char('g')));
+        assert!(state.wants_esc());
+        assert!(row(&draw(&mut state)).contains("off"));
+        state.handle_key(&key(KeyCode::Char('a')));
+        assert!(row(&draw(&mut state)).contains("on"), "the menu stays open on a setting");
+        state.handle_key(&key(KeyCode::Char('a')));
+        state.handle_key(&key(KeyCode::Esc));
+        assert!(!state.wants_esc());
+
+        state.handle_key(&key(KeyCode::Char('g')));
+        state.handle_key(&key(KeyCode::Enter));
+        assert_eq!(state.mode(), Mode::Run);
+        state.handle_key(&key(KeyCode::Char('g')));
+        assert!(draw(&mut state).contains("Graph beside the steps"));
+        state.handle_key(&key(KeyCode::Esc));
+        assert_eq!(state.mode(), Mode::Run);
     }
 
     #[test]

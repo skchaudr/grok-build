@@ -13,6 +13,7 @@ use crate::acpx::bundle::{
 };
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
+use crate::views::action_menu::MenuItem;
 
 const ARTIFACT_MAX_BYTES: usize = 256 * 1024;
 const HORIZ_SCROLL_STEP: usize = 8;
@@ -465,15 +466,31 @@ impl InspectorState {
         self.render_body(buf, body_area, theme);
     }
 
+    /// The step's actions and settings for the `g` menu.
+    pub fn menu_items(&self) -> Vec<MenuItem> {
+        let ch = KeyCode::Char;
+        let mut items = vec![
+            MenuItem::action("Next tab", KeyCode::Tab),
+            MenuItem::action("Previous step", ch('[')),
+            MenuItem::action("Next step", ch(']')),
+            MenuItem::toggle("Wrap long lines", ch('w'), self.wrap),
+            MenuItem::action("Select a range of lines", ch('v')),
+            MenuItem::action("Copy the line or range", ch('y')),
+            MenuItem::action("Copy the whole tab", ch('Y')),
+        ];
+        if self.step.conversation.is_some() {
+            items.push(MenuItem::action("Replay this step", ch('r')));
+        }
+        items.push(MenuItem::action("Top", KeyCode::Home));
+        items.push(MenuItem::action("Bottom", ch('G')));
+        items
+    }
+
     pub fn shortcuts(&self) -> Vec<&'static str> {
         let mut s = vec![
             "←/→: step",
-            "j/k: line",
-            "v: range",
-            "y: copy line",
-            "Y: copy tab",
             "Tab/1-7: tab",
-            "w: wrap",
+            "y: copy line",
         ];
         if self.step.conversation.is_some() {
             s.push("r: replay");

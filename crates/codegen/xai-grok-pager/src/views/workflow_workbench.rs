@@ -25,6 +25,7 @@ use crate::acpx::bundle::{self, Run};
 use crate::piw::workbench_launch::WorkbenchLaunch;
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
+use crate::views::action_menu::{ActionMenu, MenuItem, MenuOutcome};
 use crate::views::acpx_modal::{AcpxModalState, AcpxOutcome, ReplayRequest};
 use crate::views::modal_window::{
     self, ModalContentArea, ModalSizing, ModalWindowConfig, ModalWindowOutcome, ModalWindowState,
@@ -161,6 +162,8 @@ pub struct WorkbenchState {
     launch: Option<WorkbenchLaunch>,
     awaiting: bool,
     notice: Option<String>,
+    /// The `g` menu over the current screen.
+    menu: Option<ActionMenu>,
 }
 
 /// Home rereads the last results every this many one-second ticks.
@@ -206,6 +209,7 @@ impl WorkbenchState {
             launch: None,
             awaiting: false,
             notice: None,
+            menu: None,
         }
     }
 
@@ -446,6 +450,24 @@ impl WorkbenchState {
         if self.design.is_some() {
             return self.design_key(key);
         }
+        if let Some(menu) = self.menu.as_mut() {
+            return match menu.handle_key(key) {
+                MenuOutcome::Unchanged => Out::Unchanged,
+                MenuOutcome::Changed => Out::Changed,
+                MenuOutcome::Close => {
+                    self.menu = None;
+                    Out::Changed
+                }
+                MenuOutcome::Choose { keys, stay } => self.run_menu_choice(&keys, stay),
+            };
+        }
+        if is_plain(key)
+            && matches!(key.code, KeyCode::Char('g' | '?'))
+            && let Some(items) = self.menu_items()
+        {
+            self.menu = Some(ActionMenu::new("Menu", items));
+            return Out::Changed;
+        }
         match self.route() {
             Route::Library => self.library_key(key),
             Route::Preview { .. } => self.preview_key(key),
@@ -454,6 +476,75 @@ impl WorkbenchState {
             Route::LiveRun { .. } => self.live_key(key),
             Route::Agent { .. } | Route::Inspector { .. } => self.back(),
         }
+    }
+
+    /// Hand the screen the keys of the chosen menu row; a setting leaves the menu open.
+    fn run_menu_choice(&mut self, keys: &[KeyEvent], stay: bool) -> WorkbenchOutcome {
+        let menu = self.menu.take();
+        let mut outcome = Out::Changed;
+        for key in keys {
+            outcome = self.dispatch_key(key);
+        }
+        if stay && let (Some(mut menu), Some(items)) = (menu, self.menu_items()) {
+            menu.set_items(items);
+            self.menu = Some(menu);
+        }
+        match outcome {
+            Out::Unchanged => Out::Changed,
+            other => other,
+        }
+    }
+
+    /// Every action of the current screen; None where typed letters are text.
+    fn menu_items(&self) -> Option<Vec<MenuItem>> {
+        let ch = KeyCode::Char;
+        let top = || MenuItem::action("Top", KeyCode::Home);
+        let bottom = || MenuItem::action("Bottom", ch('G'));
+        Some(match self.route() {
+            Route::Library if self.searching => return None,
+            Route::Library => {
+                let mut items = Vec::new();
+                let selected = self.library.selected_entry().is_some();
+                if selected {
+                    items.push(MenuItem::action("Open", KeyCode::Enter));
+                }
+                items.push(MenuItem::action("New workflow", ch('n')));
+                items.push(MenuItem::action("Design one with an agent", ch('N')));
+                if selected {
+                    items.push(MenuItem::action("Revise with an agent", ch('e')));
+                    items.push(MenuItem::action("Duplicate", ch('d')));
+                    items.push(MenuItem::action("Preview", ch('p')));
+                }
+                items.push(MenuItem::action("Filter the list", ch('/')));
+                items.push(MenuItem::action("Latest run", ch('l')));
+                items.push(MenuItem::action("All runs", KeyCode::F(4)));
+                items.push(MenuItem::action("Refresh the list", ch('r')));
+                items.push(top());
+                items.push(bottom());
+                items
+            }
+            Route::Preview { .. } => vec![
+                MenuItem::action("Review inputs and run", KeyCode::Enter),
+                MenuItem::action("Revise with an agent", ch('e')),
+                MenuItem::action("Duplicate", ch('d')),
+                MenuItem::action("All runs", KeyCode::F(4)),
+                top(),
+            ],
+            Route::Bench { .. } => return self.bench.as_ref()?.state.menu_items(),
+            Route::LiveRun { .. } => {
+                let live = self.live.as_ref()?;
+                vec![
+                    MenuItem::action("Open in the run view", ch('i')),
+                    MenuItem::toggle("Follow the newest step", ch('f'), live.follow),
+                    MenuItem::action("Answer a waiting question", ch('d')),
+                    MenuItem::action("Replay this step", ch('r')),
+                    MenuItem::action("Ask an agent about it", ch('a')),
+                    top(),
+                    bottom(),
+                ]
+            }
+            Route::Configure { .. } | Route::Agent { .. } | Route::Inspector { .. } => return None,
+        })
     }
 
     /// Esc: pop the return stack. An empty stack closes the workbench.
@@ -521,13 +612,6 @@ impl WorkbenchState {
             KeyCode::Char('n') if plain => self.open_new_bench(),
             KeyCode::Char('p') if plain => self.open_preview(),
             KeyCode::Char('N') => self.open_design(None, DesignMode::New),
-            KeyCode::Char('?') => {
-                self.notice = Some(
-                    "p preview   e revise   d duplicate   l latest run   r rescan   N design with an agent   F4 inspector"
-                        .to_string(),
-                );
-                Out::Changed
-            }
             KeyCode::Char('e') if plain => {
                 let entry = self.library.selected_entry().cloned();
                 self.open_design(entry, DesignMode::Revise)
@@ -1183,6 +1267,9 @@ impl WorkbenchState {
     }
 
     fn shortcut_labels(&self) -> Vec<String> {
+        if self.menu.is_some() {
+            return vec!["\u{21B5} choose".to_string(), "Esc close".to_string()];
+        }
         if self.design.is_none()
             && let (Route::Bench { .. }, Some(bench)) = (self.route(), self.bench.as_ref())
         {
@@ -1198,24 +1285,19 @@ impl WorkbenchState {
         } else {
             match self.route() {
                 Route::Library if self.searching => &["type to filter", "Enter keep", "Esc clear"],
-                Route::Library => &["↵ open", "n new", "/ filter", "? help"],
+                Route::Library => &["↵ open", "n new", "/ filter", "g menu"],
                 Route::Preview { .. } => &[
                     "Enter review inputs",
-                    "j/k scroll",
-                    "e edit",
-                    "d duplicate",
                     "Esc back",
+                    "g menu",
                 ],
                 Route::Configure { .. } => &["Follow the input editor below"],
                 Route::Bench { .. } => &["Esc back"],
                 Route::LiveRun { .. } => &[
                     "j/k step",
-                    "f follow",
                     "d decide",
-                    "i/F4 inspect",
-                    "r replay step",
-                    "a ask agent",
                     "Esc back",
+                    "g menu",
                 ],
                 Route::Agent { .. } | Route::Inspector { .. } => &["Esc back"],
             }
@@ -1362,6 +1444,9 @@ pub fn render_workbench_modal(
             Route::LiveRun { .. } => state.render_live(buf, body, &theme),
             Route::Agent { .. } | Route::Inspector { .. } => {}
         }
+    }
+    if let Some(menu) = state.menu.as_ref() {
+        menu.render(buf, body, &theme);
     }
     if let Some(notice) = state.notice.as_deref() {
         put(
@@ -1882,13 +1967,56 @@ mod tests {
         assert_eq!(short_date(DEC_10_NOON_MS), "Dec 10");
     }
 
+    fn screen(state: &mut WorkbenchState) -> String {
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        render_workbench_modal(&mut buf, area, state, false);
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
     #[test]
-    fn home_footer_reads_open_new_filter_help() {
+    fn g_menu_holds_every_home_action_and_runs_the_chosen_one() {
+        let sandbox = Sandbox::new(&["alpha", "beta"]);
+        let mut state = sandbox.open();
+        press(&mut state, KeyCode::Char('g'));
+        let text = screen(&mut state);
+        for want in ["Open", "New workflow", "Revise with an agent", "Duplicate", "Preview", "All runs"] {
+            assert!(text.contains(want), "missing {want}:\n{text}");
+        }
+        press(&mut state, KeyCode::Esc);
+        assert!(state.menu.is_none());
+        assert_eq!(state.route(), Route::Library, "Esc closes only the menu");
+
+        press(&mut state, KeyCode::Char('g'));
+        press(&mut state, KeyCode::Enter);
+        assert!(state.menu.is_none());
+        assert!(matches!(state.route(), Route::Bench { .. }));
+        press(&mut state, KeyCode::Char('g'));
+        assert!(screen(&mut state).contains("Add a step"));
+    }
+
+    #[test]
+    fn gg_still_goes_to_the_top_of_home() {
+        let sandbox = Sandbox::new(&["alpha", "beta"]);
+        let mut state = sandbox.open();
+        let first = state.library.selected_entry().map(|e| e.name.clone());
+        press(&mut state, KeyCode::Char('G'));
+        assert_ne!(state.library.selected_entry().map(|e| e.name.clone()), first);
+        press(&mut state, KeyCode::Char('g'));
+        press(&mut state, KeyCode::Char('g'));
+        assert_eq!(state.library.selected_entry().map(|e| e.name.clone()), first);
+        assert!(state.menu.is_none());
+    }
+
+    #[test]
+    fn home_footer_reads_open_new_filter_menu() {
         let sandbox = Sandbox::new(&["alpha"]);
         let state = sandbox.open();
         assert_eq!(
             state.shortcut_labels(),
-            vec!["↵ open", "n new", "/ filter", "? help"]
+            vec!["↵ open", "n new", "/ filter", "g menu"]
         );
     }
 

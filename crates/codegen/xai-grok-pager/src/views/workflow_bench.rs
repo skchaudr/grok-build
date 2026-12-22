@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use xai_grok_pager_render::theme::Theme;
 
+use super::action_menu::MenuItem;
 use super::workflow_source::{self, Setting, SettingValue, Step};
 
 // A Claude step spells its tools with capitals; a Pi step (no `agent` key) in lower case.
@@ -436,9 +437,29 @@ impl BenchState {
         self.notice = notice;
     }
 
+    /// The step list's actions for the `g` menu; None while a popup, editor or question is open.
+    pub fn menu_items(&self) -> Option<Vec<MenuItem>> {
+        if !matches!(self.mode, Mode::Steps) {
+            return None;
+        }
+        let mut items = Vec::new();
+        if !self.steps.is_empty() {
+            items.push(MenuItem::action("Step settings", KeyCode::Enter));
+            items.push(MenuItem::action("Run this workflow", KeyCode::Char('r')));
+        }
+        items.push(MenuItem::action("Add a step", KeyCode::Char('a')));
+        if !self.steps.is_empty() {
+            items.push(MenuItem::action("Remove this step", KeyCode::Char('d')));
+        }
+        items.push(MenuItem::action("All runs", KeyCode::F(4)));
+        items.push(MenuItem::action("Top", KeyCode::Home));
+        items.push(MenuItem::action("Bottom", KeyCode::Char('G')));
+        Some(items)
+    }
+
     pub fn shortcut_labels(&self) -> Vec<String> {
         let labels: &[&str] = match &self.mode {
-            Mode::Steps => &["\u{21B5} settings", "a add", "d remove", "r run", "? help"],
+            Mode::Steps => &["\u{21B5} settings", "r run", "g menu"],
             Mode::Popup(_)
                 if self.current().is_some_and(|s| s.kind == workflow_source::StepKind::Code) =>
             {
@@ -579,10 +600,6 @@ impl BenchState {
                 BenchOutcome::Changed
             }
             KeyCode::Char('r') if plain && !self.steps.is_empty() => BenchOutcome::Run,
-            KeyCode::Char('?') => {
-                self.notice = Some("j/k move   \u{21B5} settings   a add   d remove   r run   Esc back".to_string());
-                BenchOutcome::Changed
-            }
             _ => BenchOutcome::Unchanged,
         }
     }
@@ -1133,7 +1150,7 @@ mod tests {
         let s = message_viewer_return();
         assert_eq!(
             s.shortcut_labels(),
-            ["\u{21B5} settings", "a add", "d remove", "r run", "? help"]
+            ["\u{21B5} settings", "r run", "g menu"]
         );
     }
 

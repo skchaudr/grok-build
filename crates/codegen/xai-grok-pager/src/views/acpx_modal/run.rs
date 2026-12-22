@@ -26,6 +26,7 @@ use crate::views::acpx_modal::modal_view::{
     format_step_structure_annotation, graph_neighbour, graph_scroll, prune_run_for_graph,
 };
 use crate::views::traces_fold::{FoldNode, FoldState, FoldTree};
+use crate::views::action_menu::MenuItem;
 use crate::views::traces_modal::fmt_age;
 
 /// Outcome of handling a key in the run screen.
@@ -414,6 +415,41 @@ impl RunViewState {
         }
     }
 
+    /// The run's actions and settings for the `g` menu.
+    pub fn menu_items(&self) -> Vec<MenuItem> {
+        let ch = KeyCode::Char;
+        if self.graph_zoomed() {
+            return vec![
+                MenuItem::action("Open this step", KeyCode::Enter),
+                MenuItem::action("Live text, full screen", ch('M')),
+                MenuItem::action("Replay this step", ch('r')),
+                MenuItem::action("Copy this step's output", ch('y')),
+                MenuItem::action("Back to the step list", ch('m')),
+            ];
+        }
+        let mut items = vec![
+            MenuItem::action("Open this step", KeyCode::Enter),
+            MenuItem::action("Live text, full screen", ch('M')),
+            MenuItem::action("Graph, full screen", ch('m')),
+            MenuItem::toggle("Graph beside the steps", ch('v'), self.graph_visible()),
+            MenuItem::toggle("Heartbeat events", ch('n'), self.show_noise),
+            MenuItem::action("Go to the current step", ch('c')),
+            MenuItem::action("Go to the next failure", ch('!')),
+        ];
+        if self.run.summary.status == RunStatus::Waiting && self.answered.is_none() {
+            items.push(MenuItem::action("Go to the question", KeyCode::F(5)));
+        }
+        items.extend([
+            MenuItem::action("Replay this step", ch('r')),
+            MenuItem::action("Copy this step's output", ch('y')),
+            MenuItem::action("Fold this step", ch(' ')),
+            MenuItem::action("Fold every step", ch('E')),
+            MenuItem::action("Top", KeyCode::Home),
+            MenuItem::action("Bottom", ch('G')),
+        ]);
+        items
+    }
+
     pub fn shortcuts(&self) -> Vec<&'static str> {
         if self.graph_zoomed() {
             return vec![
@@ -421,7 +457,7 @@ impl RunViewState {
                 "←→ branches",
                 "Enter detail",
                 "m/Esc split",
-                "? keys",
+                "g menu",
             ];
         }
         let mut out = vec!["Enter step", "r replay"];
@@ -431,7 +467,7 @@ impl RunViewState {
         {
             out.push("1-9 gate");
         }
-        out.extend(["Space fold", "v graph", "n noise", "Esc back", "? keys"]);
+        out.extend(["Esc back", "g menu"]);
         out
     }
 
@@ -3053,7 +3089,7 @@ mod tests {
     fn footer_hints_are_short_and_keep_the_core_keys() {
         let st = RunViewState::new(sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}})));
         let hints = st.shortcuts();
-        for want in ["Enter step", "r replay", "Space fold", "v graph", "n noise", "Esc back", "? keys"] {
+        for want in ["Enter step", "r replay", "Esc back", "g menu"] {
             assert!(hints.contains(&want), "missing {want}");
         }
         assert!(!hints.contains(&"m/z zoom") && !hints.contains(&"J/K detail"));

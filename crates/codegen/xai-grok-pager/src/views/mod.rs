@@ -84,6 +84,7 @@ pub mod welcome;
 pub mod workflows;
 pub mod decision_editor;
 pub mod decision_view;
+pub mod action_menu;
 pub mod workflow_agent;
 pub mod workflow_bench;
 pub mod workflow_check;
