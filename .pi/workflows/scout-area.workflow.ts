@@ -1,5 +1,5 @@
 // Read one area of the workflow bench and say how many slices it takes. Read-only; starts nothing else.
-// @workflow-input area! text home, bench or modal
+// @workflow-input area! text home, bench, modal, modal-run or modal-detail
 import fs from "node:fs";
 import path from "node:path";
 import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
@@ -31,6 +31,22 @@ const AREAS = {
     ],
     leads: "views/acpx_modal.rs, views/acpx_modal/{ledger,run,detail,inspector,modal_view}.rs, src/acpx/bundle.rs",
   },
+  "modal-run": {
+    title: "acpx modal, run view",
+    ask: [
+      "Only the run view of the acpx modal: run.rs and modal_view.rs. It is mostly good and needs a little de-cramming. Read the render functions, name what crowds the screen at 80 and at 160 columns, and say for each item whether an existing toggle, a filter or a popup should hold it, or whether it stays. Keep every capability reachable and keep the existing keys. Submit one slice.",
+      "An earlier scout read only the opening parts: RunView state and keys in run.rs 137-260 and 424-700. It found existing toggles v (graph), n (noise), m/z (graph zoom), M/Z (detail zoom). Start at the render functions. The waiting-gate banner stays visible.",
+    ],
+    leads: "views/acpx_modal/run.rs, views/acpx_modal/modal_view.rs",
+  },
+  "modal-detail": {
+    title: "acpx modal, step detail",
+    ask: [
+      "Only the detail panel and the step inspector of the acpx modal: detail.rs and inspector.rs. They are mostly good and need a little de-cramming. Read the render functions, name what crowds each screen, and say for each item whether an existing fold, a toggle or a popup should hold it, or whether it stays. Keep every capability reachable and keep the existing keys and what y, Y and v copy. Submit one slice.",
+      "An earlier scout read only the first 140 lines of detail.rs and 260 of inspector.rs, and suggested headline facts first with the rest under folds, and the inspector opening on Error for a failed step. Check both against the code.",
+    ],
+    leads: "views/acpx_modal/detail.rs, views/acpx_modal/inspector.rs",
+  },
 } as const;
 
 type Dict = Record<string, unknown>;
@@ -43,7 +59,7 @@ const fail = (message: string): never => {
 
 function area(input: unknown) {
   const key = isRecord(input) ? input.area : undefined;
-  if (typeof key !== "string" || !Object.hasOwn(AREAS, key)) return fail("area must be home, bench or modal");
+  if (typeof key !== "string" || !Object.hasOwn(AREAS, key)) return fail(`area must be one of ${Object.keys(AREAS).join(", ")}`);
   return AREAS[key as keyof typeof AREAS];
 }
 
@@ -75,7 +91,7 @@ export default defineWorkflow({
       agent: "claude",
       model: "sonnet",
       allowedTools: ["Read", "Bash(ssh sab-air gortex:*)"],
-      maxToolCalls: 25,
+      maxToolCalls: 40,
       timeoutMs: 20 * 60_000,
       prompt: ({ input }) => {
         const a = area(input);
