@@ -5781,7 +5781,7 @@ mod tests {
         // without resolving a member.
         let mut g_state = LedgerState::new();
         g_state.flow_order = FlowOrder::Grouped;
-        state.flow_columns = true;
+        g_state.flow_columns = true;
         g_state.set_runs(vec![
             make_named_run("g1", "ship", "Ship 1", RunStatus::Waiting, 1_000, 1_000),
             make_named_run("g2", "ship", "Ship 2", RunStatus::Waiting, 2_000, 2_000),

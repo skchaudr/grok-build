@@ -166,10 +166,11 @@ pub fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Run records from the ledger under `base`, newest first. Runs with no
+/// Run records from the acpx runs under `base` and the workflow server's runs
+/// under `mirror`, newest first. Runs with no
 /// recorded flow path or an unknown status are left out.
-pub fn load_run_records(base: &Path) -> Vec<RunRecord> {
-    bundle::list_runs(base)
+pub fn load_run_records(base: Option<&Path>, mirror: Option<&Path>) -> Vec<RunRecord> {
+    crate::piw::runtime::list_runs_merged(base, mirror)
         .into_iter()
         .filter_map(|summary| {
             let status = LastResult::from_status(summary.status)?;
@@ -197,9 +198,9 @@ pub fn apply_runs(entries: &mut [Entry], runs: &[RunRecord]) {
     }
 }
 
-/// Read the run ledger under `base` and fill every entry's last result.
-pub fn fill_last_results(entries: &mut [Entry], base: &Path) {
-    apply_runs(entries, &load_run_records(base));
+/// Read the runs under `base` and `mirror` and fill every entry's last result.
+pub fn fill_last_results(entries: &mut [Entry], base: Option<&Path>, mirror: Option<&Path>) {
+    apply_runs(entries, &load_run_records(base, mirror));
 }
 
 /// `Dec 10` style date (UTC) for a millisecond timestamp.

@@ -2097,13 +2097,17 @@ pub(crate) async fn run(
         });
     }
     let loop_entry = std::time::Instant::now();
+    // A resumed session or a prompt on the command line goes to its own chat, not to the list.
+    acpx_home_pending &= matches!(materialized, MaterializedStartup::NewAuto)
+        && args.initial_prompt().is_none()
+        && !standalone_traces;
     if acpx_home_pending
         && matches!(app.active_view, ActiveView::Welcome)
-        && app.agents.is_empty()
         && !minimal_will_open_session(&term_state, &app)
-        && app.session_startup_allowed()
+        && !app.is_zdr_blocked()
     {
         // The workflow list is a modal on an agent view, so acpx starts its session up front.
+        // This attaches the session prewarmed above; before login it is deferred until login ends.
         let effs = dispatch::dispatch(Action::NewSession, &mut app);
         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
             return Ok(finish_run(&mut app));

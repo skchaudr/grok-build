@@ -234,6 +234,7 @@ impl DetailPanel {
             self.expanded.insert(id.clone());
         }
         self.visual_anchor = None;
+        self.tail_follow = false;
         self.refocus_tool = Some(id);
         self.cache_key = None;
         true
@@ -312,10 +313,23 @@ impl DetailPanel {
         moved
     }
 
+    pub fn move_to_top(&mut self) -> bool {
+        self.move_cursor(isize::MIN / 2)
+    }
+
+    /// Bottom row; new live text keeps the cursor there until it moves away.
+    pub fn move_to_bottom(&mut self) -> bool {
+        let was_following = self.tail_follow;
+        let moved = self.move_cursor(isize::MAX / 2);
+        self.tail_follow = !self.lines.is_empty() && self.visual_anchor.is_none();
+        moved || self.tail_follow != was_following
+    }
+
     pub fn toggle_visual(&mut self) -> bool {
         if self.lines.is_empty() {
             return false;
         }
+        self.tail_follow = false;
         if self.visual_anchor.is_some() {
             self.visual_anchor = None;
         } else {
@@ -482,6 +496,9 @@ impl DetailPanel {
             }
         }
         if self.focused {
+            if self.tail_follow {
+                self.cursor = self.lines.len().saturating_sub(1);
+            }
             self.ensure_cursor_visible(area.height as usize);
         } else if self.tail_follow {
             self.scroll = max_scroll;
@@ -1145,6 +1162,14 @@ fn build_step_lines_at(
         }
     }
     facts.push(format!("attempt {}", attempt_budget.attempt));
+    if let Some(conv) = &step.conversation
+        && let Some(path) = run.session_events_path(&conv.session_id)
+    {
+        facts.extend(tool_call_fact(
+            count_tool_calls(path, Some((conv.event_start_seq, conv.event_end_seq)), None),
+            bundle::tool_call_limit(&run.summary.dir, &step.node_id),
+        ));
+    }
     if let Some(code) = recorded_exit_code {
         facts.push(format!("exit {code}"));
     }
@@ -1635,6 +1660,29 @@ fn build_node_lines(
     if let Some(n) = flow_node {
         facts.push(n.kind.label().to_string());
     }
+    let handle = settings
+        .get(node_id)
+        .and_then(|s| s.handle.as_deref())
+        .unwrap_or("main");
+    let live_session = (state == NodeState::Running)
+        .then(|| run.sessions.iter().find(|s| s.handle == handle))
+        .flatten();
+    let min_exclusive = live_session.and_then(|sess| {
+        run.steps
+            .iter()
+            .filter_map(|s| s.conversation.as_ref())
+            .filter(|c| c.session_id == sess.id)
+            .map(|c| c.event_end_seq)
+            .max()
+    });
+    if let Some(sess) = live_session
+        && flow_node.is_some_and(|n| n.kind == NodeKind::Acp)
+    {
+        facts.extend(tool_call_fact(
+            count_tool_calls(&sess.events_path, None, min_exclusive),
+            bundle::tool_call_limit(&run.summary.dir, node_id),
+        ));
+    }
     if !facts.is_empty() {
         out.push(Line::from(Span::styled(
             truncate_str(&facts.join(" · "), width),
@@ -1645,18 +1693,7 @@ fn build_node_lines(
     match state {
         NodeState::Running => {
             push_section_rule(&mut out, "Conversation (live)", width, theme);
-            let handle = settings
-                .get(node_id)
-                .and_then(|s| s.handle.as_deref())
-                .unwrap_or("main");
-            if let Some(sess) = run.sessions.iter().find(|s| s.handle == handle) {
-                let min_exclusive = run
-                    .steps
-                    .iter()
-                    .filter_map(|s| s.conversation.as_ref())
-                    .filter(|c| c.session_id == sess.id)
-                    .map(|c| c.event_end_seq)
-                    .max();
+            if let Some(sess) = live_session {
                 append_conversation(
                     &mut out,
                     &sess.events_path,
@@ -1967,6 +2004,34 @@ fn tool_output_text(update: &Value) -> Option<String> {
         .and_then(value_text)
         .or_else(|| update.get("content").and_then(value_text))
         .filter(|s| !s.is_empty())
+}
+
+/// Tool calls started in a session's events file, over the same range as [`append_conversation`].
+fn count_tool_calls(
+    path: &Path,
+    seq_range: Option<(u64, u64)>,
+    min_exclusive_seq: Option<u64>,
+) -> usize {
+    let Ok(raw) = std::fs::read(path) else {
+        return 0;
+    };
+    let raw = String::from_utf8_lossy(&raw);
+    // Only these lines can start a call, so the long output lines are never parsed.
+    let calls: Vec<&str> = raw.lines().filter(|l| l.contains("\"tool_call\"")).collect();
+    parse_conversation_items(&calls.join("\n"), seq_range, min_exclusive_seq)
+        .iter()
+        .filter(|item| matches!(item, ConvItem::ToolCall(_)))
+        .count()
+}
+
+/// `62 of 200 calls`, or `62 calls` when the step has no limit; None when there is nothing to say.
+fn tool_call_fact(calls: usize, limit: Option<u64>) -> Option<String> {
+    match (calls, limit) {
+        (n, Some(limit)) => Some(format!("{n} of {limit} calls")),
+        (0, None) => None,
+        (1, None) => Some("1 call".to_string()),
+        (n, None) => Some(format!("{n} calls")),
+    }
 }
 
 fn append_conversation(
@@ -4487,6 +4552,77 @@ mod tests {
         assert_eq!(open.lines.len(), 4);
         assert!(line_plain_text(&open.lines[1]).starts_with("▾ stdout"));
         assert_eq!(open.copy_all(), folded.copy_all());
+    }
+
+    #[test]
+    fn focused_live_text_jumps_to_top_and_bottom_and_follows_from_the_bottom() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let events = tmp.path().join("events.ndjson");
+        let write = |last: u64| {
+            let lines: Vec<String> = (1..=last)
+                .map(|seq| {
+                    json!({"seq": seq, "direction": "inbound", "message": {"method": "session/update",
+                        "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                            "content": {"text": format!("msg line {seq}\n")}}}}})
+                    .to_string()
+                })
+                .collect();
+            std::fs::write(&events, lines.join("\n")).expect("write");
+        };
+        write(15);
+        let mut run = make_test_run(tmp.path());
+        run.sessions.push(SessionRef {
+            id: "s1".to_string(),
+            handle: "main".to_string(),
+            events_path: events.clone(),
+            agent_name: Some("claude".to_string()),
+        });
+        let area = Rect::new(0, 0, 60, 6);
+        let target = DetailTarget::Node("work".to_string());
+        let mut panel = DetailPanel::new();
+        let draw = |panel: &mut DetailPanel| {
+            let mut buf = Buffer::empty(area);
+            panel.render(&mut buf, area, &run, &target, &Theme::default(), 5_000);
+            buffer_lines(&buf).join("\n")
+        };
+        draw(&mut panel);
+        panel.set_focused(true);
+        assert!(panel.move_to_top());
+        assert_eq!((panel.cursor, panel.scroll), (0, 0));
+        assert!(draw(&mut panel).contains("work"));
+
+        assert!(panel.move_to_bottom());
+        write(20);
+        assert!(draw(&mut panel).contains("msg line 20"), "G keeps following");
+
+        panel.move_cursor(-1);
+        write(30);
+        assert!(!draw(&mut panel).contains("msg line 30"), "moving up stops following");
+    }
+
+    #[test]
+    fn tool_calls_are_counted_once_each_against_the_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("events.ndjson");
+        let line = |seq: u64, kind: &str, id: &str| {
+            json!({"seq": seq, "direction": "inbound", "message": {"method": "session/update",
+                "params": {"update": {"sessionUpdate": kind, "toolCallId": id, "title": "Bash"}}}})
+            .to_string()
+        };
+        let rows = [
+            line(1, "tool_call", "a"),
+            line(2, "tool_call_update", "a"),
+            line(3, "tool_call", "b"),
+            line(4, "tool_call_update", "b"),
+            line(5, "tool_call", "c"),
+        ];
+        std::fs::write(&path, rows.join("\n")).expect("write");
+        assert_eq!(count_tool_calls(&path, None, None), 3);
+        assert_eq!(count_tool_calls(&path, Some((1, 4)), None), 2);
+        assert_eq!(count_tool_calls(&path, None, Some(4)), 1);
+        assert_eq!(tool_call_fact(62, Some(200)).as_deref(), Some("62 of 200 calls"));
+        assert_eq!(tool_call_fact(62, None).as_deref(), Some("62 calls"));
+        assert_eq!(tool_call_fact(0, None), None);
     }
 
     #[test]

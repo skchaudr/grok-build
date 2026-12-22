@@ -140,6 +140,10 @@ pub struct WorkbenchState {
     pub window: ModalWindowState,
     cwd: PathBuf,
     runs_base: Option<PathBuf>,
+    /// Where the workflow server's runs are mirrored.
+    runs_mirror: Option<PathBuf>,
+    /// One-second ticks since Home last read the runs.
+    ticks: u32,
     nav: Navigation,
     library: WorkflowLibrary,
     home: PathBuf,
@@ -159,20 +163,24 @@ pub struct WorkbenchState {
     notice: Option<String>,
 }
 
+/// Home rereads the last results every this many one-second ticks.
+const HOME_REFRESH_TICKS: u32 = 5;
+
 impl WorkbenchState {
     /// Open on the library, discovering workflows under `cwd` and the home directory.
     pub fn open(cwd: PathBuf) -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::open_with(cwd, home, bundle::runs_base())
+        let mut state = Self::open_with(cwd, home, bundle::runs_base());
+        state.runs_mirror = crate::piw::runtime::mirror_root();
+        state.refresh_library();
+        state
     }
 
     pub fn open_with(cwd: PathBuf, home: PathBuf, runs_base: Option<PathBuf>) -> Self {
         let mut entries = workflow_library::discover(&cwd, &home);
-        if let Some(base) = runs_base.as_deref() {
-            workflow_library::fill_last_results(&mut entries, base);
-        }
+        workflow_library::fill_last_results(&mut entries, runs_base.as_deref(), None);
         let library = WorkflowLibrary::new(entries);
         let mut nav = Navigation::new();
         nav.push(Location::new(Route::Library));
@@ -180,6 +188,8 @@ impl WorkbenchState {
             window: ModalWindowState::new(),
             cwd,
             runs_base,
+            runs_mirror: None,
+            ticks: 0,
             nav,
             library,
             home,
@@ -280,6 +290,15 @@ impl WorkbenchState {
     /// The one-second tick. True when something visible changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self.inspector.is_none() && self.route() == Route::Library {
+            self.ticks += 1;
+            if self.ticks >= HOME_REFRESH_TICKS {
+                self.ticks = 0;
+                let before = self.library.entries().to_vec();
+                self.refresh_library();
+                changed |= self.library.entries() != before.as_slice();
+            }
+        }
         if let Some(inspector) = self.inspector.as_mut() {
             changed |= inspector.poll();
         }
@@ -528,12 +547,18 @@ impl WorkbenchState {
         }
     }
 
+    fn fill_results(&self, entries: &mut [Entry]) {
+        workflow_library::fill_last_results(
+            entries,
+            self.runs_base.as_deref(),
+            self.runs_mirror.as_deref(),
+        );
+    }
+
     /// Find the workflows again, with the result of each one's newest run.
     fn refresh_library(&mut self) {
         let mut entries = workflow_library::discover(&self.cwd, &self.home);
-        if let Some(base) = self.runs_base.as_deref() {
-            workflow_library::fill_last_results(&mut entries, base);
-        }
+        self.fill_results(&mut entries);
         self.library.set_entries(entries);
     }
 
@@ -628,7 +653,12 @@ impl WorkbenchState {
                 bench.saving = Some(save);
             }
             Err(error) => {
-                bench.state.set_source(bench.on_disk.clone());
+                let source = if bench.on_disk.is_empty() {
+                    workflow_source::empty_workflow(bench.state.name())
+                } else {
+                    bench.on_disk.clone()
+                };
+                bench.state.set_source(source);
                 bench.state.set_notice(Some(error));
             }
         }
@@ -1700,6 +1730,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn home_shows_the_result_of_a_workflow_server_run() {
+        let sb = Sandbox::new(&["ship"]);
+        let run = sb.root.join("mirror").join("piw-1");
+        std::fs::create_dir_all(&run).unwrap();
+        let manifest = serde_json::json!({
+            "schema": "acpx.flow-run-bundle.v1",
+            "runId": "1",
+            "flowName": "ship",
+            "flowPath": sb.root.join("proj/.pi/workflows/ship.workflow.ts"),
+            "startedAt": "2026-12-22T10:13:04.703Z",
+            "status": "completed",
+        });
+        std::fs::write(run.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut state = sb.open();
+        assert_eq!(state.library.entries()[0].last_status, None);
+        state.runs_mirror = Some(sb.root.join("mirror"));
+        let changed = (0..HOME_REFRESH_TICKS).fold(false, |c, _| state.poll() | c);
+        assert!(changed, "Home rereads the runs by itself");
+        assert_eq!(
+            state.library.entries()[0].last_status,
+            Some(workflow_library::LastResult::Passed)
+        );
     }
 
     fn press(state: &mut WorkbenchState, code: KeyCode) -> WorkbenchOutcome {

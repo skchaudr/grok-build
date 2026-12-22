@@ -439,6 +439,11 @@ impl BenchState {
     pub fn shortcut_labels(&self) -> Vec<String> {
         let labels: &[&str] = match &self.mode {
             Mode::Steps => &["\u{21B5} settings", "a add", "d remove", "r run", "? help"],
+            Mode::Popup(_)
+                if self.current().is_some_and(|s| s.kind == workflow_source::StepKind::Code) =>
+            {
+                &["Esc back"]
+            }
             Mode::Popup(_) => &["Space change", "\u{21B5} open", "Esc back"],
             Mode::Editor(e) if e.read_only => &["Esc back"],
             Mode::Editor(_) => &["Ctrl+S save", "Esc back"],
@@ -584,6 +589,14 @@ impl BenchState {
 
     fn popup_key(&mut self, mut p: Popup, key: &KeyEvent) -> BenchOutcome {
         let plain = is_plain(key);
+        if self.current().is_some_and(|step| step.kind == workflow_source::StepKind::Code) {
+            // A code step has no settings: Esc, Enter and Space all leave the popup.
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ')) {
+                return BenchOutcome::Changed;
+            }
+            self.mode = Mode::Popup(p);
+            return BenchOutcome::Unchanged;
+        }
         let on_limit = ROWS[p.row] == Row::CallLimit;
         let outcome = match key.code {
             KeyCode::Esc => {
@@ -923,6 +936,15 @@ fn render_popup(buf: &mut Buffer, area: Rect, p: &Popup, step: &Step, theme: &Th
         border,
     );
 
+    if step.kind == workflow_source::StepKind::Code {
+        let dim = Style::default().fg(theme.gray);
+        let text = Style::default().fg(theme.text_primary);
+        put(buf, px + 2, py + 2, w - 4, "Runs code, not an agent.", text);
+        put(buf, px + 2, py + 3, w - 4, "Change it in the workflow file.", dim);
+        put(buf, px + 2, py + h - 2, w - 4, "Esc back", dim);
+        return;
+    }
+
     let value_x = px + 4 + LABEL_W;
     let value_w = (px + w - 1).saturating_sub(value_x);
     let rows_end = py + h - 3;
@@ -1125,6 +1147,25 @@ mod tests {
                 assert!(t.contains(want), "{width}: missing {want}\n{t}");
             }
         }
+    }
+
+    #[test]
+    fn popup_on_a_code_step_offers_no_agent_settings() {
+        let step = Step {
+            kind: workflow_source::StepKind::Code,
+            claude: false,
+            ..agent("apply")
+        };
+        let mut s = BenchState::stub("w", vec![step]);
+        s.handle_key(&key(KeyCode::Enter));
+        let t = draw(&mut s, 80);
+        assert!(t.contains("Runs code, not an agent."), "{t}");
+        assert!(!t.contains("Model") && !t.contains("Call limit"), "{t}");
+        assert_eq!(s.shortcut_labels(), ["Esc back"]);
+        s.handle_key(&key(KeyCode::Char('j')));
+        assert!(draw(&mut s, 80).contains("Runs code"));
+        s.handle_key(&key(KeyCode::Esc));
+        assert!(!draw(&mut s, 80).contains("Runs code"));
     }
 
     #[test]

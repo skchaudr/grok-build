@@ -1051,6 +1051,20 @@ impl AcpxModalState {
                         AcpxOutcome::Unchanged
                     };
                 }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    return if self.detail.move_to_top() {
+                        AcpxOutcome::Changed
+                    } else {
+                        AcpxOutcome::Unchanged
+                    };
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    return if self.detail.move_to_bottom() {
+                        AcpxOutcome::Changed
+                    } else {
+                        AcpxOutcome::Unchanged
+                    };
+                }
                 KeyCode::PageDown => {
                     let step = self.detail.page_step();
                     return if self.detail.move_cursor(step) {
@@ -2805,6 +2819,7 @@ const RUN_KEYS: &[(&str, &str)] = &[
     ("M / Z", "Zoom the detail panel and focus its line cursor"),
     ("J / K, D / U", "Scroll the detail panel by a few rows / by a page"),
     ("Detail: j / k, PgUp / PgDn", "Move the detail cursor by a row / a page"),
+    ("Detail: gg / G", "Top / bottom; at the bottom it keeps following live text"),
     ("Detail: v, y / Y", "Select line range; copy line/range or whole panel"),
     ("Enter", "Open the linewise step inspector; on a gate row, confirm a choice"),
     ("1-9", "Answer the gate with that choice (asks first)"),

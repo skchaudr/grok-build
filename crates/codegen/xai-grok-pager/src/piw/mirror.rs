@@ -1552,7 +1552,7 @@ fn extract_top_level_max_steps(text: &str) -> Option<u64> {
 }
 
 fn copy_node_snapshot_fields(nobj: &mut Map<String, Value>, nv: &Value) {
-    for key in ["timeoutMs", "mountPath", "localNodeId", "includeTransition"] {
+    for key in ["timeoutMs", "maxToolCalls", "mountPath", "localNodeId", "includeTransition"] {
         if let Some(v) = nv.get(key) {
             if !v.is_null() {
                 nobj.insert(key.to_string(), v.clone());

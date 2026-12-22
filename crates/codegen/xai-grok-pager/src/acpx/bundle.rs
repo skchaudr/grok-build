@@ -1327,6 +1327,15 @@ pub fn node_settings(run_dir: &Path) -> HashMap<String, AgentSettings> {
         .collect()
 }
 
+/// The most tool calls the flow file allows step `node_id` (flow.json `maxToolCalls`).
+pub fn tool_call_limit(run_dir: &Path, node_id: &str) -> Option<u64> {
+    read_json_file(&run_dir.join("flow.json"))?
+        .get("nodes")?
+        .get(node_id)?
+        .get("maxToolCalls")?
+        .as_u64()
+}
+
 /// Per attempt id, what the step actually ran with (projections/steps.json). Empty on any error.
 pub fn step_settings(run_dir: &Path) -> HashMap<String, AgentSettings> {
     let Some(steps) = read_json_file(&run_dir.join("projections").join("steps.json")) else { return HashMap::new() };
