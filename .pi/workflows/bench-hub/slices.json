@@ -506,14 +506,20 @@
  "wiring": {
   "home": [
    "workflow_workbench.rs render_library and shortcut_labels are shared with the bench and popup areas: integrator merges this area's list-row edit (regions 940-1000 and 1177-1242) with theirs.",
-   "If the Home must show 'n new' and '?' help rows, the key handling for n and ? in Route::Library (workflow_workbench.rs ~362-400, shared with the bench area's `n` new-workflow) is integrator wiring."
+   "If the Home must show 'n new' and '?' help rows, the key handling for n and ? in Route::Library (workflow_workbench.rs ~362-400, shared with the bench area's `n` new-workflow) is integrator wiring.",
+   "home-3 wrote its own folder scan in agent.rs. If the pager library is a dependency of xai-grok-pager-bin, use workflow_library::discover there so the picker and Home list the same workflows, the global folder included."
   ],
   "bench": [
    "views/mod.rs: declare workflow_source, workflow_check, workflow_bench",
    "workflow_navigation.rs: add Route::Bench { workflow }, and have Esc pop it",
    "workflow_workbench.rs: add `bench: Option<BenchState>` to WorkbenchState (line 127-147); in library_key (423+) Enter opens the bench for the selected entry (read the file on Enter, as the preview does) and `n` opens it with workflow_source::empty_workflow; add Route::Bench to dispatch_key (381-399), handle_paste and the render match; on BenchOutcome::Save call workflow_check::save_and_check, poll it in `poll` (262), show the result with set_notice, and on BenchOutcome::Run raise the existing WorkbenchOutcome::Launch",
    "Run-time marks per finished step and 'past runs only when asked' stay with the live-run area, not here",
-   "The pager's slash/command entry that opens the workbench needs no change"
+   "The pager's slash/command entry that opens the workbench needs no change",
+   "Tool names in workflow files are Claude's own, capitalised: Read, Edit, Write, Grep, Glob, Bash. The bench-3 builder guessed read, edit, bash and bash:gortex. `Bash` on is `Bash`; `gortex only` is `Bash(ssh sab-air gortex:*)`; any other Bash(...) entry shows as `limited`, and toggling Read or Edit must keep every tool the popup does not show.",
+   "The import line for a workflow file is `import { agent, defineWorkflow } from \"@osolmaz/pi-workflows\";`. The bench-1 builder guessed \"pi-workflows\". add_step also adds `agent` to that import when it is missing.",
+   "Session: leaving the key out is what makes a fresh session, so the popup shows `fresh` for an absent key and never writes the word. The other choices are the session names already used in the file, plus `work`.",
+   "A new workflow with no steps does not have to pass the check: keep the file off disk until its first step is added.",
+   "MODELS, SESSIONS and the hints are drawn once: either in the modal footer or in the bench, not both."
   ],
   "modal": [
    "acpx_modal.rs active_shortcut_labels (lines 1284-1341): add the new ledger column key and any new run/detail toggle labels, and keep `? keys` last.",
