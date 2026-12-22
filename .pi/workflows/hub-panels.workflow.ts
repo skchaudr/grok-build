@@ -16,7 +16,8 @@ import {
  *   propose    main    say what it will change, with how many calls and rebuilds
  *   approve            YOU: approve, change the budget, send back, or stop
  *   integrate  main    make the approved changes; it cannot compile, so every rebuild is a counted verify
- *   verify             tests, then the release build; a failure goes back to integrate, or to propose when the rebuilds are used up
+ *                      out of approved calls with work left: back to propose, and so to you
+ *   verify             tests, then the release build; a failure goes back to integrate, or to propose when the calls or rebuilds are used up
  *   review     fresh   use the built program on the real screen: is the task done? A no goes to propose, as a repair
  *   land               commit and push main
  *   install            install the build that was reviewed, on both Macs
@@ -64,7 +65,7 @@ const MUST = {
 
 type Dict = Record<string, unknown>;
 type Ctx = WorkflowNodeContext;
-type Step = { nodeId: string; outcome: string; output?: unknown };
+type Step = { nodeId: string; outcome: string; output?: unknown; toolCalls?: number };
 type Region = { path: string; startLine: number; endLine: number };
 type Slice = { id: string; title: string; result: string; check: string; files: string[]; regions: Region[] };
 type Child = { ok: boolean; runId: string; output: unknown; error: string };
@@ -86,11 +87,14 @@ const runDir = (ctx: Ctx) => {
   return dir;
 };
 const reviewFailed = (ctx: Ctx) => (ctx.outputs.review as { verdict?: string } | undefined)?.verdict === "fail";
-/** Rebuilds spent since the last approval. */
-const rebuildsUsed = (ctx: Ctx) => {
+/** What is left of the calls and rebuilds Sab approved last. */
+function left(ctx: Ctx) {
+  const g = ctx.outputs.grant as { calls: number; rebuilds: number };
   const all = stepsOf(ctx);
-  return all.slice(all.findLastIndex((s) => s.nodeId === "grant") + 1).filter((s) => s.nodeId === "verify").length;
-};
+  const since = all.slice(all.findLastIndex((s) => s.nodeId === "grant") + 1);
+  const calls = since.filter((s) => s.nodeId === "integrate").reduce((sum, s) => sum + (s.toolCalls ?? fail("the integrate step did not report its tool calls")), 0);
+  return { calls: g.calls - calls, rebuilds: g.rebuilds - since.filter((s) => s.nodeId === "verify").length };
+}
 
 function git(args: string[], opts: { input?: string; env?: Record<string, string> } = {}) {
   const r = spawnSync("git", args, { cwd: process.cwd(), input: opts.input, env: { ...process.env, ...opts.env }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -291,8 +295,10 @@ export default defineWorkflow({
               : last === "review"
                 ? ["A fresh reviewer used the built program. This is what does not work yet:", JSON.stringify(ctx.outputs.review, null, 1)]
                 : last === "verify"
-                  ? ["The approved rebuilds are used up and this still fails:", `${verify?.stage}: ${verify?.failed.join(", ")}`, verify?.tail ?? ""]
-                  : ["The builders are done. Their code is in the checkout, in the places you made for it.", JSON.stringify((ctx.outputs.builders as { results: unknown }).results, null, 1)];
+                  ? ["The approved calls or rebuilds are used up and this still fails:", `${verify?.stage}: ${verify?.failed.join(", ")}`, verify?.tail ?? ""]
+                  : last === "integrate"
+                    ? ["The approved calls are used up. You said this is unfinished:", ...(ctx.outputs.integrate as { unfinished: string[] }).unfinished.map((u) => `- ${u}`)]
+                    : ["The builders are done. Their code is in the checkout, in the places you made for it.", JSON.stringify((ctx.outputs.builders as { results: unknown }).results, null, 1)];
         return [
           ...why,
           "",
@@ -352,12 +358,12 @@ export default defineWorkflow({
       model: "opus",
       session: "main",
       allowedTools: ["Read", "Edit", "Write", "Bash(rg:*)", "Bash(git diff:*)"],
-      maxToolCalls: 150,
+      // Sab's number, less what earlier tries used. Reaching it stops the step's tools.
+      maxToolCalls: (ctx) => left(ctx).calls,
       timeoutMs: 60 * 60_000,
       prompt: (ctx) => {
         const p = ctx.outputs.propose as Proposal;
-        const g = ctx.outputs.grant as { calls: number; rebuilds: number };
-        const left = g.rebuilds - rebuildsUsed(ctx);
+        const { calls, rebuilds } = left(ctx);
         const v = ctx.outputs.verify as Verify | undefined;
         const again = stepsOf(ctx).at(-1)?.nodeId === "verify" && v;
         return [
@@ -365,13 +371,18 @@ export default defineWorkflow({
             ? ["That build failed. Fix everything below in one go.", `${v.stage}: ${v.failed.join(", ") || "see the output"}`, v.tail]
             : ["Sab approved this. Make these changes and nothing beyond them:", ...p.changes.map((c) => `- ${c}`)]),
           "",
-          `Budget: ${g.calls} tool calls in all, ${left} rebuild${left === 1 ? "" : "s"} left.`,
+          `Left of what Sab approved: ${calls} tool call${calls === 1 ? "" : "s"}, ${rebuilds} rebuild${rebuilds === 1 ? "" : "s"}.`,
           "You cannot compile. Submitting starts one rebuild, so finish every change you can see first.",
+          "If the calls run out first, submit and list what is not done under `unfinished`. That goes to Sab instead of to a rebuild.",
           "Never weaken or skip a test. When a snapshot changed because the screen was meant to change, compare its .snap.new with docs/hub-panels.md, then update the .snap.",
         ].join("\n");
       },
-      expectedOutput: '{ "changed": ["what you changed, one line each"], "missing": ["what a scout or the plan should have given a builder, for next time; empty when nothing"] }',
-      validate: (o) => (isRecord(o) && texts(o.changed) && o.changed.length > 0 && texts(o.missing) ? { changed: o.changed, missing: o.missing } : fail("submit { changed: [...], missing: [...] }")),
+      expectedOutput: '{ "changed": ["what you changed, one line each"], "unfinished": ["approved changes not done; empty when all are"], "missing": ["what a scout or the plan should have given a builder, for next time; empty when nothing"] }',
+      validate: (o) => {
+        if (!isRecord(o) || !texts(o.changed) || !texts(o.unfinished) || !texts(o.missing)) return fail("submit { changed: [...], unfinished: [...], missing: [...] }");
+        if (o.changed.length + o.unfinished.length === 0) fail("say what you changed, or what is unfinished");
+        return { route: o.unfinished.length > 0 ? "propose" : "verify", changed: o.changed, unfinished: o.unfinished, missing: o.missing };
+      },
     }),
 
     verify: action({
@@ -379,8 +390,8 @@ export default defineWorkflow({
       timeoutMs: 90 * 60_000,
       run: async (ctx) => {
         const old = new Set((ctx.outputs.scouts as { failing: string[] }).failing);
-        const g = ctx.outputs.grant as { rebuilds: number };
-        const onFail = rebuildsUsed(ctx) + 1 < g.rebuilds ? "integrate" : "propose";
+        const { calls, rebuilds } = left(ctx);
+        const onFail = calls > 0 && rebuilds > 1 ? "integrate" : "propose";
         const failed: string[] = [];
         const tails: string[] = [];
         // Every suite runs, so one rebuild reports everything there is to fix.
@@ -476,7 +487,7 @@ export default defineWorkflow({
     { from: "propose", to: "approve" },
     humanDecisionEdge({ from: "approve", choices, cases: { approve: "grant", budget: "grant", back: "propose", stop: "stopped" } }),
     { from: "grant", switch: { on: "$.route", cases: { integrate: "integrate", propose: "propose" } } },
-    { from: "integrate", to: "verify" },
+    { from: "integrate", switch: { on: "$.route", cases: { verify: "verify", propose: "propose" } } },
     { from: "verify", switch: { on: "$.route", cases: { review: "review", integrate: "integrate", propose: "propose" } } },
     { from: "review", switch: { on: "$.verdict", cases: { pass: "land", fail: "propose" } } },
     { from: "land", to: "install" },
