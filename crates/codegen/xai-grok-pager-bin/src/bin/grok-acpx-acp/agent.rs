@@ -2074,10 +2074,12 @@ impl acp::Agent for AcpxAgent {
                 let runs_dir = self.runs_dir();
                 let recent_flows =
                     list_saved_run_flows(&runs_dir, runtime::mirror_root().as_deref(), 20);
+                let discovered = discover_project_workflows(&cwd);
                 let options = flow_picker_options(
                     default_flow.as_deref(),
                     &recent_flows,
                     &cwd,
+                    &discovered,
                     |path| path.is_file(),
                 );
                 if options.is_empty() {
@@ -2087,24 +2089,31 @@ impl acp::Agent for AcpxAgent {
                         &timing,
                     )
                     .await;
-                } else if let Some(selected) = self
-                    .ask_picker_question(
-                        &session_id,
-                        "flow",
-                        "acpx-flow-picker",
-                        "Choose a flow to run:",
-                        &options,
-                    )
-                    .await
-                    && let Some(Command::Flow { file, input }) =
-                        flow_command_from_selection(&options, &selected)
-                {
-                    self.run_flow_command(&session_id, &file, input, &timing)
-                        .await;
-                    ran_flow = true;
                 } else {
-                    self.send_parent_text(&session_id, "No flow started.", &timing)
+                    // A session update before the question lets the pager's prompt-ack
+                    // watch disarm while the person chooses.
+                    self.send_parent_text(&session_id, "Choose a flow to run", &timing)
                         .await;
+                    let selected = self
+                        .ask_picker_question(
+                            &session_id,
+                            "flow",
+                            "acpx-flow-picker",
+                            "Choose a flow to run:",
+                            &options,
+                        )
+                        .await;
+                    if let Some(selected) = selected
+                        && let Some(Command::Flow { file, input }) =
+                            flow_command_from_selection(&options, &selected)
+                    {
+                        self.run_flow_command(&session_id, &file, input, &timing)
+                            .await;
+                        ran_flow = true;
+                    } else {
+                        self.send_parent_text(&session_id, "No flow started.", &timing)
+                            .await;
+                    }
                 }
             }
             Command::Task { text } => {
@@ -2699,6 +2708,7 @@ fn flow_picker_options(
     default_flow: Option<&Path>,
     recent_runs: &[(driver::RunFlowRecord, SavedRunSource)],
     session_cwd: &Path,
+    discovered: &[PathBuf],
     file_exists: impl Fn(&Path) -> bool,
 ) -> Vec<PickerOption> {
     let mut sorted_runs: Vec<&(driver::RunFlowRecord, SavedRunSource)> =
@@ -2756,7 +2766,32 @@ fn flow_picker_options(
         });
     }
 
+    // Workflow files the project offers that no run has used yet.
+    for path in discovered {
+        let resolved = resolve_flow_path(session_cwd, &path.to_string_lossy());
+        if !seen.insert(resolved.clone()) {
+            continue;
+        }
+        let path_str = resolved.to_string_lossy().to_string();
+        options.push(PickerOption {
+            id: path_str.clone(),
+            label: path_str,
+            description: "never run".to_string(),
+        });
+    }
+
     options
+}
+
+/// The workflow files the Home list shows: the project's `.pi/workflows` and the global folder.
+fn discover_project_workflows(cwd: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    xai_grok_pager::views::workflow_library::discover(cwd, &home)
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect()
 }
 
 fn flow_command_from_selection(options: &[PickerOption], selected: &str) -> Option<Command> {
@@ -3191,6 +3226,7 @@ mod tests {
             Some(default_flow),
             &recent_runs,
             cwd,
+            &[],
             |path| existing.contains(path),
         );
 
@@ -3216,11 +3252,56 @@ mod tests {
         );
         assert_eq!(flow_command_from_selection(&options, "unknown"), None);
 
-        let empty = flow_picker_options(None, &recent_runs, cwd, |_| false);
+        let empty = flow_picker_options(None, &recent_runs, cwd, &[], |_| false);
         assert!(empty.is_empty());
 
         let picker_id = picker_tool_call_id("flow", "sess-1");
         assert!(!picker_id.starts_with("acpx-gate:"));
+    }
+
+    #[test]
+    fn flow_picker_options_lists_discovered_files_with_empty_history() {
+        let cwd = Path::new("/workspace/project");
+        let discovered = vec![
+            PathBuf::from("/workspace/project/.pi/workflows/alpha.workflow.ts"),
+            PathBuf::from("/workspace/project/.pi/workflows/beta.workflow.ts"),
+        ];
+
+        let options = flow_picker_options(None, &[], cwd, &discovered, |_| false);
+
+        assert_eq!(options.len(), 2);
+        assert_eq!(
+            options[0].id,
+            "/workspace/project/.pi/workflows/alpha.workflow.ts"
+        );
+        assert_eq!(options[0].description, "never run");
+        assert_eq!(options[1].description, "never run");
+    }
+
+    #[test]
+    fn flow_picker_options_shows_history_result_for_discovered_file() {
+        let cwd = Path::new("/workspace/project");
+        let ran = "/workspace/project/.pi/workflows/alpha.workflow.ts";
+        let fresh = "/workspace/project/.pi/workflows/beta.workflow.ts";
+        let discovered = vec![PathBuf::from(ran), PathBuf::from(fresh)];
+        let recent_runs = vec![(
+            driver::RunFlowRecord {
+                run_id: "r-alpha".to_string(),
+                flow_name: "alpha".to_string(),
+                flow_path: ran.to_string(),
+                status: "completed".to_string(),
+                started_ms: 1_700_000_050_000,
+            },
+            SavedRunSource::Native,
+        )];
+
+        let options = flow_picker_options(None, &recent_runs, cwd, &discovered, |_| true);
+
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].id, ran);
+        assert!(options[0].description.contains("completed"));
+        assert_eq!(options[1].id, fresh);
+        assert_eq!(options[1].description, "never run");
     }
 
     #[test]

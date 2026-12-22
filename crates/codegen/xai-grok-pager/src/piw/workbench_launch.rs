@@ -294,10 +294,10 @@ fn parse_run_id(stdout: &str) -> Option<String> {
 }
 
 #[derive(Clone, Debug)]
-struct PiwCli {
-    program: PathBuf,
-    args: Vec<OsString>,
-    cwd: Option<PathBuf>,
+pub(crate) struct PiwCli {
+    pub(crate) program: PathBuf,
+    pub(crate) args: Vec<OsString>,
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 impl PiwCli {
@@ -335,7 +335,7 @@ impl PiwCli {
     }
 }
 
-fn resolve_driver_cli() -> Result<PiwCli, String> {
+pub(crate) fn resolve_driver_cli() -> Result<PiwCli, String> {
     if let Some(cli) = std::env::var_os("GROK_PIWORKFLOWS_CLI").filter(|value| !value.is_empty()) {
         return Ok(PiwCli {
             program: PathBuf::from("node"),

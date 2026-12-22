@@ -7,6 +7,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::acpx::bundle::{self, RunStatus};
+
 /// File suffixes that mark a workflow file, in match order.
 const WORKFLOW_FILE_SUFFIXES: [&str; 4] = [
     ".workflow.ts",
@@ -26,6 +28,59 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub source: String,
+    /// Result of the newest run of this workflow; `None` means never run.
+    pub last_status: Option<LastResult>,
+    /// Start time (ms since the epoch) of that run.
+    pub last_started_ms: Option<i64>,
+}
+
+/// How a workflow's newest run ended, as the Home list words it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastResult {
+    Passed,
+    Failed,
+    Stopped,
+    Running,
+    Waiting,
+}
+
+impl LastResult {
+    /// `None` for a run whose status is not known.
+    pub fn from_status(status: RunStatus) -> Option<Self> {
+        match status {
+            RunStatus::Completed => Some(Self::Passed),
+            RunStatus::Failed => Some(Self::Failed),
+            RunStatus::TimedOut => Some(Self::Stopped),
+            RunStatus::Running => Some(Self::Running),
+            RunStatus::Waiting => Some(Self::Waiting),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
+impl Entry {
+    /// Text for the result column: the last result, or `never run`.
+    pub fn last_result_label(&self) -> &'static str {
+        self.last_status.map_or("never run", LastResult::label)
+    }
+}
+
+/// One past run, reduced to what the Home list needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub flow_path: PathBuf,
+    pub status: LastResult,
+    pub started_ms: i64,
 }
 
 /// Directories scanned for user workflow files, in precedence order.
@@ -65,6 +120,8 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Entry> {
                 name: name.to_string(),
                 path: dir.join(&file_name),
                 source: source.to_string(),
+                last_status: None,
+                last_started_ms: None,
             });
         }
     }
@@ -107,6 +164,59 @@ pub fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
         .filter(|(_, entry)| matches(entry, query))
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Run records from the ledger under `base`, newest first. Runs with no
+/// recorded flow path or an unknown status are left out.
+pub fn load_run_records(base: &Path) -> Vec<RunRecord> {
+    bundle::list_runs(base)
+        .into_iter()
+        .filter_map(|summary| {
+            let status = LastResult::from_status(summary.status)?;
+            let flow_path = bundle::flow_path(&summary.dir)?;
+            Some(RunRecord {
+                flow_path,
+                status,
+                started_ms: summary.started_ms,
+            })
+        })
+        .collect()
+}
+
+/// Fill each entry's last result from `runs`, which must be newest first.
+/// A run matches an entry when its flow path equals the entry path, either as
+/// written or after the entry path is canonicalised. Not for render paths.
+pub fn apply_runs(entries: &mut [Entry], runs: &[RunRecord]) {
+    for entry in entries.iter_mut() {
+        let canonical = std::fs::canonicalize(&entry.path).ok();
+        let found = runs.iter().find(|run| {
+            run.flow_path == entry.path || canonical.as_ref().is_some_and(|c| *c == run.flow_path)
+        });
+        entry.last_status = found.map(|run| run.status);
+        entry.last_started_ms = found.map(|run| run.started_ms);
+    }
+}
+
+/// Read the run ledger under `base` and fill every entry's last result.
+pub fn fill_last_results(entries: &mut [Entry], base: &Path) {
+    apply_runs(entries, &load_run_records(base));
+}
+
+/// `Dec 10` style date (UTC) for a millisecond timestamp.
+pub fn short_date(ms: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{} {}", MONTHS[(month - 1) as usize], day)
 }
 
 /// Why the library has nothing to show.

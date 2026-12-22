@@ -264,6 +264,8 @@ pub struct LedgerState {
     hidden_runs: HashSet<String>,
     show_hidden: bool,
     flow_order: FlowOrder,
+    /// Extra row columns (rail, agents, duration, inline path) in the non-Sections orders. Off by default.
+    flow_columns: bool,
     flow_selection: Option<FlowSelection>,
     flow_scroll: usize,
     flow_expanded_groups: HashSet<String>,
@@ -287,6 +289,59 @@ impl Default for LedgerState {
     }
 }
 
+#[cfg(test)]
+mod column_toggle_tests {
+    use super::*;
+
+    fn press(state: &mut LedgerState, c: char) -> LedgerOutcome {
+        state.handle_key(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn columns_are_off_by_default() {
+        let state = LedgerState::new();
+        assert!(!state.flow_columns);
+        assert!(!state.shows_flow_columns());
+    }
+
+    #[test]
+    fn column_key_toggles_columns_in_non_sections_order() {
+        let mut state = LedgerState::new();
+        // Sections -> Grouped
+        press(&mut state, 's');
+        assert_eq!(state.flow_order, FlowOrder::Grouped);
+        assert!(!state.shows_flow_columns());
+        assert_eq!(press(&mut state, 'c'), LedgerOutcome::Changed);
+        assert!(state.shows_flow_columns());
+        press(&mut state, 'c');
+        assert!(!state.shows_flow_columns());
+    }
+
+    #[test]
+    fn columns_stay_hidden_in_sections_order() {
+        let mut state = LedgerState::new();
+        press(&mut state, 'c');
+        assert!(state.flow_columns);
+        assert_eq!(state.flow_order, FlowOrder::Sections);
+        assert!(!state.shows_flow_columns());
+    }
+
+    #[test]
+    fn column_key_does_nothing_on_sessions_tab() {
+        let mut state = LedgerState::new();
+        press(&mut state, 'l');
+        assert_eq!(state.tab, LedgerTab::Sessions);
+        press(&mut state, 'c');
+        assert!(!state.flow_columns);
+    }
+
+    #[test]
+    fn footer_is_short() {
+        let state = LedgerState::new();
+        assert!(state.shortcuts().len() <= 6);
+    }
+}
+
 impl LedgerState {
     pub fn new() -> Self {
         Self {
@@ -301,6 +356,7 @@ impl LedgerState {
             hidden_runs: HashSet::new(),
             show_hidden: false,
             flow_order: FlowOrder::Sections,
+            flow_columns: false,
             flow_selection: None,
             flow_scroll: 0,
             flow_expanded_groups: HashSet::new(),
@@ -476,29 +532,15 @@ impl LedgerState {
         if self.filter_open {
             vec!["Enter apply", "Esc clear"]
         } else if self.tab == LedgerTab::Flows {
-            vec![
-                "Enter open",
-                "Space group",
-                "Tab switch",
-                "/ filter",
-                "a active",
-                "s sort",
-                "y copy",
-                "R rescan",
-                "Esc close",
-            ]
+            vec!["Enter open", "Tab switch", "/ filter", "s sort", "Esc close"]
         } else {
-            vec![
-                "Enter open",
-                "Tab switch",
-                "/ filter",
-                "a active",
-                "s sort",
-                "y copy",
-                "R rescan",
-                "Esc close",
-            ]
+            vec!["Enter open", "Tab switch", "/ filter", "Esc close"]
         }
+    }
+
+    /// Extra row columns show only outside the Sections order, and only when toggled on.
+    fn shows_flow_columns(&self) -> bool {
+        self.flow_columns && self.flow_order != FlowOrder::Sections
     }
 
     fn is_stalled(&self, run: &RunSummary) -> bool {
@@ -1658,6 +1700,10 @@ impl LedgerState {
                         }
                     })
             }
+            KeyCode::Char('c') if self.tab == LedgerTab::Flows && !ctrl => {
+                self.flow_columns = !self.flow_columns;
+                LedgerOutcome::Changed
+            }
             KeyCode::Char('s') => {
                 match self.tab {
                     LedgerTab::Flows => {
@@ -2439,7 +2485,7 @@ impl LedgerState {
             (run.status.glyph(), c)
         };
 
-        if self.flow_order == FlowOrder::Sections {
+        if !self.shows_flow_columns() {
             self.render_section_flow_header(
                 buf,
                 row,
@@ -3621,6 +3667,7 @@ mod tests {
     fn probe_title_state_age_render_at_live_width() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         let mut wait = make_run("r-wait", "ship: slugify", RunStatus::Waiting, 10_000);
         wait.waiting_on = Some("accept".to_string());
         let done = make_run("r-done", "mixed-talk", RunStatus::Completed, 9_000);
@@ -3736,6 +3783,7 @@ mod tests {
     fn grouped_order_and_navigation_skips_headers_and_clamps() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-done", "Done Run", RunStatus::Completed, 3000),
             make_run("r-wait", "Waiting Run", RunStatus::Waiting, 1000),
@@ -3804,6 +3852,7 @@ mod tests {
     fn stalled_running_run_is_placed_under_finished_with_stalled_at() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         let mut stalled_run = make_run("r-stalled", "Stalled Run", RunStatus::Running, 5000);
         stalled_run.current_node = Some("deploy_step".to_string());
         let done_run = make_run("r-done", "Older Done", RunStatus::Completed, 2000);
@@ -3962,6 +4011,7 @@ mod tests {
     fn order_cycling_on_flows_and_sessions() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-wait", "Zeta Waiting", RunStatus::Waiting, 1000),
             make_run("r-done", "Alpha Done", RunStatus::Completed, 3000),
@@ -4104,6 +4154,7 @@ mod tests {
     fn render_at_120x14_shows_tabs_needs_you_question_rail_and_count() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-wait", "Release pipeline", RunStatus::Waiting, 9_000),
             make_run("r-run", "Nightly bench", RunStatus::Running, 8_000),
@@ -4464,6 +4515,7 @@ mod tests {
         let render = |answered: bool| {
             let mut state = LedgerState::new();
             state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
             state.set_runs(vec![
                 make_run("r-wait", "Ship flow", RunStatus::Waiting, 9_000),
                 make_run("r-next", "Fix flow", RunStatus::Completed, 8_000),
@@ -4581,6 +4633,7 @@ mod tests {
     fn answered_gate_counts_only_unanswered_and_moves_answered_to_finished() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-old-wait", "Old Gate", RunStatus::Waiting, 1_000),
             make_run("r-new-wait", "New Gate", RunStatus::Waiting, 2_000),
@@ -4662,6 +4715,7 @@ mod tests {
     fn finished_group_folds_expands_navigates_and_keeps_pending_individual() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_named_run("r1", "deploy", "Deploy 1", RunStatus::Completed, 1_000, 1_500),
             make_named_run("r2", "deploy", "Deploy 2", RunStatus::Failed, 2_000, 2_500),
@@ -4671,7 +4725,9 @@ mod tests {
             make_named_run("r-empty-2", "", "Adhoc 2", RunStatus::Completed, 1_200, 1_300),
         ]);
 
-        assert!(state.shortcuts().contains(&"Space group"));
+        // The footer keeps the few keys used most; Space group is listed under `?`.
+        assert!(state.shortcuts().contains(&"Enter open"));
+        assert!(!state.shortcuts().contains(&"Space group"));
 
         // Pending run is selected first and is not a group.
         assert_eq!(state.selected_run().map(|r| r.run_id.as_str()), Some("r-pend"));
@@ -4735,6 +4791,7 @@ mod tests {
     fn finished_group_tie_breaks_representative_and_order_by_run_id() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_named_run("2026-01-01-a", "ci", "CI A", RunStatus::Completed, 5_000, 5_500),
             make_named_run("2026-01-01-c", "ci", "CI C", RunStatus::Completed, 5_000, 5_100),
@@ -4768,6 +4825,7 @@ mod tests {
     fn finished_group_search_matches_older_id_and_refresh_preserves_selection() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         let r1 = make_named_run("run-001", "deploy", "Deploy", RunStatus::Completed, 1_000, 1_500);
         let r2 = make_named_run("run-002", "deploy", "Deploy", RunStatus::Completed, 2_000, 2_500);
         let r3 = make_named_run("run-003", "deploy", "Deploy", RunStatus::Completed, 3_000, 3_500);
@@ -4802,6 +4860,7 @@ mod tests {
     fn stalled_running_and_answered_waiting_same_flow_name_stay_individual() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         let r1 = make_named_run("r1", "deploy", "Deploy 1", RunStatus::Completed, 1_000, 1_500);
         let r2 = make_named_run("r2", "deploy", "Deploy 2", RunStatus::Completed, 2_000, 2_500);
         let stalled =
@@ -4879,6 +4938,7 @@ mod tests {
     fn finished_group_works_under_recent_and_name_orders() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_named_run("r1", "deploy", "Alpha", RunStatus::Completed, 1_000, 1_500),
             make_named_run("r2", "deploy", "Alpha", RunStatus::Completed, 2_000, 2_500),
@@ -4920,6 +4980,7 @@ mod tests {
     fn executed_count_and_path_with_retry_unknown_empty_and_unrun_rail() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-retry", "Retry build", RunStatus::Completed, 3_000),
             make_run("r-unknown", "Unknown steps", RunStatus::Completed, 2_000),
@@ -5003,6 +5064,7 @@ mod tests {
     fn narrow_width_wraps_full_path_only_for_selected_run() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-sel", "Selected run", RunStatus::Completed, 2_000),
             make_run("r-unsel", "Unselected run", RunStatus::Completed, 1_000),
@@ -5200,6 +5262,7 @@ mod tests {
     fn unanswered_waiting_run_remains_in_needs_you_and_reverts_when_answer_removed() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-wait", "Gate Run", RunStatus::Waiting, 1_000),
             make_run("r-ans", "Answering Run", RunStatus::Failed, 2_000),
@@ -5315,11 +5378,13 @@ mod tests {
 
         let mut s1 = LedgerState::new();
         s1.flow_order = FlowOrder::Grouped;
+        s1.flow_columns = true;
         s1.set_extras(extras.clone());
         s1.set_runs(runs.clone());
 
         let mut s2 = LedgerState::new();
         s2.flow_order = FlowOrder::Grouped;
+        s2.flow_columns = true;
         s2.set_runs(runs);
         s2.set_extras(extras);
 
@@ -5348,6 +5413,7 @@ mod tests {
 
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(vec![
             make_run("r-wait-1", "First Gate", RunStatus::Waiting, 2_000),
             make_run("r-wait-2", "Second Gate", RunStatus::Waiting, 1_000),
@@ -5421,6 +5487,7 @@ mod tests {
 
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_runs(runs.clone());
 
         // Top selection is the newest waiting group; no run is selected, no copy on group header.
@@ -5523,6 +5590,7 @@ mod tests {
 
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_extras(extras);
         state.set_runs(vec![
             r_proj_a1,
@@ -5610,6 +5678,7 @@ mod tests {
 
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         state.set_extras(extras);
         state.set_runs(runs);
 
@@ -5634,6 +5703,7 @@ mod tests {
     fn inline_preview_replaces_question_and_path_renders_cursor_wrapping_and_scrolls() {
         let mut state = LedgerState::new();
         state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         let wait = make_named_run("r-wait", "ship", "Ship Gate", RunStatus::Waiting, 1_000, 2_000);
         let mut extras = HashMap::new();
         extras.insert(
@@ -5711,6 +5781,7 @@ mod tests {
         // without resolving a member.
         let mut g_state = LedgerState::new();
         g_state.flow_order = FlowOrder::Grouped;
+        state.flow_columns = true;
         g_state.set_runs(vec![
             make_named_run("g1", "ship", "Ship 1", RunStatus::Waiting, 1_000, 1_000),
             make_named_run("g2", "ship", "Ship 2", RunStatus::Waiting, 2_000, 2_000),

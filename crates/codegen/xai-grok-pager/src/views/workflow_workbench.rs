@@ -36,7 +36,10 @@ use crate::views::workflow_config::{
 };
 use crate::views::workflow_design::{self, DesignMode};
 use crate::views::workflow_library::{self, Entry, WorkflowLibrary};
+use crate::views::workflow_bench::{BenchOutcome, BenchState};
+use crate::views::workflow_check::{self, Save, SaveOutcome};
 use crate::views::workflow_live;
+use crate::views::workflow_source;
 use crate::views::workflow_navigation::{Location, Navigation, Route};
 use crate::views::workflow_preview;
 
@@ -80,6 +83,15 @@ struct PreviewState {
     /// Preview lines for the width they were built at.
     cache: Option<(usize, Vec<String>)>,
     scroll: usize,
+}
+
+/// A workflow open on the bench. A new one stays off disk until its first step is saved.
+struct Bench {
+    state: BenchState,
+    path: PathBuf,
+    /// What the file holds now; put back into the bench when a save cannot be written.
+    on_disk: String,
+    saving: Option<Save>,
 }
 
 struct LiveView {
@@ -136,6 +148,7 @@ pub struct WorkbenchState {
     preview: Option<PreviewState>,
     config: Option<WorkflowConfigEditor>,
     config_entry: Option<Entry>,
+    bench: Option<Bench>,
     /// Last reviewed input per workflow, so backing out of Configure keeps it.
     saved_inputs: HashMap<String, Value>,
     live: Option<LiveView>,
@@ -156,7 +169,11 @@ impl WorkbenchState {
     }
 
     pub fn open_with(cwd: PathBuf, home: PathBuf, runs_base: Option<PathBuf>) -> Self {
-        let library = WorkflowLibrary::new(workflow_library::discover(&cwd, &home));
+        let mut entries = workflow_library::discover(&cwd, &home);
+        if let Some(base) = runs_base.as_deref() {
+            workflow_library::fill_last_results(&mut entries, base);
+        }
+        let library = WorkflowLibrary::new(entries);
         let mut nav = Navigation::new();
         nav.push(Location::new(Route::Library));
         Self {
@@ -171,6 +188,7 @@ impl WorkbenchState {
             preview: None,
             config: None,
             config_entry: None,
+            bench: None,
             saved_inputs: HashMap::new(),
             live: None,
             design: None,
@@ -265,6 +283,19 @@ impl WorkbenchState {
         if let Some(inspector) = self.inspector.as_mut() {
             changed |= inspector.poll();
         }
+        if let Some(bench) = self.bench.as_mut()
+            && let Some(outcome) = bench.saving.as_mut().and_then(Save::poll)
+        {
+            bench.saving = None;
+            bench.state.set_notice(Some(match outcome {
+                SaveOutcome::Checked { steps, problems } => match problems.first() {
+                    Some(problem) => problem.clone(),
+                    None => format!("checked: {steps} steps"),
+                },
+                SaveOutcome::Unavailable(reason) => format!("saved; not checked: {reason}"),
+            }));
+            changed = true;
+        }
         if self.awaiting
             && let Some(result) = self.launch.as_mut().and_then(WorkbenchLaunch::poll)
         {
@@ -316,6 +347,13 @@ impl WorkbenchState {
             return Out::Changed;
         }
         match self.route() {
+            Route::Bench { .. } => match self.bench.as_mut() {
+                Some(bench) => {
+                    let outcome = bench.state.handle_paste(text);
+                    self.bench_outcome(outcome)
+                }
+                None => Out::Unchanged,
+            },
             Route::Configure { .. } => match self.config.as_mut() {
                 Some(editor) => config_changed(editor.paste(text)),
                 None => Out::Unchanged,
@@ -393,6 +431,7 @@ impl WorkbenchState {
             Route::Library => self.library_key(key),
             Route::Preview { .. } => self.preview_key(key),
             Route::Configure { .. } => self.config_key(key),
+            Route::Bench { .. } => self.bench_key(key),
             Route::LiveRun { .. } => self.live_key(key),
             Route::Agent { .. } | Route::Inspector { .. } => self.back(),
         }
@@ -404,6 +443,10 @@ impl WorkbenchState {
             self.awaiting = false;
             self.launch = None;
             self.live = None;
+        }
+        if matches!(self.route(), Route::Bench { .. }) {
+            self.bench = None;
+            self.refresh_library();
         }
         match self.nav.back() {
             Some(_) => Out::Changed,
@@ -455,8 +498,17 @@ impl WorkbenchState {
                 self.library.select_page(PAGE, false);
                 Out::Changed
             }
-            KeyCode::Enter => self.open_preview(),
-            KeyCode::Char('n') if plain => self.open_design(None, DesignMode::New),
+            KeyCode::Enter => self.open_bench(),
+            KeyCode::Char('n') if plain => self.open_new_bench(),
+            KeyCode::Char('p') if plain => self.open_preview(),
+            KeyCode::Char('N') => self.open_design(None, DesignMode::New),
+            KeyCode::Char('?') => {
+                self.notice = Some(
+                    "p preview   e revise   d duplicate   l latest run   r rescan   N design with an agent   F4 inspector"
+                        .to_string(),
+                );
+                Out::Changed
+            }
             KeyCode::Char('e') if plain => {
                 let entry = self.library.selected_entry().cloned();
                 self.open_design(entry, DesignMode::Revise)
@@ -467,14 +519,147 @@ impl WorkbenchState {
             }
             KeyCode::Char('l') if plain => self.open_latest_run(),
             KeyCode::Char('r') if plain => {
-                self.library
-                    .set_entries(workflow_library::discover(&self.cwd, &self.home));
+                self.refresh_library();
                 self.notice = Some(format!("{} workflows", self.library.entries().len()));
                 Out::Changed
             }
             KeyCode::F(4) => self.open_inspector(None),
             _ => Out::Unchanged,
         }
+    }
+
+    /// Find the workflows again, with the result of each one's newest run.
+    fn refresh_library(&mut self) {
+        let mut entries = workflow_library::discover(&self.cwd, &self.home);
+        if let Some(base) = self.runs_base.as_deref() {
+            workflow_library::fill_last_results(&mut entries, base);
+        }
+        self.library.set_entries(entries);
+    }
+
+    fn open_bench(&mut self) -> WorkbenchOutcome {
+        let Some(entry) = self.library.selected_entry().cloned() else {
+            return Out::Unchanged;
+        };
+        match std::fs::read_to_string(&entry.path) {
+            Ok(text) => {
+                let state = BenchState::new(entry.name.clone(), text);
+                self.push_bench(entry.name, entry.path, state, true)
+            }
+            Err(error) => {
+                self.notice = Some(format!("cannot read {}: {error}", entry.path.display()));
+                Out::Changed
+            }
+        }
+    }
+
+    /// An empty workflow; its file is written when its first step is saved.
+    fn open_new_bench(&mut self) -> WorkbenchOutcome {
+        let found = (1..100).find_map(|n| {
+            let name = if n == 1 {
+                "new-workflow".to_string()
+            } else {
+                format!("new-workflow-{n}")
+            };
+            workflow_check::new_workflow_path(&self.cwd, &name)
+                .ok()
+                .map(|path| (name, path))
+        });
+        let Some((name, path)) = found else {
+            self.notice = Some("cannot find a free name for a new workflow".to_string());
+            return Out::Changed;
+        };
+        let text = workflow_source::empty_workflow(&name);
+        self.push_bench(name.clone(), path, BenchState::new(name, text), false)
+    }
+
+    fn push_bench(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        state: BenchState,
+        exists: bool,
+    ) -> WorkbenchOutcome {
+        let on_disk = if exists { state.source().to_string() } else { String::new() };
+        self.bench = Some(Bench {
+            state,
+            path,
+            on_disk,
+            saving: None,
+        });
+        self.nav.push(Location::new(Route::Bench { workflow: name }));
+        Out::Changed
+    }
+
+    fn bench_key(&mut self, key: &KeyEvent) -> WorkbenchOutcome {
+        let Some(bench) = self.bench.as_mut() else {
+            return self.back();
+        };
+        let outcome = bench.state.handle_key(key);
+        self.bench_outcome(outcome)
+    }
+
+    fn bench_outcome(&mut self, outcome: BenchOutcome) -> WorkbenchOutcome {
+        match outcome {
+            BenchOutcome::Unchanged => Out::Unchanged,
+            BenchOutcome::Changed => Out::Changed,
+            BenchOutcome::Close => self.back(),
+            BenchOutcome::Save(text) => {
+                self.save_bench(text);
+                Out::Changed
+            }
+            BenchOutcome::Run => self.run_from_bench(),
+        }
+    }
+
+    /// Write the change into the workflow file; the check runs in the background.
+    fn save_bench(&mut self, text: String) {
+        let Some(bench) = self.bench.as_mut() else {
+            return;
+        };
+        // A new workflow with no steps stays off disk.
+        if bench.on_disk.is_empty() && workflow_source::read_steps(&text).is_ok_and(|s| s.is_empty())
+        {
+            return;
+        }
+        match Save::start(&bench.path, &text, &self.cwd) {
+            Ok(save) => {
+                bench.on_disk = text;
+                bench.saving = Some(save);
+            }
+            Err(error) => {
+                bench.state.set_source(bench.on_disk.clone());
+                bench.state.set_notice(Some(error));
+            }
+        }
+    }
+
+    /// `r` on the bench: the preview's input review, then the launch path that exists today.
+    fn run_from_bench(&mut self) -> WorkbenchOutcome {
+        let Some(bench) = self.bench.as_ref() else {
+            return Out::Unchanged;
+        };
+        if bench.on_disk.is_empty() {
+            self.notice = Some("add a step before running".to_string());
+            return Out::Changed;
+        }
+        let path = bench.path.clone();
+        let name = bench.state.name().to_string();
+        let source = preview_source(&self.cwd, &path);
+        let entry = Entry {
+            name,
+            path,
+            source: String::new(),
+            last_status: None,
+            last_started_ms: None,
+        };
+        self.preview = Some(PreviewState {
+            entry,
+            source,
+            cache: None,
+            scroll: 0,
+        });
+        self.open_config()
     }
 
     fn search_key(&mut self, key: &KeyEvent) -> WorkbenchOutcome {
@@ -948,6 +1133,7 @@ impl WorkbenchState {
         match self.route() {
             Route::Library => "Workflows".to_string(),
             Route::Preview { workflow } => format!("Workflows › {workflow}"),
+            Route::Bench { .. } => "Workflows".to_string(),
             Route::Configure { workflow } => match workflow.strip_prefix(DESIGN_ROUTE_PREFIX) {
                 Some(mode) => format!("Workflows › design ({mode})"),
                 None => format!("Workflows › {workflow} › launch"),
@@ -964,6 +1150,11 @@ impl WorkbenchState {
     }
 
     fn shortcut_labels(&self) -> Vec<String> {
+        if self.design.is_none()
+            && let (Route::Bench { .. }, Some(bench)) = (self.route(), self.bench.as_ref())
+        {
+            return bench.state.shortcut_labels();
+        }
         let labels: &[&str] = if self.design.is_some() {
             &[
                 "Tab field",
@@ -974,16 +1165,7 @@ impl WorkbenchState {
         } else {
             match self.route() {
                 Route::Library if self.searching => &["type to filter", "Enter keep", "Esc clear"],
-                Route::Library => &[
-                    "Enter preview",
-                    "/ search",
-                    "n new",
-                    "e edit",
-                    "d duplicate",
-                    "l latest run",
-                    "F4 ledger",
-                    "Esc close",
-                ],
+                Route::Library => &["↵ open", "n new", "/ filter", "? help"],
                 Route::Preview { .. } => &[
                     "Enter review inputs",
                     "j/k scroll",
@@ -992,6 +1174,7 @@ impl WorkbenchState {
                     "Esc back",
                 ],
                 Route::Configure { .. } => &["Follow the input editor below"],
+                Route::Bench { .. } => &["Esc back"],
                 Route::LiveRun { .. } => &[
                     "j/k step",
                     "f follow",
@@ -1138,6 +1321,11 @@ pub fn render_workbench_modal(
             Route::Library => state.render_library(buf, body, &theme),
             Route::Preview { .. } => state.render_preview(buf, body, &theme),
             Route::Configure { .. } => state.render_config(buf, body, &theme),
+            Route::Bench { .. } => {
+                if let Some(bench) = state.bench.as_mut() {
+                    bench.state.render(buf, body, &theme);
+                }
+            }
             Route::LiveRun { .. } => state.render_live(buf, body, &theme),
             Route::Agent { .. } | Route::Inspector { .. } => {}
         }
@@ -1162,6 +1350,19 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
     buf.set_stringn(x, y, clipped, width as usize, style);
 }
 
+/// Colour of the result column on the Home list; never-run rows stay dim.
+fn library_result_style(result: Option<workflow_library::LastResult>, theme: &Theme) -> Style {
+    use workflow_library::LastResult;
+    let color = match result {
+        None => theme.gray,
+        Some(LastResult::Passed) => theme.accent_success,
+        Some(LastResult::Failed) => theme.accent_error,
+        Some(LastResult::Stopped | LastResult::Waiting) => theme.warning,
+        Some(LastResult::Running) => theme.accent_running,
+    };
+    Style::default().fg(color)
+}
+
 /// A full-width row so a selection background reaches the right edge.
 fn put_row(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
     let clipped = truncate_str(text, width as usize);
@@ -1178,18 +1379,6 @@ impl WorkbenchState {
         let text = Style::default().fg(theme.text_primary);
         let dim = Style::default().fg(theme.gray);
         let mut y = area.y;
-        put(
-            buf,
-            area.x,
-            y,
-            area.width,
-            &format!(
-                "{} workflows · .pi/workflows and ~/.pi/agent/workflows",
-                self.library.entries().len()
-            ),
-            dim,
-        );
-        y += 1;
         if self.searching || !self.library.query().is_empty() {
             let cursor = if self.searching { "▏" } else { "" };
             put(
@@ -1216,6 +1405,17 @@ impl WorkbenchState {
         let rows = (end - y) as usize;
         self.library_scroll = self.library.scroll_offset(self.library_scroll, rows);
         let selected = self.library.selected_index();
+        let name_w = self
+            .library
+            .visible()
+            .map(|entry| UnicodeWidthStr::width(entry.name.as_str()))
+            .max()
+            .unwrap_or(0)
+            .clamp(12, 30)
+            .min((area.width as usize).saturating_sub(4));
+        // Columns: marker, name, result (9 wide), date.
+        let result_offset = 3 + name_w + 2;
+        let date_offset = result_offset + 9 + 2;
         for (index, entry) in self
             .library
             .visible()
@@ -1224,19 +1424,43 @@ impl WorkbenchState {
             .take(rows)
         {
             let is_selected = selected == Some(index);
-            let marker = if is_selected { "›" } else { " " };
-            let row = format!(
-                "{marker} {:<30} {:<8} {}",
-                entry.name,
-                entry.source,
-                entry.path.display()
-            );
+            let marker = if is_selected { "▸" } else { " " };
+            let row = format!(" {marker} {:<name_w$}", truncate_str(&entry.name, name_w));
             let mut style = text;
             if is_selected {
                 style = style.bg(theme.bg_highlight).add_modifier(Modifier::BOLD);
             }
             let row_y = y + (index - self.library_scroll) as u16;
             put_row(buf, area.x, row_y, area.width, &row, style);
+
+            let mut result_style = library_result_style(entry.last_status, theme);
+            let mut date_style = dim;
+            if is_selected {
+                result_style = result_style.bg(theme.bg_highlight);
+                date_style = date_style.bg(theme.bg_highlight);
+            }
+            if result_offset < area.width as usize {
+                put(
+                    buf,
+                    area.x + result_offset as u16,
+                    row_y,
+                    area.width - result_offset as u16,
+                    entry.last_result_label(),
+                    result_style,
+                );
+            }
+            if let Some(started) = entry.last_started_ms
+                && date_offset < area.width as usize
+            {
+                put(
+                    buf,
+                    area.x + date_offset as u16,
+                    row_y,
+                    area.width - date_offset as u16,
+                    &workflow_library::short_date(started),
+                    date_style,
+                );
+            }
         }
     }
 
@@ -1489,13 +1713,179 @@ mod tests {
     }
 
     #[test]
+    fn home_enter_bench_popup_change_call_limit_is_saved_to_the_file() {
+        let sandbox = Sandbox::new(&["alpha"]);
+        let file = sandbox
+            .root
+            .join("proj/.pi/workflows/alpha.workflow.ts");
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(!before.contains("maxToolCalls"));
+        let mut state = sandbox.open();
+        press(&mut state, KeyCode::Enter);
+        assert!(matches!(state.route(), Route::Bench { .. }));
+        press(&mut state, KeyCode::Enter);
+        for _ in 0..5 {
+            press(&mut state, KeyCode::Down);
+        }
+        press(&mut state, KeyCode::Char(' '));
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("maxToolCalls: 5"), "{after}");
+        // The popup shows the new value and Esc walks back to the Home list.
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        render_workbench_modal(&mut buf, area, &mut state, false);
+        press(&mut state, KeyCode::Esc);
+        press(&mut state, KeyCode::Esc);
+        assert_eq!(state.route(), Route::Library);
+    }
+
+    use crate::views::workflow_library::{
+        Entry as HomeEntry, LastResult, RunRecord, apply_runs, short_date,
+    };
+
+    fn home_entry(name: &str, status: Option<LastResult>, started: Option<i64>) -> HomeEntry {
+        HomeEntry {
+            name: name.to_string(),
+            path: PathBuf::from(format!("/nowhere/{name}.workflow.ts")),
+            source: "project".to_string(),
+            last_status: status,
+            last_started_ms: started,
+        }
+    }
+
+    fn run_record(name: &str, status: LastResult, started_ms: i64) -> RunRecord {
+        RunRecord {
+            flow_path: PathBuf::from(format!("/nowhere/{name}.workflow.ts")),
+            status,
+            started_ms,
+        }
+    }
+
+    fn home_rows(state: &mut WorkbenchState, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        let theme = Theme::current();
+        state.render_library(&mut buf, area, &theme);
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| {
+                        buf.content()[y as usize * width as usize + x as usize]
+                            .symbol()
+                            .to_string()
+                    })
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    const DEC_10_NOON_MS: i64 = 1_796_904_000_000;
+
+    #[test]
+    fn last_result_takes_the_newest_run_for_the_entry_path() {
+        let mut entries = vec![home_entry("alpha", None, None), home_entry("beta", None, None)];
+        let runs = vec![
+            run_record("alpha", LastResult::Failed, 300),
+            run_record("alpha", LastResult::Passed, 100),
+        ];
+        apply_runs(&mut entries, &runs);
+        assert_eq!(entries[0].last_status, Some(LastResult::Failed));
+        assert_eq!(entries[0].last_started_ms, Some(300));
+        assert_eq!(entries[0].last_result_label(), "failed");
+        assert_eq!(entries[1].last_status, None);
+        assert_eq!(entries[1].last_started_ms, None);
+        assert_eq!(entries[1].last_result_label(), "never run");
+    }
+
+    #[test]
+    fn last_result_is_cleared_when_no_run_matches() {
+        let mut entries = vec![home_entry("alpha", Some(LastResult::Passed), Some(5))];
+        apply_runs(&mut entries, &[run_record("other", LastResult::Passed, 9)]);
+        assert_eq!(entries[0].last_status, None);
+    }
+
+    #[test]
+    fn short_date_words_the_month_and_day() {
+        assert_eq!(short_date(0), "Jan 1");
+        assert_eq!(short_date(DEC_10_NOON_MS), "Dec 10");
+    }
+
+    #[test]
+    fn home_footer_reads_open_new_filter_help() {
+        let sandbox = Sandbox::new(&["alpha"]);
+        let state = sandbox.open();
+        assert_eq!(
+            state.shortcut_labels(),
+            vec!["↵ open", "n new", "/ filter", "? help"]
+        );
+    }
+
+    #[test]
+    fn home_list_renders_empty() {
+        let sandbox = Sandbox::new(&[]);
+        let mut state = sandbox.open();
+        let rows = home_rows(&mut state, 60, 10);
+        assert!(rows.iter().all(|row| !row.contains('▸')));
+        assert!(rows.iter().all(|row| !row.contains("never run")));
+    }
+
+    #[test]
+    fn home_list_renders_one_row_per_workflow_with_last_result() {
+        let sandbox = Sandbox::new(&[]);
+        let mut state = sandbox.open();
+        state.library.set_entries(vec![
+            home_entry("alpha", None, None),
+            home_entry("beta", Some(LastResult::Passed), Some(DEC_10_NOON_MS)),
+        ]);
+        let rows = home_rows(&mut state, 60, 10);
+        assert_eq!(rows[0], "");
+        assert_eq!(rows[1], format!(" ▸ {:<12}  never run", "alpha"));
+        assert_eq!(
+            rows[2],
+            format!("   {:<12}  {:<9}  Dec 10", "beta", "passed")
+        );
+        assert_eq!(rows[3], "");
+    }
+
+    #[test]
+    fn home_list_renders_filtered() {
+        let sandbox = Sandbox::new(&[]);
+        let mut state = sandbox.open();
+        state.library.set_entries(vec![
+            home_entry("alpha", None, None),
+            home_entry("beta", Some(LastResult::Passed), Some(DEC_10_NOON_MS)),
+        ]);
+        state.library.set_query("bet".to_string());
+        let rows = home_rows(&mut state, 60, 10);
+        assert_eq!(rows[0], "/ bet");
+        assert!(rows[2].starts_with(" ▸ beta"));
+        assert!(rows.iter().all(|row| !row.contains("alpha")));
+    }
+
+    #[test]
+    fn home_list_renders_at_narrow_width() {
+        let sandbox = Sandbox::new(&[]);
+        let mut state = sandbox.open();
+        state.library.set_entries(vec![home_entry(
+            "message-viewer-return",
+            Some(LastResult::Failed),
+            Some(DEC_10_NOON_MS),
+        )]);
+        let rows = home_rows(&mut state, 20, 8);
+        assert!(rows[1].starts_with(" ▸ "));
+        assert!(rows.iter().all(|row| row.chars().count() <= 20));
+    }
+
+    #[test]
     fn library_lists_discovered_workflows_and_enter_previews() {
         let sandbox = Sandbox::new(&["alpha", "beta"]);
         let mut state = sandbox.open();
         assert_eq!(state.library.visible_len(), 2);
         press(&mut state, KeyCode::Char('j'));
         assert_eq!(state.library.selected_entry().unwrap().name, "beta");
-        assert_eq!(press(&mut state, KeyCode::Enter), Out::Changed);
+        assert_eq!(press(&mut state, KeyCode::Char('p')), Out::Changed);
         assert_eq!(
             state.route(),
             Route::Preview {
@@ -1508,7 +1898,7 @@ mod tests {
     fn esc_walks_back_through_the_stack_then_closes() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('p'));
         press(&mut state, KeyCode::Enter);
         assert!(matches!(state.route(), Route::Configure { .. }));
         press(&mut state, KeyCode::Esc);
@@ -1522,7 +1912,7 @@ mod tests {
     fn launch_needs_the_review_enter_and_follows_the_run() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('p'));
         // Opening Configure launches nothing.
         assert_eq!(press(&mut state, KeyCode::Enter), Out::Changed);
         let outcome = press(&mut state, KeyCode::Enter);
@@ -1551,7 +1941,7 @@ mod tests {
     fn json_input_is_reviewed_then_passed_unchanged() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('p'));
         press(&mut state, KeyCode::Enter);
         press(&mut state, KeyCode::Char('e'));
         // The editor opens on `{}`; clear it before pasting.
@@ -1570,7 +1960,7 @@ mod tests {
     fn cancelled_config_keeps_its_input_for_the_next_open() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('p'));
         press(&mut state, KeyCode::Enter);
         press(&mut state, KeyCode::Char('e'));
         state.handle_key(&KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -1605,7 +1995,7 @@ mod tests {
     fn design_builds_an_editable_draft_and_never_sends() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Char('n'));
+        press(&mut state, KeyCode::Char('N'));
         type_text(&mut state, "my-flow");
         press(&mut state, KeyCode::Enter);
         type_text(&mut state, "summarize PRs");
@@ -1623,7 +2013,7 @@ mod tests {
     fn design_rejects_an_existing_name_and_empty_intent() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Char('n'));
+        press(&mut state, KeyCode::Char('N'));
         type_text(&mut state, "alpha");
         press(&mut state, KeyCode::Enter);
         type_text(&mut state, "x");
@@ -1669,7 +2059,7 @@ mod tests {
     fn failed_launch_returns_to_preview_with_a_notice() {
         let sandbox = Sandbox::new(&["alpha"]);
         let mut state = sandbox.open();
-        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('p'));
         press(&mut state, KeyCode::Enter);
         press(&mut state, KeyCode::Enter);
         state.accept_launch(Err("PIW unavailable".to_string()));

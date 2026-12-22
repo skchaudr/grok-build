@@ -24,6 +24,8 @@ pub enum Route {
     Preview { workflow: String },
     /// Settings editor for a workflow before launch.
     Configure { workflow: String },
+    /// The step list of a workflow, for editing its steps and settings.
+    Bench { workflow: String },
     /// Live view of a run.
     LiveRun { run_id: String },
     /// A single agent inside a run.
@@ -36,7 +38,9 @@ impl Route {
     /// The workflow this route is keyed by, if any.
     pub fn workflow(&self) -> Option<&str> {
         match self {
-            Route::Preview { workflow } | Route::Configure { workflow } => Some(workflow),
+            Route::Preview { workflow }
+            | Route::Configure { workflow }
+            | Route::Bench { workflow } => Some(workflow),
             Route::Library
             | Route::LiveRun { .. }
             | Route::Agent { .. }
@@ -50,7 +54,10 @@ impl Route {
             Route::LiveRun { run_id }
             | Route::Agent { run_id, .. }
             | Route::Inspector { run_id } => Some(run_id),
-            Route::Library | Route::Preview { .. } | Route::Configure { .. } => None,
+            Route::Library
+            | Route::Preview { .. }
+            | Route::Configure { .. }
+            | Route::Bench { .. } => None,
         }
     }
 }

@@ -1163,6 +1163,10 @@ pub(crate) async fn run(
     crate::appearance::cache::set_subagent_preview_acpx_mode(
         app.agent_info.as_ref().is_some_and(|info| info.name == ACPX_AGENT_NAME),
     );
+    // acpx opens on the workflow list (the workbench Library), not the chat welcome: the loop below
+    // opens it on the first agent view. Esc leaves it for the chat view; F5 and `/acpx flows` reopen it.
+    // Other agents keep the welcome screen.
+    let mut acpx_home_pending = app.agent_info.as_ref().is_some_and(|info| info.name == ACPX_AGENT_NAME);
     app.external_agent_label = args
         .effective_agent_cmd()
         .as_deref()
@@ -2093,7 +2097,31 @@ pub(crate) async fn run(
         });
     }
     let loop_entry = std::time::Instant::now();
+    if acpx_home_pending
+        && matches!(app.active_view, ActiveView::Welcome)
+        && app.agents.is_empty()
+        && !minimal_will_open_session(&term_state, &app)
+        && app.session_startup_allowed()
+    {
+        // The workflow list is a modal on an agent view, so acpx starts its session up front.
+        let effs = dispatch::dispatch(Action::NewSession, &mut app);
+        if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
+            return Ok(finish_run(&mut app));
+        }
+    }
     loop {
+        if acpx_home_pending
+            && let ActiveView::Agent(id) = app.active_view
+            && let Some(agent) = app.agents.get_mut(&id)
+        {
+            acpx_home_pending = false;
+            if agent.active_modal.is_none() {
+                let cwd = std::path::PathBuf::from(&agent.session.cwd);
+                agent.active_modal = Some(crate::views::modal::ActiveModal::Workbench {
+                    state: Box::new(crate::views::workflow_workbench::WorkbenchState::open(cwd)),
+                });
+            }
+        }
         if !session_load_barrier.is_empty() && acp_peek.is_none() {
             acp_peek = acp_rx.try_recv().ok();
         }

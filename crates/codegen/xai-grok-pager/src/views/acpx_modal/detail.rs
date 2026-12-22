@@ -1288,15 +1288,16 @@ fn build_step_lines_at(
     if !suppress_agent_dumps {
         if let Some(prompt) = &step.prompt_text {
             if !prompt.trim().is_empty() {
-                push_section_rule(&mut out, "Prompt", width, theme);
+                let mut body = Rows::new();
                 push_wrapped_capped(
-                    &mut out,
+                    &mut body,
                     prompt,
                     width,
                     14,
                     Style::default().fg(theme.text_secondary),
                     theme,
                 );
+                push_foldable(&mut out, "Prompt", "Prompt", body, width, theme, expanded);
             }
         }
     }
@@ -1338,12 +1339,12 @@ fn build_step_lines_at(
     // stdout / stderr for actions
     if let Some(art) = &step.stdout {
         if art.bytes > 0 {
-            append_artifact_section(&mut out, "stdout", &run.summary.dir, art, width, theme);
+            append_artifact_section(&mut out, "stdout", &run.summary.dir, art, width, theme, expanded);
         }
     }
     if let Some(art) = &step.stderr {
         if art.bytes > 0 {
-            append_artifact_section(&mut out, "stderr", &run.summary.dir, art, width, theme);
+            append_artifact_section(&mut out, "stderr", &run.summary.dir, art, width, theme, expanded);
         }
     }
 
@@ -1354,15 +1355,17 @@ fn build_step_lines_at(
         .filter(|e| e.kind != "node_heartbeat")
         .collect();
     if !evs.is_empty() {
-        push_section_rule(&mut out, "Events", width, theme);
+        let label = format!("Events ({})", evs.len());
         let base_ms = if step.started_ms > 0 {
             step.started_ms
         } else {
             evs.first().map(|e| e.at_ms).unwrap_or(0)
         };
+        let mut body = Rows::new();
         for ev in evs {
-            out.push(format_trace_event(ev, base_ms, width, theme));
+            body.push(format_trace_event(ev, base_ms, width, theme));
         }
+        push_foldable(&mut out, "Events", &label, body, width, theme, expanded);
     }
 
     out
@@ -1578,28 +1581,29 @@ fn append_artifact_section(
     artifact: &bundle::ArtifactRef,
     width: usize,
     theme: &Theme,
+    expanded: &HashSet<String>,
 ) {
     const MAX_BYTES: usize = 64 * 1024;
+    let mut body = Rows::new();
     match bundle::read_artifact(run_dir, artifact, MAX_BYTES) {
         Ok(text) => {
             if text.is_empty() {
                 return;
             }
-            push_section_rule(out, title, width, theme);
             let raw_lines: Vec<&str> = text.lines().collect();
             let start = raw_lines.len().saturating_sub(30);
             for raw in &raw_lines[start..] {
-                push_wrapped(out, raw, width, Style::default().fg(theme.text_primary));
+                push_wrapped(&mut body, raw, width, Style::default().fg(theme.text_primary));
             }
             if artifact.bytes > MAX_BYTES as u64 {
-                out.push(dim_line("… output cut at 64 KiB", theme));
+                body.push(dim_line("… output cut at 64 KiB", theme));
             }
         }
         Err(_) => {
-            push_section_rule(out, title, width, theme);
-            out.push(dim_line("artifact unreadable", theme));
+            body.push(dim_line("artifact unreadable", theme));
         }
     }
+    push_foldable(out, title, title, body, width, theme, expanded);
 }
 
 fn build_node_lines(
@@ -1681,11 +1685,13 @@ fn build_node_lines(
                 })
                 .collect();
             if !evs.is_empty() {
-                push_section_rule(&mut out, "Events", width, theme);
+                let label = format!("Events ({})", evs.len());
                 let base_ms = evs.first().map(|e| e.at_ms).unwrap_or(run.summary.started_ms);
+                let mut body = Rows::new();
                 for ev in evs {
-                    out.push(format_trace_event(ev, base_ms, width, theme));
+                    body.push(format_trace_event(ev, base_ms, width, theme));
                 }
+                push_foldable(&mut out, "Events", &label, body, width, theme, expanded);
             }
         }
         NodeState::Waiting => {
@@ -2362,6 +2368,57 @@ fn format_trace_event(
     truncate_line(Line::from(spans), width)
 }
 
+/// A section that starts folded: one rule row `▸ label ───` that Enter/Space opens to `▾`.
+/// The fold shares the conversation tool spans (id `section:<name>`), so the existing fold,
+/// refocus and footer logic apply. The rule's copy unit carries the whole section text while
+/// folded, so copying never loses the rows that are hidden.
+fn push_foldable(
+    out: &mut Rows,
+    name: &str,
+    label: &str,
+    body: Rows,
+    width: usize,
+    theme: &Theme,
+    expanded: &HashSet<String>,
+) {
+    if body.lines.is_empty() {
+        return;
+    }
+    let id = format!("section:{name}");
+    let open = expanded.contains(&id);
+    out.push(Line::default());
+    let start = out.lines.len();
+    let marker = if open { "▾ " } else { "▸ " };
+    let label_cut = truncate_str(label, width.saturating_sub(3).max(1));
+    let mid = format!("{label_cut} ");
+    let used = UnicodeWidthStr::width(marker) + UnicodeWidthStr::width(mid.as_str());
+    let trail = "─".repeat(width.saturating_sub(used));
+    let rule = Line::from(vec![
+        Span::styled(marker, Style::default().fg(theme.accent_tool)),
+        Span::styled(
+            mid,
+            Style::default()
+                .fg(theme.gray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(trail, Style::default().fg(theme.gray_dim)),
+    ]);
+    let text = if open {
+        name.to_string()
+    } else {
+        format!("{name}\n{}", body.copy_all())
+    };
+    out.push_unit(vec![rule], text);
+    if open {
+        out.append_rows(body);
+    }
+    out.tools.push(ToolSpan {
+        start,
+        end: out.lines.len(),
+        id,
+    });
+}
+
 fn push_section_rule(
     out: &mut Rows,
     name: &str,
@@ -2773,7 +2830,8 @@ mod tests {
         );
         let text = buffer_lines(&buf).join("\n");
         let d_idx = text.find("── Digest").expect("Digest section");
-        let e_idx = text.find("── Events").expect("Events section");
+        // Events start folded: one `▸ Events (N)` rule.
+        let e_idx = text.find("▸ Events").expect("Events section");
         assert!(d_idx < e_idx, "{text}");
         assert!(text.contains("all good"), "{text}");
         assert!(text.contains("Enter inspect"), "{text}");
@@ -2834,7 +2892,22 @@ mod tests {
         assert!(text.contains("exit 0"));
         assert!(text.contains("── Command"));
         assert!(text.contains("ls -la /tmp/test"));
-        assert!(text.contains("── stdout"));
+        // stdout starts folded to one rule row; opening it shows the text.
+        assert!(text.contains("▸ stdout"), "{text}");
+        assert!(!text.contains("alpha"), "{text}");
+        panel.expanded.insert("section:stdout".to_string());
+        panel.cache_key = None;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 30));
+        panel.render(
+            &mut buf,
+            Rect::new(0, 0, 80, 30),
+            &run,
+            &DetailTarget::Step(0),
+            &Theme::default(),
+            5_000,
+        );
+        let text = buffer_lines(&buf).join("\n");
+        assert!(text.contains("▾ stdout"), "{text}");
         assert!(text.contains("alpha"));
         assert!(text.contains("beta"));
     }
@@ -3401,6 +3474,17 @@ mod tests {
         let mut panel = DetailPanel::new();
         let area = Rect::new(0, 0, 32, 30);
         let mut buf = Buffer::empty(area);
+        panel.render(
+            &mut buf,
+            area,
+            &run,
+            &DetailTarget::Step(0),
+            &Theme::default(),
+            5_000,
+        );
+        // The wrapped rows live in the stderr section, which starts folded.
+        panel.expanded.insert("section:stderr".to_string());
+        panel.cache_key = None;
         panel.render(
             &mut buf,
             area,
@@ -4379,6 +4463,45 @@ mod tests {
             "content": [{ "type": "content", "content": { "type": "text", "text": "M a.rs\n" } }]
         });
         assert_eq!(tool_output_text(&update).as_deref(), Some("M a.rs\n"));
+    }
+
+    #[test]
+    fn folded_section_is_one_rule_row_and_copies_its_full_text() {
+        let theme = Theme::default();
+        let mut body = Rows::new();
+        push_wrapped(&mut body, "one", 40, Style::default());
+        push_wrapped(&mut body, "two", 40, Style::default());
+        let mut folded = Rows::new();
+        push_foldable(&mut folded, "stdout", "stdout", body, 40, &theme, &HashSet::new());
+        assert_eq!(folded.lines.len(), 2, "blank line plus the rule");
+        assert!(line_plain_text(&folded.lines[1]).starts_with("▸ stdout"));
+        assert_eq!(folded.copy_all(), "\nstdout\none\ntwo");
+
+        let mut body = Rows::new();
+        push_wrapped(&mut body, "one", 40, Style::default());
+        push_wrapped(&mut body, "two", 40, Style::default());
+        let mut open_ids = HashSet::new();
+        open_ids.insert("section:stdout".to_string());
+        let mut open = Rows::new();
+        push_foldable(&mut open, "stdout", "stdout", body, 40, &theme, &open_ids);
+        assert_eq!(open.lines.len(), 4);
+        assert!(line_plain_text(&open.lines[1]).starts_with("▾ stdout"));
+        assert_eq!(open.copy_all(), folded.copy_all());
+    }
+
+    #[test]
+    fn toggle_fold_opens_a_section_and_keeps_the_cursor_on_its_rule() {
+        let theme = Theme::default();
+        let mut body = Rows::new();
+        push_wrapped(&mut body, "one", 40, Style::default());
+        let mut panel = DetailPanel::new();
+        push_foldable(&mut panel.lines, "Events", "Events (1)", body, 40, &theme, &HashSet::new());
+        panel.focused = true;
+        panel.cursor = 1;
+        assert!(panel.cursor_on_tool());
+        assert!(panel.toggle_fold());
+        assert!(panel.expanded.contains("section:Events"));
+        assert_eq!(panel.refocus_tool.as_deref(), Some("section:Events"));
     }
 
     #[test]

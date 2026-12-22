@@ -470,26 +470,26 @@ enum Field {
     Dynamic(String),
 }
 
-struct Prop<'a> {
-    key: String,
-    value: &'a str,
-    spread: bool,
-    computed: bool,
+pub(crate) struct Prop<'a> {
+    pub(crate) key: String,
+    pub(crate) value: &'a str,
+    pub(crate) spread: bool,
+    pub(crate) computed: bool,
 }
 
 /// The properties of one object literal body (the text between its braces).
-struct Obj<'a> {
-    props: Vec<Prop<'a>>,
+pub(crate) struct Obj<'a> {
+    pub(crate) props: Vec<Prop<'a>>,
 }
 
 impl<'a> Obj<'a> {
-    fn new(body: &'a str) -> Self {
+    pub(crate) fn new(body: &'a str) -> Self {
         Self {
             props: split_top(body).into_iter().map(prop).collect(),
         }
     }
 
-    fn get(&self, key: &str) -> Option<&'a str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&'a str> {
         self.props
             .iter()
             .rev()
@@ -1044,7 +1044,7 @@ impl Iterator for Code<'_> {
 }
 
 /// Index of the bracket that closes the one at `open`.
-fn match_close(b: &[u8], open: usize, nesting: usize) -> Option<usize> {
+pub(crate) fn match_close(b: &[u8], open: usize, nesting: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (i, c) in Code::new(b, open, nesting) {
         match c {
@@ -1062,7 +1062,7 @@ fn match_close(b: &[u8], open: usize, nesting: usize) -> Option<usize> {
 }
 
 /// Splits on top-level commas, dropping empty segments and surrounding comments.
-fn split_top(s: &str) -> Vec<&str> {
+pub(crate) fn split_top(s: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -1085,7 +1085,7 @@ fn split_top(s: &str) -> Vec<&str> {
         .collect()
 }
 
-fn strip_trivia(mut s: &str) -> &str {
+pub(crate) fn strip_trivia(mut s: &str) -> &str {
     loop {
         s = s.trim_start();
         if s.starts_with("//") {
@@ -1175,7 +1175,7 @@ fn unquote(lit: &str) -> String {
 }
 
 /// The value of `v` when it is a plain string literal (no interpolation), else `None`.
-fn string_lit(v: &str) -> Option<String> {
+pub(crate) fn string_lit(v: &str) -> Option<String> {
     let v = strip_trivia(v);
     let b = v.as_bytes();
     let end = match b.first().copied()? {
@@ -1200,7 +1200,7 @@ fn string_lit(v: &str) -> Option<String> {
     }
 }
 
-fn literal_body(expr: &str, open: u8) -> Option<&str> {
+pub(crate) fn literal_body(expr: &str, open: u8) -> Option<&str> {
     let expr = strip_trivia(expr);
     let b = expr.as_bytes();
     if b.first().copied() != Some(open) {
@@ -1210,7 +1210,7 @@ fn literal_body(expr: &str, open: u8) -> Option<&str> {
     Some(&expr[1..close])
 }
 
-fn object_body(expr: &str) -> Option<&str> {
+pub(crate) fn object_body(expr: &str) -> Option<&str> {
     literal_body(expr, b'{')
 }
 
@@ -1261,7 +1261,7 @@ fn call_parts(expr: &str) -> Option<(String, &str)> {
 }
 
 /// Every `defineWorkflow(` call in code position, as (identifier index, open paren index).
-fn find_definitions(src: &str) -> Vec<(usize, usize)> {
+pub(crate) fn find_definitions(src: &str) -> Vec<(usize, usize)> {
     const NAME: &[u8] = b"defineWorkflow";
     let b = src.as_bytes();
     let mut found = Vec::new();

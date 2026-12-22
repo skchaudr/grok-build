@@ -2777,6 +2777,7 @@ const LEDGER_KEYS: &[(&str, &str)] = &[
     ("/", "Filter rows by text"),
     ("a", "Only running and waiting runs"),
     ("s", "Cycle order: grouped, recent, name"),
+    ("c", "Show or hide the extra columns (steps, agents, duration, path) in grouped, recent and name order"),
     ("y", "Copy selected id or path"),
     ("x / H", "Hide finished run or restore it / show hidden runs"),
     ("R", "Rescan flows and agent turns on disk"),
@@ -2953,7 +2954,9 @@ mod tests {
                 .collect();
             let text = lines.join("\n");
             assert_eq!(text.matches("Deploy Production").count(), 1);
-            assert!(text.contains("Elapsed") && text.contains("Updated"), "{text}");
+            // Under 100 columns the facts line keeps status, steps visited and elapsed only.
+            assert!(text.contains("Elapsed"), "{text}");
+            assert_eq!(text.contains("Updated"), width >= 100, "{text}");
             assert_eq!(lines[0].contains("Elapsed"), width == 145);
             assert!(text.contains("Waiting for input"));
         }

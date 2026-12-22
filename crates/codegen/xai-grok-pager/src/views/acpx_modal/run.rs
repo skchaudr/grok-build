@@ -156,6 +156,10 @@ pub struct RunViewState {
     return_to_graph: bool,
     graph_rect: Rect,
     graph_scroll: [usize; 2],
+    /// True once the user pressed `v`; until then a narrow run view hides the graph unless the run is waiting.
+    graph_user_set: bool,
+    /// Width of the last render, 0 before the first one.
+    last_width: usize,
 }
 
 impl RunViewState {
@@ -181,6 +185,8 @@ impl RunViewState {
             return_to_graph: false,
             graph_rect: Rect::default(),
             graph_scroll: [0; 2],
+            graph_user_set: false,
+            last_width: 0,
         };
         st.rebuild_tree();
         st.select_initial_stage();
@@ -211,6 +217,15 @@ impl RunViewState {
 
     pub fn answered(&self) -> Option<&str> {
         self.answered.as_deref()
+    }
+
+    /// Whether the graph is drawn: below 100 columns it starts hidden unless the run is waiting.
+    fn graph_visible(&self) -> bool {
+        self.show_graph
+            && (self.graph_user_set
+                || self.last_width == 0
+                || self.last_width >= 100
+                || self.run.summary.status == RunStatus::Waiting)
     }
 
     pub fn detail_target(&self) -> DetailTarget {
@@ -388,17 +403,7 @@ impl RunViewState {
         {
             out.push("1-9 gate");
         }
-        out.extend([
-            "Space fold",
-            "J/K detail",
-            "v graph",
-            "m/z zoom",
-            "M/Z detail",
-            "n noise",
-            "y stage output",
-            "Esc back",
-            "? keys",
-        ]);
+        out.extend(["Space fold", "v graph", "n noise", "Esc back", "? keys"]);
         out
     }
 
@@ -593,7 +598,8 @@ impl RunViewState {
                 RunOutcome::Changed
             }
             KeyCode::Char('v') => {
-                self.show_graph = !self.show_graph;
+                self.show_graph = !self.graph_visible();
+                self.graph_user_set = true;
                 RunOutcome::Changed
             }
             KeyCode::Char('!') => {
@@ -837,9 +843,25 @@ impl RunViewState {
         let max_y = area.y.saturating_add(area.height);
 
         let width = area.width as usize;
+        self.last_width = width;
         let banner = self.build_banner(width, theme, now_ms);
-        let facts = overflow_facts.into_iter().flat_map(|facts| {
-            wrap_banner(facts, width)
+        // Under 100 columns the facts line shrinks to status · visited · elapsed on one row.
+        let narrow_facts = overflow_facts.map(|facts| {
+            if width < 100 {
+                let mut kept: Vec<&str> = Vec::new();
+                for part in facts.split(" · ") {
+                    kept.push(part);
+                    if part.starts_with("Elapsed") {
+                        break;
+                    }
+                }
+                truncate_str(&kept.join(" · "), width)
+            } else {
+                facts.to_string()
+            }
+        });
+        let facts = narrow_facts.into_iter().flat_map(|facts| {
+            wrap_banner(&facts, width)
                 .into_iter()
                 .map(|line| Line::styled(line, Style::default().fg(theme.gray)))
         });
@@ -849,7 +871,8 @@ impl RunViewState {
             y = y.saturating_add(1);
         }
 
-        let want_graph = self.graph_zoomed() || (self.show_graph && self.zoom != ModalZoom::Detail);
+        let show_graph = self.graph_visible();
+        let want_graph = self.graph_zoomed() || (show_graph && self.zoom != ModalZoom::Detail);
         let graph_lines = if want_graph {
             self.prepare_graph(area.width);
             self.graph_art()
@@ -859,7 +882,7 @@ impl RunViewState {
         } else {
             0
         };
-        let layout = compute_run_body_layout(area, y, graph_lines, self.show_graph, self.zoom);
+        let layout = compute_run_body_layout(area, y, graph_lines, show_graph, self.zoom);
 
         if layout.graph_rows > 0 {
             let rect = Rect::new(area.x, y, area.width, layout.graph_rows as u16);
@@ -1773,7 +1796,12 @@ impl RunViewState {
                 };
                 let arrow = self.fold_arrow(node_idx, &node.key);
                 let mut label = self.stage_agent_or_kind_label(Some(step), &step.node_id, step.kind);
-                let annotation = format_step_structure_annotation(&self.run, *step_idx, now_ms);
+                // Badges live in the detail pane; a row shows them only when selected or failed.
+                let annotation = if selected || node_state_color(*state, theme) == theme.accent_error {
+                    format_step_structure_annotation(&self.run, *step_idx, now_ms)
+                } else {
+                    String::new()
+                };
                 if !annotation.is_empty() {
                     if label.is_empty() {
                         label = annotation;
@@ -2956,6 +2984,27 @@ mod tests {
         assert_eq!(step_result_summary(&shell, &theme).0, "exit 0");
         let failed = make_step("c#1", "c", NodeKind::Action, Outcome::Failed, Value::Null);
         assert_eq!(step_result_summary(&failed, &theme).0, "boom: command failed");
+    }
+
+    #[test]
+    fn footer_hints_are_short_and_keep_the_core_keys() {
+        let st = RunViewState::new(sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}})));
+        let hints = st.shortcuts();
+        for want in ["Enter step", "r replay", "Space fold", "v graph", "n noise", "Esc back", "? keys"] {
+            assert!(hints.contains(&want), "missing {want}");
+        }
+        assert!(!hints.contains(&"m/z zoom") && !hints.contains(&"J/K detail"));
+    }
+
+    #[test]
+    fn narrow_header_facts_stay_on_one_row() {
+        let mut st = RunViewState::new(sample_waiting_run(json!({})));
+        let area = Rect::new(0, 0, 80, 30);
+        let mut buf = Buffer::empty(area);
+        st.render(&mut buf, area, &Theme::default(), 10_000);
+        let text = buf_text(&buf);
+        assert!(!text.contains("Updated"), "{text}");
+        assert!(text.contains("Elapsed"), "{text}");
     }
 
     #[test]
