@@ -563,7 +563,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::FocusScrollback => {
             with_active_agent(app, |agent| {
-                agent.set_active_pane(ActivePane::Scrollback, false);
+                agent.focus_scrollback();
             });
             vec![]
         }

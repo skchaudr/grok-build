@@ -822,6 +822,132 @@ fn block_viewer_enter_from_fullscreen_child_quotes_into_parent() {
 }
 
 #[test]
+fn block_viewer_enter_reply_marks_reply_return() {
+    let mut agent = agent_with_markdown_viewer("hello world");
+    agent.handle_block_viewer_key(&enter_key());
+    assert!(agent.block_viewer.is_none());
+    assert!(agent.block_viewer_resume.is_some());
+    assert!(agent.block_viewer_reply_return);
+}
+
+#[test]
+fn block_viewer_esc_does_not_mark_reply_return() {
+    let mut agent = agent_with_markdown_viewer("hello world");
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    agent.handle_block_viewer_key(&esc);
+    agent.handle_block_viewer_key(&esc);
+    assert!(agent.block_viewer.is_none());
+    assert!(!agent.block_viewer_reply_return);
+}
+
+fn push_two_paragraph_viewer(
+    agent: &mut crate::app::agent_view::AgentView,
+) -> crate::scrollback::EntryId {
+    use crate::scrollback::block::RenderBlock;
+    use crate::views::block_viewer::BlockViewerPane;
+
+    let id = agent
+        .scrollback
+        .push_block(RenderBlock::agent_message("hello\n\nworld"));
+    let pane = {
+        let entry = agent.scrollback.get_by_id(id).expect("entry");
+        BlockViewerPane::for_markdown(id, entry).expect("markdown")
+    };
+    agent.install_block_viewer(pane);
+    agent
+        .block_viewer
+        .as_mut()
+        .expect("installed")
+        .prepare_for_test(Rect::new(0, 0, 80, 24));
+    id
+}
+
+#[test]
+fn focus_scrollback_after_reply_reopens_viewer_at_same_spot() {
+    let mut agent = make_agent();
+    let id = push_two_paragraph_viewer(&mut agent);
+    let down = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+    agent.handle_block_viewer_key(&down);
+    agent.handle_block_viewer_key(&down);
+    let (selected, text) = {
+        let viewer = agent.block_viewer.as_ref().expect("viewer");
+        (viewer.list_state.selected_id(), viewer.selected_plain_text())
+    };
+    assert_eq!(text, "world", "the cursor moved off the first paragraph");
+    agent.handle_block_viewer_key(&enter_key());
+    assert!(agent.block_viewer.is_none());
+    assert_eq!(
+        agent.active_pane,
+        crate::app::agent_view::AgentPane::Prompt
+    );
+
+    agent.focus_scrollback();
+
+    let viewer = agent.block_viewer.as_mut().expect("viewer reopened");
+    viewer.prepare_for_test(Rect::new(0, 0, 80, 24));
+    assert_eq!(viewer.entry_id, id);
+    assert_eq!(viewer.list_state.selected_id(), selected);
+    assert_eq!(viewer.selected_plain_text(), text);
+    assert!(!agent.block_viewer_reply_return);
+    assert_eq!(
+        agent.active_pane,
+        crate::app::agent_view::AgentPane::Scrollback
+    );
+}
+
+#[test]
+fn focus_scrollback_after_esc_keeps_block_selection() {
+    let mut agent = make_agent();
+    push_two_paragraph_viewer(&mut agent);
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    agent.handle_block_viewer_key(&esc);
+    agent.handle_block_viewer_key(&esc);
+    assert!(agent.block_viewer.is_none());
+    agent.set_active_pane(crate::app::agent_view::AgentPane::Prompt, true);
+
+    agent.focus_scrollback();
+
+    assert!(agent.block_viewer.is_none());
+    assert_eq!(
+        agent.active_pane,
+        crate::app::agent_view::AgentPane::Scrollback
+    );
+}
+
+#[test]
+fn focus_scrollback_after_reply_falls_back_when_entry_is_gone() {
+    let mut agent = make_agent();
+    push_two_paragraph_viewer(&mut agent);
+    agent.handle_block_viewer_key(&enter_key());
+    let mut resume = agent.block_viewer_resume.expect("resume");
+    resume.entry_id = crate::scrollback::entry::EntryId::new(9_999_999);
+    agent.block_viewer_resume = Some(resume);
+
+    agent.focus_scrollback();
+
+    assert!(agent.block_viewer.is_none());
+    assert!(!agent.block_viewer_reply_return);
+    assert_eq!(
+        agent.active_pane,
+        crate::app::agent_view::AgentPane::Scrollback
+    );
+}
+
+#[test]
+fn another_focus_route_drops_the_pending_viewer_return() {
+    let mut agent = make_agent();
+    push_two_paragraph_viewer(&mut agent);
+    agent.handle_block_viewer_key(&enter_key());
+    assert!(agent.block_viewer_reply_return);
+    agent.set_active_pane(crate::app::agent_view::AgentPane::Scrollback, true);
+    agent.set_active_pane(crate::app::agent_view::AgentPane::Prompt, true);
+
+    agent.focus_scrollback();
+
+    assert!(agent.block_viewer.is_none());
+}
+
+#[test]
 fn install_block_viewer_ignores_missing_resume_id() {
     use crate::app::agent_view::BlockViewerResume;
     use crate::scrollback::block::RenderBlock;

@@ -380,6 +380,7 @@ impl AgentView {
             block_viewer: None,
             block_viewer_image_active: false,
             block_viewer_resume: None,
+            block_viewer_reply_return: false,
             scrollback_search: None,
             hit_sb_copy: Default::default(),
             hit_sb_view: Default::default(),

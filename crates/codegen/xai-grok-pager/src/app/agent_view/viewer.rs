@@ -983,6 +983,7 @@ impl AgentView {
 
     pub(crate) fn dismiss_block_viewer(&mut self) {
         if let Some(viewer) = self.block_viewer.take() {
+            self.block_viewer_reply_return = false;
             self.block_viewer_resume = Some(BlockViewerResume {
                 entry_id: viewer.entry_id,
                 kind: viewer.kind,
@@ -996,6 +997,37 @@ impl AgentView {
     pub(crate) fn clear_block_viewer(&mut self) {
         self.block_viewer = None;
         self.block_viewer_resume = None;
+        self.block_viewer_reply_return = false;
+    }
+
+    /// Tab (or Esc) from the prompt to the conversation. After a reply from the viewer this reopens
+    /// the viewer where it was left; otherwise it only moves focus to block selection.
+    pub(crate) fn focus_scrollback(&mut self) {
+        let reopen = std::mem::take(&mut self.block_viewer_reply_return);
+        if self.set_active_pane(AgentPane::Scrollback, false) && reopen {
+            self.reopen_block_viewer_after_reply();
+        }
+    }
+
+    /// Reopen the viewer on the entry it was dismissed from, at the saved selection and scroll.
+    /// False when the entry or its viewer is gone, so focus stays on block selection.
+    /// A follow-mode viewer pins to the tail instead of an exact spot (`install_block_viewer`).
+    fn reopen_block_viewer_after_reply(&mut self) -> bool {
+        if self.block_viewer.is_some() {
+            return false;
+        }
+        let Some(resume) = self.block_viewer_resume else {
+            return false;
+        };
+        let Some(idx) = self.scrollback.index_of_id(resume.entry_id) else {
+            return false;
+        };
+        let Some(pane) = self.scrollback.entry(idx).and_then(|entry| self.block_viewer_for_entry(entry)) else {
+            return false;
+        };
+        self.scrollback.select_viewed(idx);
+        self.install_block_viewer(pane);
+        true
     }
 
     pub(crate) fn show_bg_task_viewer(&mut self, task_id: &str) -> bool {
@@ -1242,6 +1274,7 @@ impl AgentView {
             }
             IdleEnterQuote::Quoted(quoted) => {
                 self.insert_quoted_reply(&quoted);
+                self.block_viewer_reply_return = true;
                 return InputOutcome::Changed;
             }
         }

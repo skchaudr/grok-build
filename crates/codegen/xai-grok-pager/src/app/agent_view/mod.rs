@@ -1341,6 +1341,9 @@ pub struct AgentView {
     /// Dismissed block-viewer resume state (upstream): entry/kind/selection/
     /// scroll/follow snapshot so the viewer can re-open where the user left off.
     pub(crate) block_viewer_resume: Option<BlockViewerResume>,
+    /// Set when Enter in the viewer handed focus to the prompt as a reply; the next
+    /// `FocusScrollback` consumes it and reopens the viewer at `block_viewer_resume`.
+    pub(crate) block_viewer_reply_return: bool,
     /// Active scrollback search session. When `Some`, vim `/` (or `/find`) is
     /// searching the scrollback. Inert until input wiring opens it.
     pub(crate) scrollback_search: Option<ScrollbackSearchState>,

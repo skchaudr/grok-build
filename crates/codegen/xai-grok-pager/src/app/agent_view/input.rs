@@ -1505,6 +1505,8 @@ impl AgentView {
         if target == AgentPane::Prompt && self.composer_route() == ComposerRoute::Hidden {
             return false;
         }
+        // Any focus move other than the Tab that consumes it (see `focus_scrollback`) drops the pending viewer return.
+        self.block_viewer_reply_return = false;
         if target != AgentPane::Scrollback {
             self.scrollback_search = None;
         }
