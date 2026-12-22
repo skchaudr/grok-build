@@ -1,0 +1,395 @@
+{
+ "slices": [
+  {
+   "id": "home-1",
+   "check": "Open F5 (or /acpx flows) in a project with one never-run and one past-run workflow: both rows show, the never-run one reads 'never run', the other shows its result and date, footer reads '↵ open  n new  / filter  ? help'; ↑/↓ moves the ▸ marker, / filters. Look at it in every shipped theme with GROK_THEME=<name>. Unit tests for last-result matching and render snapshot of the list (empty, one row, filtered, narrow width).",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/views/workflow_library.rs",
+    "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "path": "crates/codegen/xai-grok-pager-render/src/theme/tokyonight.rs",
+     "startLine": 46,
+     "endLine": 145
+    },
+    {
+     "endLine": 110,
+     "path": "crates/codegen/xai-grok-pager/src/acpx/bundle.rs",
+     "startLine": 40
+    },
+    {
+     "endLine": 286,
+     "path": "crates/codegen/xai-grok-pager/src/acpx/bundle.rs",
+     "startLine": 266
+    },
+    {
+     "endLine": 400,
+     "path": "crates/codegen/xai-grok-pager/src/acpx/bundle.rs",
+     "startLine": 360
+    },
+    {
+     "endLine": 1380,
+     "path": "crates/codegen/xai-grok-pager/src/acpx/bundle.rs",
+     "startLine": 1360
+    },
+    {
+     "endLine": 112,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_library.rs",
+     "startLine": 1
+    },
+    {
+     "endLine": 160,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_library.rs",
+     "startLine": 134
+    },
+    {
+     "endLine": 200,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 120
+    },
+    {
+     "endLine": 400,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 320
+    },
+    {
+     "endLine": 1000,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 940
+    },
+    {
+     "endLine": 1243,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 1071
+    },
+    {
+     "endLine": 1520,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 1460
+    }
+   ],
+   "result": "The workflow list (Route::Library of the workbench) becomes the clean Home from the approved screen: title 'Workflows', one row per workflow (name, last result such as never run / passed / stopped, date), selection marker, footer '↵ open  n new  / filter  ? help', no path column and no count line. Every workflow found in .pi/workflows and ~/.pi/agent/workflows is listed, never-run ones included. Last result comes from run history: Entry gains last status and last start time, filled by matching each run's flow path (acpx::bundle::flow_path, list_runs, RunSummary) to the entry path.",
+   "title": "Home list with last result"
+  },
+  {
+   "id": "home-2",
+   "check": "Run `grok acpx`: the first screen is the 'Workflows' list, not the welcome/chat hero. Esc shows the chat, F5 brings the list back. `grok` with another agent still opens the welcome screen as before. Test: after startup with agent name 'acpx', the active agent's active_modal is ActiveModal::Workbench.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/app/event_loop.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "endLine": 1180,
+     "path": "crates/codegen/xai-grok-pager/src/app/actions.rs",
+     "startLine": 1165
+    },
+    {
+     "endLine": 1824,
+     "path": "crates/codegen/xai-grok-pager/src/app/dispatch/router.rs",
+     "startLine": 1790
+    },
+    {
+     "endLine": 1570,
+     "path": "crates/codegen/xai-grok-pager/src/app/dispatch/tests/modes.rs",
+     "startLine": 1540
+    },
+    {
+     "endLine": 40,
+     "path": "crates/codegen/xai-grok-pager/src/app/event_loop.rs",
+     "startLine": 30
+    },
+    {
+     "endLine": 1185,
+     "path": "crates/codegen/xai-grok-pager/src/app/event_loop.rs",
+     "startLine": 1150
+    },
+    {
+     "endLine": 35,
+     "path": "crates/codegen/xai-grok-pager/src/slash/commands/acpx.rs",
+     "startLine": 10
+    }
+   ],
+   "result": "When the connected agent is acpx, grok opens straight onto the workflow list (the workbench Library) instead of the chat welcome screen. Esc leaves it to the chat view; F5 and /acpx flows still reopen it. Non-acpx agents are unchanged.",
+   "title": "acpx opens on Home, not the chat welcome"
+  },
+  {
+   "id": "home-3",
+   "check": "Type /flow in a project with a never-run workflow: the picker lists it as 'never run' next to past ones; while the picker is open the pager shows no 'waiting for the agent to accept the prompt' state and no 30-second timeout toast; picking a row starts the run. Unit tests: flow_picker_options with an empty history still returns the discovered files; with a history entry it shows that result.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "endLine": 350,
+     "path": "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs",
+     "startLine": 325
+    },
+    {
+     "endLine": 1310,
+     "path": "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs",
+     "startLine": 1270
+    },
+    {
+     "endLine": 2112,
+     "path": "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs",
+     "startLine": 2065
+    },
+    {
+     "endLine": 2772,
+     "path": "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs",
+     "startLine": 2650
+    },
+    {
+     "endLine": 3230,
+     "path": "crates/codegen/xai-grok-pager-bin/src/bin/grok-acpx-acp/agent.rs",
+     "startLine": 3120
+    },
+    {
+     "endLine": 150,
+     "path": "crates/codegen/xai-grok-pager/src/app/prompt_ack.rs",
+     "startLine": 55
+    },
+    {
+     "endLine": 112,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_library.rs",
+     "startLine": 19
+    }
+   ],
+   "result": "The /flow picker (flow_picker_options) lists every workflow file the project offers (the .pi/workflows scan, same set as the Home list), with the last run's result on rows that have one and 'never run' on the rest; history-only entries still dedupe by resolved path. Before the picker question is sent, the agent emits a session update (an agent message chunk 'Choose a flow to run' via send_parent_text) so the pager's prompt-ack watch is satisfied and the pager stops showing 'waiting for the agent to accept the prompt' while the person chooses.",
+   "title": "Flow picker lists all workflows and does not look stuck"
+  },
+  {
+   "id": "bench-1",
+   "check": "Unit tests on message-viewer-return.workflow.ts text: step order is scout, build, apply, ... land; scout reads model sonnet (const MODEL), session work, Read on, Edit off, Bash gortex only, call limit 15, prompt Code. set_setting changing scout's call limit 15 to 20 changes exactly one number and every other byte of the file is equal. Removing a step leaves valid edges. empty_workflow has no steps.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs"
+   ],
+   "newFiles": [
+    "crates/codegen/xai-grok-pager/src/views/workflow_source.rs"
+   ],
+   "regions": [
+    {
+     "endLine": 50,
+     "path": ".pi/workflows/message-viewer-return.workflow.ts",
+     "startLine": 44
+    },
+    {
+     "endLine": 232,
+     "path": ".pi/workflows/message-viewer-return.workflow.ts",
+     "startLine": 178
+    },
+    {
+     "endLine": 344,
+     "path": ".pi/workflows/message-viewer-return.workflow.ts",
+     "startLine": 338
+    },
+    {
+     "endLine": 564,
+     "path": ".pi/workflows/message-viewer-return.workflow.ts",
+     "startLine": 549
+    },
+    {
+     "endLine": 14,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs",
+     "startLine": 1
+    },
+    {
+     "endLine": 162,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs",
+     "startLine": 143
+    },
+    {
+     "endLine": 232,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs",
+     "startLine": 199
+    },
+    {
+     "endLine": 760,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs",
+     "startLine": 451
+    },
+    {
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_preview.rs",
+     "startLine": 900,
+     "endLine": 1320
+    }
+   ],
+   "result": "New views/workflow_source.rs. Reads a .workflow.ts with the scanner workflow_preview.rs already uses (never evaluates). Gives the steps in order, and for each step these settings: model, session, allowedTools (read / edit / bash parts), maxToolCalls, prompt. Each value is Literal(text) or Code(snippet). An identifier that points at a top-level `const X = \"lit\"` (MODEL) is Literal with the const name kept as a note. Prompt written as a template literal containing ${...}, an arrow function, a spread or a helper call is Code. Writer API: `set_setting(source, step_id, Setting, new_value) -> Result<String, String>` replaces only that value's byte range (found by pointer offset of the Prop value slice inside the source) and leaves comments, order and spacing alone. Missing optional keys are inserted after the last existing key of the same node in that node's indentation. A Code value is refused with a reason, unless the caller passes overwrite=true to replace it with a literal. Also `remove_step(source, id)` (deletes the node entry, edges whose from or targets name it, and a startAt that names it moves to the next step) and `add_step(source, after_id, new_id)` (inserts an agent node with model, session, no tools and a literal prompt, plus an edge from the previous step). `empty_workflow(name) -> String` is the starting file for `n`. Edits workflow_preview.rs only to make Obj, Prop, split_top, object_body, string_lit, literal_body, snippet, find_definitions, match_close pub(crate) and to let Prop carry its byte offset.",
+   "title": "Workflow source model: read steps and settings, write one change in place",
+   "contract": "contract-bench.md"
+  },
+  {
+   "id": "bench-2",
+   "check": "Unit tests with a fake command path: a good JSON report gives Checked with counts; a report with problems lists them; a missing binary gives Unavailable; a failed check leaves the new text on disk and revert() restores the old text byte for byte. In use: change a step's call limit, and within a second a one-line notice reads 'checked: 14 steps' or the first problem.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs"
+   ],
+   "newFiles": [
+    "crates/codegen/xai-grok-pager/src/views/workflow_check.rs"
+   ],
+   "regions": [
+    {
+     "path": "crates/codegen/xai-grok-pager/src/piw/workbench_launch.rs",
+     "startLine": 1,
+     "endLine": 450
+    },
+    {
+     "endLine": 20,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_design.rs",
+     "startLine": 9
+    },
+    {
+     "endLine": 226,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 209
+    },
+    {
+     "endLine": 289,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 262
+    }
+   ],
+   "result": "New views/workflow_check.rs, no UI. `save_and_check(path, new_text, cwd) -> SaveOutcome`: keeps the old text, writes the new one to a sibling temp file and renames it, runs `pi-workflows check <name> --cwd <dir> --json` in a background thread, with a Command that has a timeout and is stopped by PID, and parses its JSON into Checked{ steps, edges, problems: Vec<String> } or Unavailable(reason). If the check reports problems the file stays written and the problems come back for display. `revert()` puts the old text back. Also `new_workflow_path(cwd, name)` using workflow_design::WORKFLOW_DIR / WORKFLOW_SUFFIX and validate_workflow_name, refusing a name that already exists. Poll style copies WorkbenchLaunch (start, then poll returning Option<Result>), so the pager never blocks on the check. Find the CLI with resolve_driver_cli in piw/workbench_launch.rs, made pub(crate); pi-workflows is not on the PATH.",
+   "title": "Write to disk and check: atomic save, then pi-workflows check",
+   "contract": "contract-bench.md"
+  },
+  {
+   "id": "bench-3",
+   "check": "Render snapshot tests at 80 and 40 columns for: bench on message-viewer-return, popup open on scout, popup on a Code prompt, empty bench, add field open, remove confirm; each theme in GROK_THEME is looked at on screen. Keys: Down moves the ▸, Enter opens the popup, Space on Edit flips off to on, Esc closes, Enter on Prompt opens the editor, `a` then a name adds a step.",
+   "editsFiles": [],
+   "newFiles": [
+    "crates/codegen/xai-grok-pager/src/views/workflow_bench.rs"
+   ],
+   "regions": [
+    {
+     "path": "crates/codegen/xai-grok-pager-render/src/theme/tokyonight.rs",
+     "startLine": 46,
+     "endLine": 145
+    },
+    {
+     "path": "crates/codegen/xai-grok-pager/src/views/modal_window.rs",
+     "startLine": 1030,
+     "endLine": 1110
+    },
+    {
+     "endLine": 200,
+     "path": "crates/codegen/xai-grok-pager/src/views/pi_settings/render.rs",
+     "startLine": 60
+    },
+    {
+     "endLine": 60,
+     "path": "crates/codegen/xai-grok-pager/src/views/settings_modal/input.rs",
+     "startLine": 18
+    },
+    {
+     "endLine": 120,
+     "path": "crates/codegen/xai-grok-pager/src/views/settings_modal/render.rs",
+     "startLine": 20
+    },
+    {
+     "endLine": 125,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_config.rs",
+     "startLine": 105
+    },
+    {
+     "endLine": 147,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 127
+    },
+    {
+     "endLine": 470,
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 423
+    },
+    {
+     "path": "crates/codegen/xai-grok-pager/src/views/workflow_workbench.rs",
+     "startLine": 1140,
+     "endLine": 1165
+    }
+   ],
+   "result": "New views/workflow_bench.rs: BenchState and render, in the approved layout. One column of step names with ▸ on the selection and a footer '↵ settings   a add   d remove   r run   ? help'. Enter opens the centred rounded popup titled with the step name: rows Model, Session, Read, Edit, Bash, Call limit, Prompt, the value beside each name; Up/Down move, Space or Enter changes (Model and Session cycle through short choices, Read/Edit toggle on/off, Bash cycles off / gortex only / on, Call limit steps by 5 or takes typed digits), Esc closes. A Code value shows as 'code' in dim with its expression on a second line at the foot of the popup, and Space asks once, in the footer, before replacing it with a literal. Prompt Enter opens the full text in a multi-line editor over the bench (the text buffer pattern in workflow_config.rs), Ctrl+S saves, Esc backs out; a Code prompt opens read-only showing the source of the expression. `a` adds a step after the selection and asks for its id in a one-line field, `d` removes the step after a confirm line. The state returns BenchOutcome { Unchanged, Changed, Save(new_text), Close, Run } and never touches disk; the pager saves through workflow_check and hands back Checked results to show as a one-line notice. Opening an empty bench shows 'no steps  a add'. Colours from Theme only.",
+   "title": "Bench screen: steps list, settings popup, Prompt editor, add and remove",
+   "contract": "contract-bench.md"
+  },
+  {
+   "id": "modal-1",
+   "check": "Open F4. The Flows list shows glyph, name, state and age only. Press the new column key in a grouped, recent or name order and the rail, agents, duration and path columns appear. Press it again and they go. Every existing key (/, a, H, x, o, Tab, h/l, Enter) behaves as before, and `?` still lists all keys.",
+   "editsFiles": [
+    "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs"
+   ],
+   "newFiles": [],
+   "regions": [
+    {
+     "path": "crates/codegen/xai-grok-pager-render/src/theme/tokyonight.rs",
+     "startLine": 46,
+     "endLine": 145
+    },
+    {
+     "endLine": 142,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 54
+    },
+    {
+     "endLine": 320,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 254
+    },
+    {
+     "endLine": 580,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 475
+    },
+    {
+     "endLine": 1700,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 1542
+    },
+    {
+     "endLine": 2030,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 1960
+    },
+    {
+     "endLine": 2400,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 2311
+    },
+    {
+     "endLine": 2600,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 2442
+    },
+    {
+     "endLine": 2825,
+     "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+     "startLine": 2753
+    }
+   ],
+   "result": "The ledger keeps the default Sections view (glyph, flow name, state word, age) as the home list. The extra columns in the other orders (step marks, step count, agents, age, duration, inline path) go behind one column toggle and are off by default, on a key the builder checks is free in LedgerState::handle_key. The narrow inline preview and the wide side preview stay as they are. The footer shortcut list is cut to the few keys used most, and the rest stay reachable through `?`.",
+   "title": "Ledger list: one calm row, detail on demand"
+  }
+ ],
+ "wiring": {
+  "home": [
+   "workflow_workbench.rs render_library and shortcut_labels are shared with the bench and popup areas: integrator merges this area's list-row edit (regions 940-1000 and 1177-1242) with theirs.",
+   "If the Home must show 'n new' and '?' help rows, the key handling for n and ? in Route::Library (workflow_workbench.rs ~362-400, shared with the bench area's `n` new-workflow) is integrator wiring."
+  ],
+  "bench": [
+   "views/mod.rs: declare workflow_source, workflow_check, workflow_bench",
+   "workflow_navigation.rs: add Route::Bench { workflow }, and have Esc pop it",
+   "workflow_workbench.rs: add `bench: Option<BenchState>` to WorkbenchState (line 127-147); in library_key (423+) Enter opens the bench for the selected entry (read the file on Enter, as the preview does) and `n` opens it with workflow_source::empty_workflow; add Route::Bench to dispatch_key (381-399), handle_paste and the render match; on BenchOutcome::Save call workflow_check::save_and_check, poll it in `poll` (262), show the result with set_notice, and on BenchOutcome::Run raise the existing WorkbenchOutcome::Launch",
+   "Run-time marks per finished step and 'past runs only when asked' stay with the live-run area, not here",
+   "The pager's slash/command entry that opens the workbench needs no change"
+  ],
+  "modal": [
+   "acpx_modal.rs active_shortcut_labels (lines 1284-1341): add the new ledger column key and any new run/detail toggle labels, and keep `? keys` last.",
+   "acpx_modal.rs LEDGER_KEYS, RUN_KEYS, GRAPH_KEYS and STEP_KEYS tables, found by name, and render_help_overlay (lines 2838-2913): list the new toggle keys.",
+   "acpx_modal.rs render_acpx_modal (lines 1421-1572): the PREVIEW_MIN_WIDTH split at line 38 and the header facts overflow logic at lines 1445-1462, if slices 1 or 2 change what the header or side preview shows.",
+   "acpx_modal.rs handle_key (lines 262-312): route a new modal-level key to the ledger or run view if one is needed."
+  ]
+ }
+}
