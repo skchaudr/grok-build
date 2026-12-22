@@ -1,0 +1,8 @@
+[
+  "Give the import lines of any file whose format a builder must write.",
+  "Give the exact spelling of names that differ by context: a Claude step uses Read, Edit, Bash; a Pi step uses read, edit, bash.",
+  "Name every existing test that presses a key or checks a footer the change touches, and give it an owner.",
+  "The modal window draws the footer hints from shortcut_labels(). A screen must not draw its own.",
+  "When a function that does the job exists, say so, and say which crate may call it.",
+  "Runs come from two places: acpx runs on disk and the workflow server. Screens must show both."
+]

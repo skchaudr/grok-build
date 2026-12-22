@@ -1,0 +1,45 @@
+# Hub panels: the `grok acpx` home screen
+
+## Sab's words (2026-12-22)
+
+- On abtop: "I do not have to decide on one thing, I can decide between 7 things, plus the theme. That's a clear solid TUI ops hub"
+- "Hm you seemed to miss the point of abtop and toggling on panels"
+- "The core parts of a workflow for me would be the model, harness, the steps, recent runs, past workflows, for checks and tests the only one that matters is `workflows`"
+- "The only steps I want to see on the home page is if its a live workflow, or the most recently ran, otherwise, hitting enter on a workflow should open up the acpx modal which covers it all"
+- "So live/recent, past runs/library of runs"
+- "I guess workflows check on the hub but no blockers is pointless, the other info it provides is important"
+- "We could have one letter and one menu that held all those actions and I so I wouldnt have to start every session with ? or memorize a letter"
+- "for some reason agents always thing 'stuff the screen with as much info as possible = better'"
+- "I particularly like the clean formatting of gtop, and abtop has a great popup panel that is used to toggle on and off settings with ease"
+
+## An agent's proposal, not yet seen working by Sab
+
+The panels are the screen. Each stands on its own, and those that are on share the space.
+
+| Key | Panel | Starts | Shows |
+|---|---|---|---|
+| 1 | Live / latest run | on | the running workflows, or the most recent run when none is running |
+| 2 | Steps | on | the steps of that live or latest run only |
+| 3 | Past runs | on | one row per run, newest first |
+| 4 | Workflow library | off | every workflow file, never-run ones included |
+| 5 | Models + harnesses | off | the harness and model of each step of the live or latest run |
+| 6 | Workflow check | off | for the highlighted workflow: where it asks first, what it changes, its retries, what a step error does, what is untested |
+
+```
+╭───────────────── Panels ─────────────────╮
+│ ► Theme                  catppuccin      │
+│   Live / latest run (1)  on              │
+│   Steps (2)              on              │
+│   Past runs (3)          on              │
+│   Workflow library (4)   off             │
+│   Models + harnesses (5) off             │
+│   Workflow check (6)     off             │
+│                                          │
+│   Enter/Space to change   Esc close      │
+╰──────────────────────────────────────────╯
+```
+
+- `c` opens this popup. The number keys switch a panel without it.
+- `g` keeps the actions: run, edit steps, new, filter, chat. Edit steps opens the step editor, which Enter did before.
+- What is on, and the theme, are remembered for the next start.
+- Data comes from what the hub already loads. `pi-workflows check <file> --cwd <dir> --json` runs off the render path and is kept until the file changes.
