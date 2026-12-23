@@ -1,4 +1,4 @@
-// Build the panel home screen of grok acpx, from scouting to installed. You approve every integration and repair before it starts.
+// Build the panel home screen of grok acpx and fix what the last run left, from scouting to installed. You approve every integration and repair before it starts.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { homedir } from "node:os";
@@ -9,10 +9,11 @@ import {
 } from "@osolmaz/pi-workflows";
 
 /**
- *   scouts             three hub-scout runs side by side, while the tests run on main to record what already fails
+ *   scouts             five hub-scout runs side by side, while the tests run on main to record what already fails
  *   plan       main    write the connecting code with empty panels, and cut the rest into slices
  *   seams              compile that; an error goes back to plan (3 at most)
- *   builders           one hub-build run per slice, side by side; each asks for missing code and fixes its own errors
+ *   builders           one hub-build run per slice, side by side; each asks for missing code, none compiles
+ *   compile            put every slice in place, one compile; errors go back to the builders of those files (3 compiles at most)
  *   propose    main    say what it will change, with how many calls and rebuilds
  *   approve            YOU: approve, change the budget, send back, or stop
  *   integrate  main    make the approved changes; it cannot compile, so every rebuild is a counted verify
@@ -29,10 +30,13 @@ const VIEWS = "crates/codegen/xai-grok-pager/src/views";
 const LESSONS = ".pi/workflows/hub-panels/lessons.json";
 const AT_ONCE = 3; // The workflow server runs four at a time, and this run is one of them.
 const MAX_SEAM_FAILURES = 3;
+const MAX_COMPILES = 3;
+/** Failing when the Tab change landed. They must pass, even if they fail on main. */
+const MUST_PASS = ["app::agent_view::prompt::shift_tab_cycle_thinking_tests", "app::app_view::tests::external_ctrl_o_defaults_to_write_edit"];
 const TRAILER = "Co-authored-by: claude-code sonnet-5.6";
 const CHECK = ["check", "-p", "xai-grok-pager", "-p", "xai-grok-pager-bin", "--tests"];
 const TESTS = [
-  ["test", "--release", "-p", "xai-grok-pager", "--lib", "--no-fail-fast", "--", "views::workflow_", "views::action_menu", "views::acpx_modal", "app::dispatch::tests::modes"],
+  ["test", "--release", "-p", "xai-grok-pager", "--lib", "--no-fail-fast", "--", "views::workflow_", "views::action_menu", "views::acpx_modal", "app::dispatch::tests::modes", ...MUST_PASS],
   ["test", "--release", "-p", "xai-grok-pager-bin", "--bin", "grok-acpx-acp", "--no-fail-fast"],
 ];
 const BUILD = ["build", "--release", "-p", "xai-grok-pager-bin", "-p", "xai-grok-traces"];
@@ -50,6 +54,14 @@ const SCOUTS = [
     question: "How the pager saves a small user setting and lists and switches themes. How a screen here runs a process off the render path and polls for the result (workflow_check.rs does). The JSON of `pi-workflows check --json`: gates, effects, enforcement, registry, agents.",
     leads: `${VIEWS}/workflow_check.rs, piw/workbench_launch.rs, appearance and theme code in xai-grok-pager-render`,
   },
+  {
+    question: "The five step editor and run view fixes in docs/hub-panels.md, one by one: the code that causes each, what a fix has to change, and every test that covers it. For editing a prompt built by code: how the editor finds and rewrites a value in the workflow file, and which text editor the pager already has.",
+    leads: `${VIEWS}/workflow_bench.rs (Bash states near line 295 and 711, prompts near 1025), ${VIEWS}/workflow_source.rs, ${VIEWS}/workflow_design.rs, push_bench, save_bench and open_design in ${VIEWS}/workflow_workbench.rs, Enter near line 731 of ${VIEWS}/acpx_modal/run.rs`,
+  },
+  {
+    question: `Why these tests fail, or whether they pass: ${MUST_PASS.join(", ")}. Read each test and the code it covers, and use git log and git show to see what changed. Say whether the test or the code is wrong.`,
+    leads: "app/agent_view/prompt.rs, app/app_view.rs, commit d2e36f25",
+  },
 ];
 
 /** What the reviewer must do on the screen. The task is done when each one is seen working. */
@@ -61,6 +73,11 @@ const MUST = {
   check: "With the check panel on, it says where the workflow asks first, what it changes, its retries and what is untested. It never says just 'no blockers'.",
   remembered: "After quitting and starting again, the same panels are on.",
   calm: "At the default panels nothing is cramped, cut off or drawn twice, and the footer names the keys needed to get around.",
+  duplicate: "Duplicate copies a workflow file under a new name. Copy hub-scout as zz-review, and use only that copy for the next three.",
+  rename: "A workflow made here can be renamed. Rename zz-review to zz-review-2.",
+  bash: "Switching Bash through all its settings on a step comes back to the limits it had, such as rg, and the file says so.",
+  prompt: "A prompt built by code opens for editing, and the change is saved in the file.",
+  running: "Enter on a running step opens what it is doing now. This review step is running while you look.",
 } as const;
 
 type Dict = Record<string, unknown>;
@@ -68,6 +85,10 @@ type Ctx = WorkflowNodeContext;
 type Step = { nodeId: string; outcome: string; output?: unknown; toolCalls?: number };
 type Region = { path: string; startLine: number; endLine: number };
 type Slice = { id: string; title: string; result: string; check: string; files: string[]; regions: Region[] };
+type Fix = { errors: string; around: Region[] };
+type Diagnostic = { message?: { level: string; rendered: string; spans: { file_name: string; line_start: number; line_end: number }[] } };
+type Built = { id: string; saved?: string; asked?: string[]; notes?: string; failed?: string; runId?: string };
+type Compiled = { route: string; tree: string; fixes: Record<string, Fix>; errorsLeft: string };
 type Child = { ok: boolean; runId: string; output: unknown; error: string };
 type Proposal = { changes: string[]; calls: number; rebuilds: number; why: string };
 type Verify = { ok: boolean; stage: string; failed: string[]; tail: string };
@@ -86,6 +107,7 @@ const runDir = (ctx: Ctx) => {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
+const allBuilt = (ctx: Ctx) => stepsOf(ctx).filter((s) => s.nodeId === "builders" && s.outcome === "ok").flatMap((s) => (s.output as { results: Built[] }).results);
 const reviewFailed = (ctx: Ctx) => (ctx.outputs.review as { verdict?: string } | undefined)?.verdict === "fail";
 /** What is left of the calls and rebuilds Sab approved last. */
 function left(ctx: Ctx) {
@@ -121,12 +143,16 @@ function run(command: string, args: string[], signal: AbortSignal) {
 }
 const failedTests = (out: string) => [...new Set([...out.matchAll(/^test (\S+) .*FAILED$/gm)].map((m) => m[1] as string))];
 
-/** Start one workflow run, wait for its end and return its output. Cancelling this run cancels it. */
-async function child(name: string, input: Dict, signal: AbortSignal): Promise<Child> {
+/** Start one workflow run, wait for its end and return its output. Cancelling this run cancels it. `note` keeps its id, so a repeated step waits for the same run. */
+async function child(name: string, input: Dict, note: string, signal: AbortSignal): Promise<Child> {
   const cli = (args: string[]) => run(process.execPath, [CLI, ...args, "--json"], new AbortController().signal);
-  const started = await cli(["start", name, "--cwd", process.cwd(), "--input", JSON.stringify(input)]);
-  if (!started.ok) return { ok: false, runId: "", output: null, error: started.out };
-  const { runId } = JSON.parse(started.stdout) as { runId: string };
+  if (!fs.existsSync(note)) {
+    const started = await cli(["start", name, "--cwd", process.cwd(), "--input", JSON.stringify(input)]);
+    if (!started.ok) return { ok: false, runId: "", output: null, error: started.out };
+    fs.writeFileSync(`${note}.new`, (JSON.parse(started.stdout) as { runId: string }).runId);
+    fs.renameSync(`${note}.new`, note);
+  }
+  const runId = fs.readFileSync(note, "utf8");
   for (;;) {
     if (signal.aborted) {
       await cli(["cancel", runId]);
@@ -141,14 +167,14 @@ async function child(name: string, input: Dict, signal: AbortSignal): Promise<Ch
   }
 }
 
-async function sideBySide(name: string, inputs: Dict[], signal: AbortSignal) {
+async function sideBySide(name: string, inputs: Dict[], notes: string, signal: AbortSignal) {
   const results: Child[] = new Array(inputs.length);
   let next = 0;
   await Promise.all(
     Array.from({ length: AT_ONCE }, async () => {
       while (next < inputs.length) {
         const i = next++;
-        results[i] = await child(name, inputs[i] as Dict, signal);
+        results[i] = await child(name, inputs[i] as Dict, `${notes}-${i + 1}.run`, signal);
       }
     }),
   );
@@ -162,6 +188,42 @@ function checkRange(r: unknown): Region {
   const [from, to] = [r.startLine as number, r.endLine as number];
   if (from < 1 || to < from || to > count) fail(`${r.path}:${from}-${to}: out of range (the file has ${count} lines)`);
   return { path: r.path, startLine: from, endLine: to };
+}
+
+const show = (r: Region) => `### ${r.path}:${r.startLine}-${r.endLine}\n\`\`\`\n${read(r.path).split("\n").slice(r.startLine - 1, r.endLine).join("\n")}\n\`\`\``;
+
+/** Give each compile error to the slice that owns the file. The rest wait for the integrator. */
+export function sortErrors(errors: NonNullable<Diagnostic["message"]>[], slices: Slice[]) {
+  const fixes: Record<string, Fix> = {};
+  const others: string[] = [];
+  const seen = new Set<string>();
+  for (const e of errors) {
+    if (e.spans.length === 0 || seen.has(e.rendered)) continue;
+    seen.add(e.rendered);
+    const span = e.spans.find((x) => slices.some((s) => s.files.includes(x.file_name)));
+    const owner = span && slices.find((s) => s.files.includes(span.file_name));
+    if (!span || !owner) {
+      others.push(e.rendered);
+      continue;
+    }
+    const fix = (fixes[owner.id] ??= { errors: "", around: [] });
+    if (fix.errors.length + e.rendered.length > 12_000) continue;
+    fix.errors += `${e.rendered}\n`;
+    const count = read(span.file_name).split("\n").length;
+    if (fix.around.some((r) => r.path === span.file_name && r.startLine <= span.line_start && r.endLine >= span.line_end)) continue;
+    fix.around.push({ path: span.file_name, startLine: Math.max(1, span.line_start - 40), endLine: Math.min(count, span.line_end + 40) });
+  }
+  return { fixes, others };
+}
+
+/** The checkout as the builders left it, so the reviewer can see the integrator's lines on their own. */
+function snapshot(ctx: Ctx) {
+  const env = { GIT_INDEX_FILE: path.join(runDir(ctx), "index") };
+  git(["read-tree", "HEAD"], { env });
+  git(["add", "-A"], { env });
+  const tree = git(["write-tree"], { env });
+  git(["add", "--intent-to-add", "--", "."]);
+  return tree;
 }
 
 const choices = defineHumanChoices({
@@ -180,7 +242,8 @@ export default defineWorkflow({
     scouts: action({
       effect: idempotentEffect("hub-panels.scout"),
       timeoutMs: 60 * 60_000,
-      run: async ({ signal }) => {
+      run: async (ctx) => {
+        const { signal } = ctx;
         const onMain = async () => {
           const failing: string[] = [];
           for (const args of TESTS) {
@@ -190,7 +253,7 @@ export default defineWorkflow({
           }
           return failing;
         };
-        const [packets, failing] = await Promise.all([sideBySide("hub-scout", SCOUTS, signal), onMain()]);
+        const [packets, failing] = await Promise.all([sideBySide("hub-scout", SCOUTS, path.join(runDir(ctx), "scout"), signal), onMain()]);
         const lost = packets.findIndex((p) => !p.ok);
         if (lost >= 0) fail(`scout ${lost + 1} failed (${packets[lost]?.runId}): ${packets[lost]?.error}`);
         return { packets: packets.map((p) => p.output), failing };
@@ -215,10 +278,15 @@ export default defineWorkflow({
           "# What the scouts found",
           JSON.stringify((ctx.outputs.scouts as { packets: unknown }).packets, null, 1),
           "",
+          "# Tests that already fail on main",
+          (ctx.outputs.scouts as { failing: string[] }).failing.join("\n") || "none",
+          `These must pass at the end: ${MUST_PASS.join(", ")}.`,
+          "",
           "# Your work now",
           "1. In the checkout, write everything that joins the pieces: the panel list, which are on, saving that, key handling, the layout, and one new file per panel with its real signatures and an empty body. The app must compile and open with empty panels.",
           `   Name new files ${VIEWS}/workflow_hub_<panel>.rs. Update the old tests that the new keys break; those are yours, not a builder's.`,
           "2. Submit the rest as slices. A slice fills in its own files and touches nothing else, so builders can work side by side. As few slices as the work needs.",
+          `The fixes are slices too, in files that already exist. ${VIEWS}/workflow_workbench.rs is yours alone: make every change it needs in step 1, for the panels and for the fixes.`,
           "Builders have no tools. Give each the line ranges it needs, the ones the scouts found and any others.",
           "Read only what the scouts did not cover. You cannot compile; the workflow does that when you submit.",
         ].join("\n");
@@ -258,20 +326,45 @@ export default defineWorkflow({
       effect: idempotentEffect("hub-panels.build"),
       timeoutMs: 180 * 60_000,
       run: async (ctx) => {
-        const plan = ctx.outputs.plan as { slices: Slice[] };
-        const slices = path.join(runDir(ctx), "slices.json");
-        fs.writeFileSync(slices, JSON.stringify(plan, null, 1));
-        const results = await sideBySide("hub-build", plan.slices.map((s) => ({ slices, id: s.id })), ctx.signal);
-        // A snapshot of the checkout, so the reviewer can see the integrator's lines on their own.
-        const env = { GIT_INDEX_FILE: path.join(runDir(ctx), "index") };
-        git(["read-tree", "HEAD"], { env });
-        git(["add", "-A"], { env });
-        const tree = git(["write-tree"], { env });
-        git(["add", "--intent-to-add", "--", "."]);
-        return {
-          tree,
-          results: results.map((r, i) => (r.ok ? (r.output as Dict) : { id: (plan.slices[i] as Slice).id, failed: r.error, runId: r.runId })),
-        };
+        const plan = ctx.outputs.plan as { how: string; slices: Slice[] };
+        const dir = runDir(ctx);
+        const slices = path.join(dir, "slices.json");
+        const compiled = ctx.outputs.compile as Compiled | undefined;
+        const round = stepsOf(ctx).filter((s) => s.nodeId === "builders").length + 1;
+        // Nothing is placed while builders run, so every builder reads the same checkout.
+        if (!compiled) fs.writeFileSync(slices, JSON.stringify({ ...plan, slices: plan.slices.map((s) => ({ ...s, code: s.regions.map(show).join("\n\n") })) }, null, 1));
+        const todo = plan.slices.filter((s) => !compiled || compiled.fixes[s.id]);
+        const inputs = todo.map((s) => {
+          if (!compiled) return { slices, id: s.id };
+          const fix = path.join(dir, `fix-${round}-${s.id}.json`);
+          fs.writeFileSync(fix, JSON.stringify(compiled.fixes[s.id]));
+          return { slices, id: s.id, fix };
+        });
+        const results = await sideBySide("hub-build", inputs, path.join(dir, `build-${round}`), ctx.signal);
+        return { results: results.map((r, i): Built => (r.ok ? (r.output as Built) : { id: (todo[i] as Slice).id, failed: r.error, runId: r.runId })) };
+      },
+    }),
+
+    compile: action({
+      effect: idempotentEffect("hub-panels.place-check"),
+      timeoutMs: 40 * 60_000,
+      run: async (ctx): Promise<Compiled> => {
+        const { slices } = ctx.outputs.plan as { slices: Slice[] };
+        for (const r of (ctx.outputs.builders as { results: Built[] }).results) {
+          if (!r.saved) continue;
+          for (const f of JSON.parse(fs.readFileSync(r.saved, "utf8")) as { path: string; text: string }[]) if (read(f.path) !== f.text) fs.writeFileSync(at(f.path), f.text);
+        }
+        const c = await run("cargo", [...CHECK, "--message-format", "json"], ctx.signal);
+        const errors = c.stdout
+          .split("\n")
+          .filter((l) => l.startsWith("{") && l.endsWith("}"))
+          .map((l) => (JSON.parse(l) as Diagnostic).message)
+          .filter((m): m is NonNullable<Diagnostic["message"]> => m?.level === "error");
+        if (!c.ok && errors.length === 0) fail(`cargo check failed without reporting an error in the code:\n${c.out.slice(-4000)}`);
+        const { fixes, others } = sortErrors(errors, slices);
+        const again = Object.keys(fixes).length > 0 && stepsOf(ctx).filter((s) => s.nodeId === "compile").length + 1 < MAX_COMPILES;
+        const left = again ? [] : [...others, ...Object.values(fixes).map((f) => f.errors)];
+        return { route: again ? "builders" : "propose", tree: again ? "" : snapshot(ctx), fixes: again ? fixes : {}, errorsLeft: left.join("\n").slice(0, 12_000) };
       },
     }),
 
@@ -298,7 +391,7 @@ export default defineWorkflow({
                   ? ["The approved calls or rebuilds are used up and this still fails:", `${verify?.stage}: ${verify?.failed.join(", ")}`, verify?.tail ?? ""]
                   : last === "integrate"
                     ? ["The approved calls are used up. You said this is unfinished:", ...(ctx.outputs.integrate as { unfinished: string[] }).unfinished.map((u) => `- ${u}`)]
-                    : ["The builders are done. Their code is in the checkout, in the places you made for it.", JSON.stringify((ctx.outputs.builders as { results: unknown }).results, null, 1)];
+                    : ["The builders are done. Their code is in the checkout, in the places you made for it.", JSON.stringify(allBuilt(ctx).map(({ saved: _, ...r }) => r), null, 1), "Compile errors left:", (ctx.outputs.compile as Compiled).errorsLeft || "none"];
         return [
           ...why,
           "",
@@ -389,7 +482,7 @@ export default defineWorkflow({
       effect: idempotentEffect("cargo.test-build"),
       timeoutMs: 90 * 60_000,
       run: async (ctx) => {
-        const old = new Set((ctx.outputs.scouts as { failing: string[] }).failing);
+        const old = new Set((ctx.outputs.scouts as { failing: string[] }).failing.filter((t) => !MUST_PASS.some((m) => t.startsWith(m))));
         const { calls, rebuilds } = left(ctx);
         const onFail = calls > 0 && rebuilds > 1 ? "integrate" : "propose";
         const failed: string[] = [];
@@ -433,7 +526,7 @@ export default defineWorkflow({
           ...Object.entries(MUST).map(([id, what]) => `- ${id}: ${what}`),
           "",
           "# Then the integrator's own lines",
-          `\`git diff ${(outputs.builders as { tree: string }).tree}\` shows what was changed after the builders finished. Look for something that worked before and is gone.`,
+          `\`git diff ${(outputs.compile as Compiled).tree}\` shows what was changed after the builders finished. Look for something that worked before and is gone.`,
           "",
           "`ok` is false only when the person cannot do that thing. Anything else you notice goes under `bugs`; it does not hold up the change.",
         ].join("\n"),
@@ -453,12 +546,14 @@ export default defineWorkflow({
       effect: manualEffect("git.commit-push"),
       run: (ctx) => {
         // What the builders had to ask for and the integrator found missing, for the next scouts.
-        const asked = (ctx.outputs.builders as { results: { asked?: string[] }[] }).results.flatMap((r) => r.asked ?? []);
+        const asked = allBuilt(ctx).flatMap((r) => r.asked ?? []);
+        // The reviewer's own copies.
+        for (const f of fs.readdirSync(at(".pi/workflows"))) if (f.startsWith("zz-review")) fs.rmSync(at(`.pi/workflows/${f}`));
         const missing = stepsOf(ctx).filter((s) => s.nodeId === "integrate" && s.outcome === "ok").flatMap((s) => (s.output as { missing: string[] }).missing);
         const lessons = JSON.parse(read(LESSONS)) as string[];
         fs.writeFileSync(at(LESSONS), `${JSON.stringify([...new Set([...lessons, ...asked.map((a) => `A builder had to ask: ${a}`), ...missing])], null, 2)}\n`);
         git(["add", "-A", "--", ".", ":!*.snap.new"]);
-        git(["commit", "-F", "-"], { input: `feat(acpx): the home screen is panels you switch on and off\n\nReviewed on the real screen before landing.\n\n${TRAILER}\n` });
+        git(["commit", "-F", "-"], { input: `feat(acpx): the home screen is panels you switch on and off, and the step editor keeps what it edits\n\nReviewed on the real screen before landing.\n\n${TRAILER}\n` });
         git(["push", "origin", "main"]);
         return { commit: git(["rev-parse", "HEAD"]) };
       },
@@ -483,7 +578,8 @@ export default defineWorkflow({
     { from: "scouts", to: "plan" },
     { from: "plan", to: "seams" },
     { from: "seams", switch: { on: "$.ok", cases: { true: "builders", false: "plan" } } },
-    { from: "builders", to: "propose" },
+    { from: "builders", to: "compile" },
+    { from: "compile", switch: { on: "$.route", cases: { builders: "builders", propose: "propose" } } },
     { from: "propose", to: "approve" },
     humanDecisionEdge({ from: "approve", choices, cases: { approve: "grant", budget: "grant", back: "propose", stop: "stopped" } }),
     { from: "grant", switch: { on: "$.route", cases: { integrate: "integrate", propose: "propose" } } },

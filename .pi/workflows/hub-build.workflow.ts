@@ -1,29 +1,27 @@
-// Write one hub-panels slice. The builder asks for code it cannot see, and fixes its own compile errors, in one session. Started by hub-panels.
+// Write one hub-panels slice, or fix the compile errors in it. The builder asks for code it cannot see. Started by hub-panels, which compiles.
 // @workflow-input slices! text Absolute path of the plan's slices file
 // @workflow-input id! text Slice id
-import { spawn } from "node:child_process";
+// @workflow-input fix text Absolute path of this slice's compile errors, when it is being fixed
 import fs from "node:fs";
 import path from "node:path";
-import { action, agent, compute, defineWorkflow, idempotentEffect, type WorkflowNodeContext } from "@osolmaz/pi-workflows";
+import { action, agent, defineWorkflow, idempotentEffect, type WorkflowNodeContext } from "@osolmaz/pi-workflows";
 
 /**
  *   build    own session   write the slice, or ask for code it cannot see; no tools
  *   fetch    fresh         find what it asked for, read-only; then build again (3 at most)
- *   compile                put the slice in the checkout and compile; errors in its own files go back to build (3 at most)
- *   done                   what was asked for, and any errors left
+ *   save                   keep the finished files outside the checkout; hub-panels places every slice at once and compiles
  */
 
 const MAX_FETCHES = 3;
-const MAX_COMPILES = 3;
 
 type Dict = Record<string, unknown>;
 type Region = { path: string; startLine: number; endLine: number };
-type Slice = { id: string; title: string; result: string; check: string; files: string[]; regions: Region[] };
+type Slice = { id: string; title: string; result: string; check: string; files: string[]; regions: Region[]; code: string };
+type Fix = { errors: string; around: Region[] };
 type Plan = { how: string; slices: Slice[] };
 type Edit = { path: string; find: string; replace: string };
 type Built = { need: string[]; files: { path: string; text: string }[]; edits: Edit[]; notes: string };
 type Ctx = WorkflowNodeContext;
-type Diagnostic = { message?: { level: string; rendered: string; spans: { file_name: string }[] } };
 
 const isRecord = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
@@ -39,7 +37,8 @@ function load(input: unknown) {
   const { slices, id } = input as { slices: string; id: string };
   const plan = JSON.parse(fs.readFileSync(slices, "utf8")) as Plan;
   const slice = plan.slices.find((s) => s.id === id) ?? fail(`no slice ${id} in ${slices}`);
-  return { plan, slice };
+  const { fix } = input as { fix?: string };
+  return { plan, slice, fix: fix ? (JSON.parse(fs.readFileSync(fix, "utf8")) as Fix) : undefined };
 }
 
 const show = (r: Region) => `### ${r.path}:${r.startLine}-${r.endLine}\n\`\`\`\n${read(r.path).split("\n").slice(r.startLine - 1, r.endLine).join("\n")}\n\`\`\``;
@@ -65,7 +64,7 @@ function applied(built: Built, slice: Slice) {
 export default defineWorkflow({
   name: "hub-build",
   title: ({ input }) => `Hub panels · build ${(input as { id: string }).id}`,
-  input: (v: unknown) => (isRecord(v) && text(v.slices) && text(v.id) ? { slices: v.slices, id: v.id } : fail("slices and id are required")),
+  input: (v: unknown) => (isRecord(v) && text(v.slices) && text(v.id) ? { slices: v.slices, id: v.id, ...(text(v.fix) ? { fix: v.fix } : {}) } : fail("slices and id are required")),
   startAt: "build",
   maxSteps: 40,
   nodes: {
@@ -76,18 +75,17 @@ export default defineWorkflow({
       allowedTools: [],
       timeoutMs: 45 * 60_000,
       prompt: (ctx) => {
-        const { plan, slice } = load(ctx.input);
+        const { plan, slice, fix } = load(ctx.input);
         const last = steps(ctx).at(-1);
         if (last?.nodeId === "fetch") {
           const got = last.output as { answer: string; regions: Region[] };
           return ["Here is what you asked for. Finish the slice, then submit it.", got.answer, ...got.regions.map(show)].join("\n\n");
         }
-        if (last?.nodeId === "compile") {
-          return ["Your slice is in the checkout and does not compile. Fix every error below in one go; `edits` apply to your files as you last submitted them.", (last.output as { errors: string }).errors].join("\n\n");
-        }
         return [
           "You are a builder. You have no tools: write the code from what is below. Other builders write the other slices at the same time.",
-          "The files already exist with their signatures, and everything is already connected and compiles. Fill in your part and keep the signatures.",
+          ...(fix
+            ? ["This slice is written and in the checkout, but it does not compile. Fix every error below in one go and change nothing else. Use `edits` against the files as they are now.", "", "# Errors", fix.errors, "", "# The code around them", ...fix.around.map(show)]
+            : ["The files already exist with their signatures, and everything is already connected and compiles. Fill in your part and keep the signatures."]),
           "",
           read("docs/hub-panels.md"),
           "",
@@ -116,7 +114,7 @@ export default defineWorkflow({
           }),
           "",
           "# Code to use",
-          ...slice.regions.map(show),
+          slice.code,
           "",
           "`files` replaces a whole file; use it for the small new ones. `edits` change a file in place: `find` is exact text that occurs once.",
         ].join("\n");
@@ -139,7 +137,7 @@ export default defineWorkflow({
         if (!built.edits.every((e) => isRecord(e) && text(e.path) && text(e.find) && typeof e.replace === "string")) fail("each edit is { path, find, replace }");
         if (built.files.length + built.edits.length === 0) fail("submit code, or say under need what is missing");
         applied(built, load(ctx.input).slice);
-        return { route: "compile", need: [], files: built.files, edits: built.edits, notes: built.notes };
+        return { route: "save", need: [], files: built.files, edits: built.edits, notes: built.notes };
       },
     }),
 
@@ -170,51 +168,18 @@ export default defineWorkflow({
       },
     }),
 
-    compile: action({
-      effect: idempotentEffect("hub-panels.place-check"),
-      timeoutMs: 40 * 60_000,
-      run: async (ctx) => {
-        const { slice } = load(ctx.input);
-        const before = new Map(slice.files.map((f) => [f, read(f)]));
-        for (const [file, body] of applied(ctx.outputs.build as Built, slice)) if (before.get(file) !== body) fs.writeFileSync(at(file), body);
-        // Builders compile one after another: cargo waits for its own lock.
-        const { out, code } = await new Promise<{ out: string; code: number | null }>((resolve, reject) => {
-          const child = spawn("cargo", ["check", "-p", "xai-grok-pager", "--tests", "--message-format", "json"], { cwd: process.cwd(), signal: ctx.signal, stdio: ["ignore", "pipe", "ignore"] });
-          let all = "";
-          child.stdout.on("data", (c: Buffer) => {
-            all += c.toString();
-          });
-          child.on("error", reject);
-          child.on("close", (status) => resolve({ out: all, code: status }));
-        });
-        const all = out
-          .split("\n")
-          .filter((l) => l.startsWith("{"))
-          .map((l) => (JSON.parse(l) as Diagnostic).message)
-          .filter((m): m is NonNullable<Diagnostic["message"]> => m?.level === "error");
-        if (code !== 0 && all.length === 0) fail("cargo check failed without reporting an error in the code");
-        const mine = all.filter((m) => m.spans.some((s) => slice.files.some((f) => f.endsWith(s.file_name) || s.file_name.endsWith(f)))).map((m) => m.rendered);
-        const tries = outputsOf(ctx, "compile").length + 1;
-        return { route: mine.length > 0 && tries < MAX_COMPILES ? "build" : "done", tries, errors: [...new Set(mine)].join("\n").slice(0, 12_000) };
-      },
-    }),
-
-    done: compute({
+    save: action({
+      effect: idempotentEffect("hub-panels.save-slice"),
       run: (ctx) => {
-        const last = ctx.outputs.compile as { tries: number; errors: string };
-        return {
-          id: load(ctx.input).slice.id,
-          asked: outputsOf(ctx, "build").flatMap((b) => b.need as string[]),
-          compiles: last.tries,
-          errorsLeft: last.errors,
-          notes: (ctx.outputs.build as Built).notes,
-        };
+        const { slice } = load(ctx.input);
+        const saved = path.join(path.dirname((ctx.input as { slices: string }).slices), `${ctx.state.runId}.json`);
+        fs.writeFileSync(saved, JSON.stringify([...applied(ctx.outputs.build as Built, slice)].map(([file, body]) => ({ path: file, text: body }))));
+        return { id: slice.id, saved, asked: outputsOf(ctx, "build").flatMap((b) => b.need as string[]), notes: (ctx.outputs.build as Built).notes };
       },
     }),
   },
   edges: [
-    { from: "build", switch: { on: "$.route", cases: { fetch: "fetch", compile: "compile" } } },
+    { from: "build", switch: { on: "$.route", cases: { fetch: "fetch", save: "save" } } },
     { from: "fetch", to: "build" },
-    { from: "compile", switch: { on: "$.route", cases: { build: "build", done: "done" } } },
   ],
 });

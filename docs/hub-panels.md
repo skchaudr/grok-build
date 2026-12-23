@@ -1,4 +1,4 @@
-# Hub panels: the `grok acpx` home screen
+# Hub panels: the `grok acpx` home screen, and fixes to the step editor
 
 ## Sab's words (2026-12-22)
 
@@ -43,3 +43,14 @@ The panels are the screen. Each stands on its own, and those that are on share t
 - `g` keeps the actions: run, edit steps, new, filter, chat. Edit steps opens the step editor, which Enter did before.
 - What is on, and the theme, are remembered for the next start.
 - Data comes from what the hub already loads. `pi-workflows check <file> --cwd <dir> --json` runs off the render path and is kept until the file changes.
+
+## Fixes from the last run, in the same change
+
+Sab, 2026-12-22: "why would we possibly want to run it as two workflows if we are working on the same surface area"
+
+1. Step editor: turning a step's Bash off and on loses its limit. `Bash(rg:*)` becomes off, then "gortex only", with no way back to `rg`.
+2. Step editor: a prompt built by code is read only.
+3. Duplicate drafts a request for an agent. It should copy the file under a new name.
+4. A new workflow cannot be renamed.
+5. Run view: Enter does nothing on a running step.
+6. Three tests were failing when the Tab change landed (`d2e36f25`): two in `shift_tab_cycle_thinking_tests`, and `external_ctrl_o_defaults_to_write_edit`.
