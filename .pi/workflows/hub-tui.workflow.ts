@@ -22,6 +22,8 @@ import { action, agent, assistantMessage, compute, defineWorkflow, idempotentEff
 const DATA = path.join(homedir(), ".pi/agent/workflows/hub-tui");
 const ABTOP = path.join(DATA, "abtop");
 const PANELS = "crates/codegen/xai-grok-pager/src/views/panels.rs";
+const READ_TOOLS = ["Read", "Grep", "Glob", "Bash(rg:*)"];
+const REVIEW_TOOLS = ["Read", "Grep", "Glob", "Bash"];
 const TOOLS = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"];
 const TESTS = [
   "cargo test --release -p xai-grok-pager --lib --no-fail-fast -- views::workflow_ views::panels views::action_menu views::acpx_modal app::dispatch::tests::modes shift_tab_cycle_thinking_tests external_ctrl_o_defaults_to_write_edit",
@@ -102,14 +104,38 @@ const lastOf = (ctx: Ctx, ...ids: string[]) => (ctx.state.steps as { nodeId: str
 const request = () => `# What Sab asked for\n${read("docs/hub-panels.md")}\n\n${read("docs/workflow-bench-screens.md")}`;
 const slice = (ctx: Ctx) => SLICES.find((s) => s.id === out(ctx, "next").queue[0].slice) as Slice;
 const what = (ctx: Ctx) => out(ctx, "next").queue[0].what as string;
-const forFable = (v: unknown): Todo[] => SLICES.map((s) => ({ slice: s.id, what: list(v).filter((x) => x?.slice === s.id).map((x) => String(x.what)).join("\n") })).filter((t) => t.what);
+const fail = (message: string): never => {
+  throw new Error(message);
+};
+const sliceIds = SLICES.map((s) => s.id);
+const forFable = (v: unknown): Todo[] => {
+  const items = list(v);
+  for (const x of items) {
+    const id = typeof x?.slice === "string" ? x.slice.trim().toLowerCase() : "";
+    if (!sliceIds.includes(id) || typeof x?.what !== "string" || !x.what.trim()) {
+      fail(`each fable item needs slice (${sliceIds.join(" | ")}) and non-empty what`);
+    }
+  }
+  return SLICES.map((s) => ({
+    slice: s.id,
+    what: items
+      .filter((x) => String(x.slice).trim().toLowerCase() === s.id)
+      .map((x) => String(x.what).trim())
+      .join("\n"),
+  })).filter((t) => t.what);
+};
 /** The picked lines, or nothing where the pick does not exist. */
+const realPath = (file: string) => (file.startsWith("abtop/") ? path.join(ABTOP, file.slice(6)) : at(file));
 const code = (r: Dict) => {
-  const file = String(r.file);
-  const real = file.startsWith("abtop/") ? path.join(ABTOP, file.slice(6)) : at(file);
+  const real = realPath(String(r.file));
   return fs.statSync(real, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(real, "utf8").split("\n").slice(Math.max(0, Number(r.from) - 1), Number(r.to)).join("\n") : "";
 };
 const git = (...args: string[]) => spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const gitOk = (...args: string[]) => {
+  const r = git(...args);
+  if (r.status !== 0) fail(`git ${args[0]} failed: ${(r.stderr || r.stdout).trim()}`);
+  return r;
+};
 
 function run(line: string, signal: AbortSignal) {
   const [command, ...args] = line.split(" ") as [string, ...string[]];
@@ -142,9 +168,9 @@ export default defineWorkflow({
       statusDetail: "Get abtop's source",
       timeoutMs: null,
       run: () => {
-        git("pull", "--ff-only", "origin", "main");
+        gitOk("pull", "--ff-only", "origin", "main");
         fs.mkdirSync(DATA, { recursive: true });
-        if (!fs.existsSync(ABTOP)) git("clone", "--depth", "1", "https://github.com/graykode/abtop", ABTOP);
+        if (!fs.existsSync(ABTOP)) gitOk("clone", "--depth", "1", "https://github.com/graykode/abtop", ABTOP);
         return { abtop: ABTOP };
       },
     }),
@@ -174,7 +200,7 @@ export default defineWorkflow({
     scout: agent({
       agent: "claude",
       model: "sonnet",
-      allowedTools: TOOLS,
+      allowedTools: READ_TOOLS,
       timeoutMs: null,
       prompt: (ctx) => {
         const s = slice(ctx);
@@ -198,6 +224,23 @@ export default defineWorkflow({
         ].join("\n");
       },
       expectedOutput: '{ "regions": [{ "file": "crates/... or abtop/...", "from": 1, "to": 80 }], "notes": "..." }',
+      validate: (o) => {
+        const said = (o ?? {}) as Dict;
+        const regions = list(said.regions);
+        if (!regions.length) fail("submit non-empty regions");
+        const checked = regions.map((r) => {
+          const file = typeof r?.file === "string" ? r.file.trim() : "";
+          const from = Number(r?.from);
+          const to = Number(r?.to);
+          if (!file || file.includes("..") || !Number.isInteger(from) || !Number.isInteger(to)) fail("each region needs { file, from, to }");
+          const real = realPath(file);
+          if (!fs.statSync(real, { throwIfNoEntry: false })?.isFile()) fail(`not a file: ${file}`);
+          const lines = fs.readFileSync(real, "utf8").split("\n").length;
+          if (from < 1 || to < from || to > lines) fail(`${file} has lines 1..${lines}, not ${from}..${to}`);
+          return { file, from, to };
+        });
+        return { regions: checked, notes: String(said.notes ?? "") };
+      },
     }),
 
     build: agent({
@@ -215,6 +258,7 @@ export default defineWorkflow({
           ...Object.values(s.points).map((p) => `- ${p}`),
           "",
           ...(what(ctx) ? ["# It was built once. Change what is there so that this is right", what(ctx), ""] : []),
+          ...(lastOf(ctx, "scout", "place") === "place" ? [`# Your last reply could not be placed: ${String(out(ctx, "place").problem ?? "")}. Write the whole reply again.`, ""] : []),
           ...(s.id === "home"
             ? [
                 `The panels are shared by all four screens, so put them in their own file, ${PANELS}: switching by number key, sharing the space, the c popup, and remembering what is on per screen. These screens use it after you:`,
@@ -260,9 +304,22 @@ export default defineWorkflow({
         const saved = path.join(dir, `${(ctx.state.steps as unknown[]).length}-${id}.txt`);
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(saved, reply);
+        const waiting = lastOf(ctx, "place", "integrate") === "place" ? list(out(ctx, "place").parts) : [];
+        const blocks = [...reply.matchAll(/^@@@ (NEW|EDIT) (\S+)[^\n]*\n([\s\S]*?)^@@@ END[^\n]*$/gm)];
+        const opened = [...reply.matchAll(/^@@@ (NEW|EDIT) /gm)].length;
+        const again = lastOf(ctx, "scout", "place") !== "place";
+        if (again && opened > blocks.length) return { route: "build", problem: "reply stopped before the last @@@ END", parts: waiting };
+        if (again && id === "home" && !fs.existsSync(at(PANELS)) && !blocks.some((m) => m[1] === "NEW" && m[2] === PANELS)) {
+          return { route: "build", problem: `missing @@@ NEW ${PANELS}, which the other screens need`, parts: waiting };
+        }
+        let placed = 0;
         const misfits: string[] = [];
-        for (const m of reply.matchAll(/^@@@ (NEW|EDIT) (\S+)[^\n]*\n([\s\S]*?)^@@@ END[^\n]*$/gm)) {
+        for (const m of blocks) {
           const [, kind, file, body] = m as unknown as [string, string, string, string];
+          if (!file.startsWith("crates/") || file.includes("..")) {
+            misfits.push(`${file}: outside crates/`);
+            continue;
+          }
           const now = fs.existsSync(at(file)) ? read(file) : "";
           const e = /^@@@ FIND[^\n]*\n([\s\S]*?)^@@@ WITH[^\n]*\n([\s\S]*)$/m.exec(body);
           const [find, replace] = [e?.[1] ?? "", e?.[2] ?? ""];
@@ -270,12 +327,18 @@ export default defineWorkflow({
           if (kind === "NEW") {
             fs.mkdirSync(path.dirname(at(file)), { recursive: true });
             fs.writeFileSync(at(file), body);
-          } else if (i >= 0 && now.indexOf(find, i + 1) < 0) fs.writeFileSync(at(file), now.slice(0, i) + replace + now.slice(i + find.length));
-          else misfits.push(`${file}: ${find.trim().split("\n")[0]}`);
+            placed += 1;
+          } else if (i >= 0 && now.indexOf(find, i + 1) < 0) {
+            fs.writeFileSync(at(file), now.slice(0, i) + replace + now.slice(i + find.length));
+            placed += 1;
+          } else if (replace && now.includes(replace)) {
+            placed += 1;
+          } else {
+            misfits.push(`${file}: ${find.trim().split("\n")[0]}`);
+          }
         }
-        // Only what Sonnet has not connected yet.
-        const waiting = lastOf(ctx, "place", "integrate") === "place" ? list(out(ctx, "place").parts) : [];
-        return { parts: [...waiting, { part: id, reply: saved, misfits }] };
+        if (placed === 0 && again) return { route: "build", problem: `nothing in the reply could be placed (${misfits.join("; ") || "no @@@ blocks"})`, parts: waiting };
+        return { route: "next", problem: "", parts: [...waiting, { part: id, reply: saved, misfits }] };
       },
     }),
 
@@ -312,26 +375,34 @@ export default defineWorkflow({
       timeoutMs: null,
       run: async (ctx) => {
         const bad: string[] = [];
-        for (const line of [...TESTS, BUILD]) {
+        let passed = 0;
+        for (const line of TESTS) {
           const r = await run(line, ctx.signal);
+          passed += [...r.out.matchAll(/^test result: \w+\. (\d+) passed/gm)].reduce((n, m) => n + Number(m[1]), 0);
           if (!r.ok) bad.push(`$ ${line}\n${trouble(r.out)}`);
         }
-        return { route: bad.length ? "integrate" : "review", trouble: bad.join("\n\n") };
+        if (bad.length === 0 && passed === 0) bad.push("no tests ran");
+        if (bad.length === 0) {
+          const r = await run(BUILD, ctx.signal);
+          if (!r.ok) bad.push(`$ ${BUILD}\n${trouble(r.out)}`);
+        }
+        return { route: bad.length ? "integrate" : "review", passed, trouble: bad.join("\n\n") };
       },
     }),
 
     review: agent({
       agent: "claude",
       model: "opus",
-      allowedTools: TOOLS,
+      allowedTools: REVIEW_TOOLS,
       timeoutMs: null,
-      prompt: () =>
+      prompt: (ctx) =>
         [
-          "Use this program the way Sab would, beside abtop, and say what is wrong with it. Judge what you see on the screen.",
+          "Use this program the way Sab would, beside abtop, and say what is wrong with it. Judge what you see on the screen. Do not edit code or start/stop/answer any workflow run.",
           "",
           `- The new build: \`rex window new hub-review -s 4612c3 --focus=false --keep-open -c ${homedir()} --interactive -- env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")} ${homedir()}/.grok-hub/scripts/hub/gb acpx\``,
           "- abtop: `rex window new abtop-review -s 4612c3 --focus=false --keep-open -- ssh -t sab-air /opt/homebrew/bin/abtop`",
           "- `rex send -b <block>` types text, `rex send-key -b <block>` presses a key, `rex capture -b <block>` reads the screen. `rex ls` lists the sessions if that one is gone. Close both windows after.",
+          `- Save at least one captured screen from this build to ${path.join(DATA, ctx.state.runId, "review.txt")}.`,
           "- The run you see as live is this workflow.",
           "",
           "# What should work",
@@ -342,9 +413,16 @@ export default defineWorkflow({
           "In fable, put what is missing, or wrong as a whole. In sonnet, put mistakes in what is there. In leftovers, put what can ship as it is. With fable and sonnet empty, it is installed.",
         ].join("\n"),
       expectedOutput: '{ "fable": [{ "slice": "home | workflow | run | runs", "what": "..." }], "sonnet": ["..."], "leftovers": ["..."] }',
-      validate: (o) => {
+      validate: (o, ctx) => {
         const said = (o ?? {}) as Dict;
         const [fable, sonnet, leftovers] = [forFable(said.fable), list(said.sonnet), list(said.leftovers)];
+        if (fable.length === 0 && sonnet.length === 0) {
+          const proof = path.join(DATA, ctx.state.runId, "review.txt");
+          const built = fs.statSync(at("target/release/xai-grok-pager"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+          if (!fs.existsSync(proof) || fs.statSync(proof).mtimeMs < built || !fs.readFileSync(proof, "utf8").trim()) {
+            fail(`save a live screen capture from this build to ${proof} before approving`);
+          }
+        }
         return { route: fable.length || sonnet.length ? "next" : "land", fable, sonnet, leftovers };
       },
     }),
@@ -353,11 +431,11 @@ export default defineWorkflow({
       effect: manualEffect("git.commit-push"),
       timeoutMs: null,
       run: () => {
-        git("add", "-A", "--", "crates", ":(exclude,glob)**/*.snap.new");
-        git("commit", "-m", "feat(acpx): every workflow screen is panels you switch on and off, in the style of abtop", "-m", "Written by the hub-tui workflow; Opus used it on the real screen.", "-m", "Co-authored-by: claude-code fable-5.2");
-        const pull = git("pull", "--rebase", "--autostash", "origin", "main");
-        const push = git("push", "origin", "HEAD:main");
-        return { commit: git("rev-parse", "HEAD").stdout.trim(), pushed: push.status === 0, said: `${pull.stderr}\n${push.stderr}`.trim() };
+        gitOk("add", "-A", "--", "crates", ":(exclude,glob)**/*.snap.new");
+        gitOk("commit", "-m", "feat(acpx): every workflow screen is panels you switch on and off, in the style of abtop", "-m", "Written by the hub-tui workflow; Opus used it on the real screen.", "-m", "Co-authored-by: claude-code fable-5.2");
+        const pull = gitOk("pull", "--rebase", "--autostash", "origin", "main");
+        const push = gitOk("push", "origin", "HEAD:main");
+        return { commit: gitOk("rev-parse", "HEAD").stdout.trim(), pushed: true, said: `${pull.stderr}\n${push.stderr}`.trim() };
       },
     }),
 
@@ -366,7 +444,8 @@ export default defineWorkflow({
       timeoutMs: null,
       run: async (ctx) => {
         const r = await run("zsh scripts/install-fork.sh --no-build", ctx.signal);
-        return { installed: r.ok, said: r.out.slice(-4000), land: out(ctx, "land"), leftovers: out(ctx, "review").leftovers };
+        if (!r.ok) fail(`install failed:\n${r.out.slice(-4000)}`);
+        return { installed: true, said: r.out.slice(-4000), land: out(ctx, "land"), leftovers: out(ctx, "review").leftovers };
       },
     }),
   },
@@ -376,7 +455,7 @@ export default defineWorkflow({
     { from: "next", switch: { on: "$.route", cases: { scout: "scout", integrate: "integrate" } } },
     { from: "scout", to: "build" },
     { from: "build", to: "place" },
-    { from: "place", to: "next" },
+    { from: "place", switch: { on: "$.route", cases: { next: "next", build: "build" } } },
     { from: "integrate", switch: { on: "$.route", cases: { next: "next", test: "test" } } },
     { from: "test", switch: { on: "$.route", cases: { integrate: "integrate", review: "review" } } },
     { from: "review", switch: { on: "$.route", cases: { next: "next", land: "land" } } },
