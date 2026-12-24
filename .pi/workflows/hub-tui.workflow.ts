@@ -6,7 +6,8 @@ import path from "node:path";
 import { action, agent, assistantMessage, choice, compute, defineHumanChoices, defineWorkflow, humanDecision, humanDecisionEdge, idempotentEffect, manualEffect, type WorkflowNodeContext } from "@osolmaz/pi-workflows";
 
 /**
- *   prune             Sonnet deletes the tests that only pin wording or layout, then the tests that are left must pass
+ *   prune             Sonnet deletes the tests that only pin wording or layout, so only tests of behavior are left
+ *   kept              runs those; a failure goes back to prune, and what is still failing after two tries is handed to integrate by name
  * For each slice in turn (home, workflow, run, runs):
  *   scout             Sonnet picks the code the builder needs, and how abtop does it
  *   build             Fable, no tools, writes the slice as its reply; press M to watch
@@ -156,6 +157,19 @@ const trouble = (out: string) => {
   return (from.length ? out.slice(Math.min(...from)) : out.slice(-8000)).slice(0, 30_000);
 };
 
+async function runTests(signal: AbortSignal) {
+  await cargoFree(signal);
+  const bad: string[] = [];
+  let count = 0;
+  for (const line of TESTS) {
+    const r = await run(line, signal);
+    count += [...r.out.matchAll(/^test result: \w+\. (\d+) passed/gm)].reduce((n, m) => n + Number(m[1]), 0);
+    if (!r.ok) bad.push(`$ ${line}\n${trouble(r.out)}`);
+  }
+  if (bad.length === 0 && count === 0) bad.push("no test ran");
+  return { bad, count };
+}
+
 const choices = defineHumanChoices({
   more: choice({ label: "Keep going: three more tries" }),
   stop: choice({ label: "Stop: leave the work in the checkout" }),
@@ -184,19 +198,30 @@ export default defineWorkflow({
     prune: agent({
       agent: "claude",
       model: "sonnet",
-      allowedTools: ["Read", "Edit", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)", "Bash(cargo test:*)"],
-      timeoutMs: 60 * 60_000,
-      prompt: () =>
+      allowedTools: ["Read", "Edit", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)"],
+      timeoutMs: 45 * 60_000,
+      prompt: (ctx) =>
         [
+          ...(lastOf(ctx, "kept") ? ["You did the work below. The tests you kept were then run, and this failed:", (ctx.outputs.kept as { trouble: string }).trouble, "For each: delete it if it only pins how a screen looks; correct it if it is out of date; if the program itself is wrong, leave the test as it is and name it in unsure. Never loosen a test to make it pass.", ""] : []),
           "Every workflow screen of the grok-build pager is about to be redesigned. Delete the tests that would fail only because a screen looks different.",
           "Look in crates/codegen/xai-grok-pager/src/views/: workflow_*.rs, action_menu.rs, acpx_modal.rs and acpx_modal/, and in app/dispatch/tests/modes.rs.",
           "- Delete: tests of wording, footers, colors, column positions, which letter does what, and screen snapshots, with their .snap files and helpers nothing else uses.",
           "- Keep: tests of what must still be true after the redesign, such as an edit reaching the file, a run starting with its inputs, an answer reaching the right question, Esc not losing work, and drawing at tiny sizes without a panic. If one of these also pins wording or a key, delete only that line.",
-          "Change no code outside tests. Make every deletion first, then run these two, each with a 10 minute timeout, and fix what fails until both pass:",
-          ...TESTS,
+          "Change no code outside tests. Do not compile: the workflow runs the tests you keep.",
         ].join("\n"),
       expectedOutput: '{ "deleted": 0, "kept": 0, "unsure": ["test you were unsure about, and what you did"] }',
       validate: (o) => (isRecord(o) && Number.isInteger(o.deleted) && Number.isInteger(o.kept) && Array.isArray(o.unsure) ? { deleted: o.deleted, kept: o.kept, unsure: o.unsure.map(String) } : fail("submit { deleted, kept, unsure }")),
+    }),
+
+    kept: action({
+      effect: idempotentEffect("hub-tui.kept"),
+      statusDetail: "Run the tests that are left",
+      timeoutMs: 60 * 60_000,
+      run: async (ctx) => {
+        const { bad } = await runTests(ctx.signal);
+        const tried = (ctx.state.steps as { nodeId: string }[]).filter((s) => s.nodeId === "kept").length;
+        return { route: bad.length && tried < 2 ? "prune" : "next", trouble: bad.join("\n\n") };
+      },
     }),
 
     next: compute({
@@ -388,6 +413,7 @@ export default defineWorkflow({
           "# Slices. `missed` are edits that did not fit; the full text is in `reply`",
           JSON.stringify((ctx.outputs.place as { slices: Dict[] }).slices, null, 1),
           "",
+          ...((ctx.outputs.kept as { trouble: string }).trouble ? ["# These failed before the slices were written, so the slices did not cause them. Fix the cause", (ctx.outputs.kept as { trouble: string }).trouble, ""] : []),
           "# What has to work on the screen",
           ...Object.values(POINTS).map((p) => `- ${p}`),
           "",
@@ -419,15 +445,7 @@ export default defineWorkflow({
       statusDetail: "Tests, then the release build",
       timeoutMs: 90 * 60_000,
       run: async (ctx) => {
-        await cargoFree(ctx.signal);
-        const bad: string[] = [];
-        let count = 0;
-        for (const line of TESTS) {
-          const r = await run(line, ctx.signal);
-          count += [...r.out.matchAll(/^test result: \w+\. (\d+) passed/gm)].reduce((n, m) => n + Number(m[1]), 0);
-          if (!r.ok) bad.push(`$ ${line}\n${trouble(r.out)}`);
-        }
-        if (bad.length === 0 && count === 0) bad.push("no test ran");
+        const { bad, count } = await runTests(ctx.signal);
         if (bad.length === 0) {
           const r = await run(BUILD, ctx.signal);
           if (!r.ok) bad.push(`$ ${BUILD}\n${trouble(r.out)}`);
@@ -524,7 +542,8 @@ export default defineWorkflow({
   },
   edges: [
     { from: "abtop", to: "prune" },
-    { from: "prune", to: "next" },
+    { from: "prune", to: "kept" },
+    { from: "kept", switch: { on: "$.route", cases: { next: "next", prune: "prune" } } },
     { from: "next", switch: { on: "$.route", cases: { scout: "scout", integrate: "integrate" } } },
     { from: "scout", to: "build" },
     { from: "build", to: "place" },
