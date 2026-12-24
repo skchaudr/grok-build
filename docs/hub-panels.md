@@ -54,3 +54,4 @@ Sab, 2026-12-22: "why would we possibly want to run it as two workflows if we ar
 4. A new workflow cannot be renamed.
 5. Run view: Enter does nothing on a running step.
 6. Three tests were failing when the Tab change landed (`d2e36f25`): two in `shift_tab_cycle_thinking_tests`, and `external_ctrl_o_defaults_to_write_edit`.
+7. Home listed one workflow, because it reads only the folder it is started in and a global folder that holds `loop`. List the workflows of every repository in ~/repos, wherever it is started. Sab, 2026-12-24: "the home screen was so bad, literally only one workflow showed, I do not use the function keys often so F4 to find all took way too long"
