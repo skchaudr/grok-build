@@ -1156,6 +1156,7 @@ mod shift_tab_cycle_thinking_tests {
         }
 
         let mut minimal = super::test_fixtures::make_agent();
+        minimal.active_pane = AgentPane::Prompt;
         let registry = ActionRegistry::defaults_for(crate::app::ScreenMode::Minimal);
         let outcome = minimal.handle_prompt_key_with_registry_for_test(&tab, &registry);
         assert!(matches!(outcome, InputOutcome::Unchanged));
@@ -1186,6 +1187,7 @@ mod shift_tab_cycle_thinking_tests {
     #[test]
     fn minimal_slash_dropdown_still_consumes_tab() {
         let mut agent = super::test_fixtures::make_agent();
+        agent.active_pane = AgentPane::Prompt;
         agent.prompt.set_text("/");
         agent.prompt.refresh_slash(&agent.session.models);
         assert!(

@@ -6,14 +6,15 @@ import path from "node:path";
 import { action, agent, assistantMessage, choice, compute, defineHumanChoices, defineWorkflow, humanDecision, humanDecisionEdge, idempotentEffect, manualEffect, type WorkflowNodeContext } from "@osolmaz/pi-workflows";
 
 /**
+ *   prune             Sonnet deletes the tests that only pin wording or layout, before anything is built
  * For each slice in turn (home, workflow, run, runs):
- *   scout             Sonnet picks the code and tests the builder needs, and how abtop does it
+ *   scout             Sonnet picks the code the builder needs, and how abtop does it
  *   build             Fable, no tools, writes the slice as its reply; press M to watch
- *   place             puts it in the checkout, so the next scout reads it; what does not fit goes to integrate
+ *   place             puts it in the checkout, so the next scout reads it
  * Then once for all of it:
- *   integrate  work   Sonnet makes it compile and behave
- *   test              every test, then the release build; all failures go back to integrate together
- *   review     fresh  Opus uses the build beside abtop; what does not work goes back to integrate
+ *   integrate  work   Sonnet connects the slices and makes them compile; a missing or wrong screen it sends back to scout and build
+ *   test              the tests, then the release build; all failures go to integrate together
+ *   review     fresh  Opus uses the build beside abtop, and marks what fails: "rebuild" goes to scout and build, "fix" to integrate
  *   land, install     push main, install that same build on both Macs
  *   ask               YOU, only after three failed tests or reviews in a row
  */
@@ -90,7 +91,9 @@ const POINTS = Object.assign({}, ...SLICES.map((s) => s.points)) as Record<strin
 type Dict = Record<string, unknown>;
 type Ctx = WorkflowNodeContext;
 type Region = { file: string; from: number; to: number };
-type Point = { id: string; works: boolean; saw: string; fix: string };
+type Point = { id: string; works: boolean; saw: string; fix: string; kind: "fix" | "rebuild" | "" };
+type Rebuild = { slice: string; why: string };
+type Next = { route: string; index: number; queue: Rebuild[] };
 const isRecord = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 const fail = (message: string): never => {
@@ -108,7 +111,10 @@ const runDir = (ctx: Ctx) => {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
-const slice = (ctx: Ctx) => SLICES[(ctx.outputs.next as { index: number }).index] as Slice;
+const slice = (ctx: Ctx) => SLICES.find((s) => s.id === (ctx.outputs.next as Next).queue[0]?.slice) as Slice;
+const why = (ctx: Ctx) => (ctx.outputs.next as Next).queue[0]?.why ?? "";
+const sliceOf = (point: string) => (SLICES.find((s) => point in s.points) as Slice).id;
+const lastOf = (ctx: Ctx, ...ids: string[]) => (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId).filter((id) => ids.includes(id)).at(-1);
 const request = () => `${read("docs/hub-panels.md")}\n\n${read("docs/workflow-bench-screens.md")}`;
 /** Failures of a step since Sab was last asked. */
 const failures = (ctx: Ctx, id: string) => {
@@ -151,7 +157,7 @@ export default defineWorkflow({
   name: "hub-tui",
   title: "Hub TUI · every workflow screen",
   startAt: "abtop",
-  maxSteps: 80,
+  maxSteps: 150,
   nodes: {
     abtop: action({
       effect: idempotentEffect("hub-tui.abtop"),
@@ -166,11 +172,36 @@ export default defineWorkflow({
       },
     }),
 
+    prune: agent({
+      agent: "claude",
+      model: "sonnet",
+      allowedTools: ["Read", "Edit", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)"],
+      timeoutMs: 45 * 60_000,
+      prompt: () =>
+        [
+          "Every workflow screen of the grok-build pager is about to be redesigned. Delete the tests that would fail only because a screen looks different.",
+          "Look in crates/codegen/xai-grok-pager/src/views/: workflow_*.rs, action_menu.rs, acpx_modal.rs and acpx_modal/, and in app/dispatch/tests/modes.rs.",
+          "- Delete: tests of wording, footers, colors, column positions, which letter does what, and screen snapshots, with their .snap files and helpers nothing else uses.",
+          "- Keep: tests of what must still be true after the redesign, such as an edit reaching the file, a run starting with its inputs, an answer reaching the right question, Esc not losing work, and drawing at tiny sizes without a panic. If one of these also pins wording or a key, delete only that line.",
+          "Change no code outside tests. Do not compile.",
+        ].join("\n"),
+      expectedOutput: '{ "deleted": 0, "kept": 0, "unsure": ["test you were unsure about, and what you did"] }',
+      validate: (o) => (isRecord(o) && Number.isInteger(o.deleted) && Number.isInteger(o.kept) && Array.isArray(o.unsure) ? { deleted: o.deleted, kept: o.kept, unsure: o.unsure.map(String) } : fail("submit { deleted, kept, unsure }")),
+    }),
+
     next: compute({
-      run: ({ outputs }) => {
-        const index = outputs.next ? (outputs.next as { index: number }).index + 1 : 0;
-        const s = SLICES[index];
-        return s ? { route: "scout", index, id: s.id } : { route: "integrate", index };
+      run: (ctx) => {
+        const now = ctx.outputs.next as Next | undefined;
+        const from = lastOf(ctx, "place", "integrate", "review");
+        let queue: Rebuild[];
+        if (!now || !from) queue = SLICES.map((s) => ({ slice: s.id, why: "" }));
+        else if (from === "place") queue = now.queue.slice(1);
+        else if (from === "integrate") queue = (ctx.outputs.integrate as { rebuild: Rebuild[] }).rebuild;
+        else {
+          const bad = (ctx.outputs.review as { points: Point[] }).points.filter((p) => p.kind === "rebuild");
+          queue = SLICES.map((s) => ({ slice: s.id, why: bad.filter((p) => sliceOf(p.id) === s.id).map((p) => `${p.id}: ${p.fix}`).join("\n") })).filter((q) => q.why);
+        }
+        return { route: queue.length ? "scout" : "integrate", index: (now?.index ?? -1) + 1, queue };
       },
     }),
 
@@ -189,6 +220,7 @@ export default defineWorkflow({
           s.result,
           ...Object.values(s.points).map((p) => `- ${p}`),
           "",
+          ...(why(ctx) ? ["# It was built once and this is missing or wrong. Pick the code as it is now", why(ctx), ""] : []),
           "# What Sab asked for",
           request(),
           "",
@@ -198,7 +230,7 @@ export default defineWorkflow({
           "",
           "# Pick",
           "- Every function the builder will change, whole, and the types and import lines it uses.",
-          "- Every existing test that this change will break: a pressed key, a footer, a snapshot. The builder updates them.",
+          "- Every existing test of behavior this change touches. The builder updates it.",
           ...(JSON.parse(read(".pi/workflows/hub-tui/lessons.json")) as string[]).map((l) => `- ${l}`),
           "",
           "In notes, say how the pieces connect, what must be deleted, and anything the picked code does not show.",
@@ -234,6 +266,7 @@ export default defineWorkflow({
           "# What Sab asked for",
           request(),
           "",
+          ...(why(ctx) ? ["# It was built once. Change what is there so that this is right", why(ctx), ""] : []),
           "# Scout's notes",
           notes,
           "",
@@ -266,6 +299,7 @@ export default defineWorkflow({
         const reply = String(ctx.outputs.build);
         const saved = path.join(runDir(ctx), `${s.id}.txt`);
         fs.writeFileSync(saved, reply);
+        fs.writeFileSync(path.join(runDir(ctx), `${s.id}-${(ctx.outputs.next as Next).index}.txt`), reply);
         const earlier = (ctx.outputs.place as { slices: Dict[] } | undefined)?.slices ?? [];
         const placed = new Set<string>();
         const missed: string[] = [];
@@ -291,7 +325,7 @@ export default defineWorkflow({
           } else if (!(replace && now.includes(replace))) missed.push(`${file}: ${find.trim().split("\n")[0] ?? "no FIND text"}`);
         }
         if (placed.size === 0) missed.push("nothing in this reply could be placed");
-        return { slices: [...earlier, { id: s.id, reply: saved, files: [...placed], missed }] };
+        return { slices: [...earlier.filter((x) => x.id !== s.id), { id: s.id, reply: saved, files: [...placed], missed }] };
       },
     }),
 
@@ -302,10 +336,15 @@ export default defineWorkflow({
       allowedTools: ["Read", "Edit", "Write", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(cargo check:*)"],
       timeoutMs: 120 * 60_000,
       prompt: (ctx) => {
-        const last = (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId).filter((id) => id === "test" || id === "review").at(-1);
+        const last = lastOf(ctx, "test", "review");
+        const rebuilt = lastOf(ctx, "place", "integrate") === "place" && lastOf(ctx, "integrate") !== undefined;
         const again = ["Fix all of it before you submit: every test and build after this costs minutes. Find the cause before you edit; do not guess.", `Then \`${CHECK}\` until it has no errors, and submit.`];
+        if (rebuilt) {
+          const fixes = last === "review" ? (ctx.outputs.review as { points: Point[] }).points.filter((p) => p.kind === "fix") : [];
+          return ["Fable rebuilt these slices, and they are in the checkout. Connect them again. `missed` are edits that did not fit; the full text is in `reply`.", JSON.stringify((ctx.outputs.place as { slices: Dict[] }).slices, null, 1), ...(fixes.length ? ["Fix these too:", JSON.stringify(fixes, null, 1)] : []), "", ...again].join("\n");
+        }
         if (last === "test") return ["The tests or the build failed. This is everything that failed:", (ctx.outputs.test as { trouble: string }).trouble, "", ...again].join("\n");
-        if (last === "review") return ["A reviewer used the program. These do not work yet:", JSON.stringify((ctx.outputs.review as { points: Point[] }).points.filter((p) => !p.works), null, 1), "", ...again].join("\n");
+        if (last === "review") return ["A reviewer used the program. These do not work yet:", JSON.stringify((ctx.outputs.review as { points: Point[] }).points.filter((p) => p.kind === "fix"), null, 1), "", ...again].join("\n");
         return [
           "Four slices were written without tools and put in this checkout, uncommitted and never compiled. Make them one working program.",
           "",
@@ -321,13 +360,19 @@ export default defineWorkflow({
           "# Work",
           "1. Put in the missed edits, and wire what is not connected: startup, keys, popups, opening a run from every place.",
           `2. \`${CHECK}\` until it has no errors. Read all the errors and fix them together each time.`,
-          "3. Read the old tests these screens touch and update the ones that pin old keys or wording. Do not weaken a test of behavior that should still hold.",
-          "4. Remove code nothing uses any more, such as the old preview and live run screens.",
+          "3. Remove code nothing uses any more, such as the old preview and live run screens.",
+          "You connect things and fix small mistakes. You do not write screens. When a panel, a screen or a whole behavior is missing or wrong, put it in rebuild with what is wrong, and Fable writes it again; you get the result back.",
           "Do not run tests, build or commit: the workflow does that next, once.",
         ].join("\n");
       },
-      expectedOutput: '{ "changed": "what you changed", "unfinished": ["what does not work yet; empty when nothing"] }',
-      validate: (o) => (isRecord(o) && text(o.changed) && Array.isArray(o.unfinished) ? { changed: o.changed, unfinished: o.unfinished.map(String) } : fail("submit { changed, unfinished }")),
+      expectedOutput: '{ "changed": "what you changed", "rebuild": [{ "slice": "home | workflow | run | runs", "why": "what is missing or wrong" }] } with rebuild empty when nothing is',
+      validate: (o, ctx) => {
+        if (!isRecord(o) || !text(o.changed) || !Array.isArray(o.rebuild)) return fail("submit { changed, rebuild }");
+        const rebuild = o.rebuild.map((x: unknown): Rebuild => (isRecord(x) && text(x.why) && SLICES.some((s) => s.id === x.slice) ? { slice: x.slice as string, why: x.why } : fail("each rebuild is { slice, why }")));
+        const sent = (ctx.state.steps as { nodeId: string; output?: unknown }[]).filter((s) => s.nodeId === "integrate" && isRecord(s.output) && s.output.route === "next").length;
+        // Twice at most, then the reviewer decides on the real screen.
+        return { route: rebuild.length && sent < 2 ? "next" : "test", changed: o.changed, rebuild };
+      },
     }),
 
     test: action({
@@ -375,20 +420,21 @@ export default defineWorkflow({
           request(),
           "",
           `Save the screen that shows each point to ${runDir(ctx)}/<id>.txt, and quote one line of it in saw. Small flaws that do not stop a person go in notes, not in works: false.`,
+          "For what does not work, kind is rebuild when a panel, screen or behavior is missing, empty or looks nothing like abtop, and fix when it is there but has a mistake.",
         ].join("\n"),
-      expectedOutput: '{ "points": [{ "id": "startup", "works": true, "saw": "a line of its saved screen", "fix": "what is wrong; empty when it works" }], "notes": ["small flaws"] }',
+      expectedOutput: '{ "points": [{ "id": "startup", "works": true, "saw": "a line of its saved screen", "fix": "what is wrong; empty when it works", "kind": "fix | rebuild; empty when it works" }], "notes": ["small flaws"] }',
       validate: (o, ctx) => {
         if (!isRecord(o) || !Array.isArray(o.points)) return fail("submit { points, notes }");
         const built = fs.statSync(at("target/release/xai-grok-pager")).mtimeMs;
         const points = Object.keys(POINTS).map((id): Point => {
           const p = (o.points as unknown[]).find((x) => isRecord(x) && x.id === id) as Dict | undefined;
           if (!p || typeof p.works !== "boolean") return fail(`${id} is missing`);
-          if (!p.works) return text(p.fix) ? { id, works: false, saw: String(p.saw ?? ""), fix: p.fix } : fail(`${id}: say what is wrong`);
+          if (!p.works) return text(p.fix) && (p.kind === "fix" || p.kind === "rebuild") ? { id, works: false, saw: String(p.saw ?? ""), fix: p.fix, kind: p.kind } : fail(`${id}: say what is wrong, and whether it is a fix or a rebuild`);
           const file = path.join(runDir(ctx), `${id}.txt`);
           if (!fs.existsSync(file) || fs.statSync(file).mtimeMs < built) return fail(`${id}: ${file} is missing or older than this build`);
-          return text(p.saw) && fs.readFileSync(file, "utf8").includes(p.saw.trim()) ? { id, works: true, saw: p.saw, fix: "" } : fail(`${id}: saw is not a line of ${file}`);
+          return text(p.saw) && fs.readFileSync(file, "utf8").includes(p.saw.trim()) ? { id, works: true, saw: p.saw, fix: "", kind: "" as const } : fail(`${id}: saw is not a line of ${file}`);
         });
-        const route = points.every((p) => p.works) ? "ok" : failures(ctx, "review") + 1 >= TRIES ? "ask" : "integrate";
+        const route = points.every((p) => p.works) ? "ok" : failures(ctx, "review") + 1 >= TRIES ? "ask" : points.some((p) => p.kind === "rebuild") ? "next" : "integrate";
         return { route, points, notes: Array.isArray(o.notes) ? o.notes.map(String) : [] };
       },
     }),
@@ -398,7 +444,7 @@ export default defineWorkflow({
       choices,
       request: (ctx) => {
         const review = ctx.outputs.review as { route: string; points: Point[] } | undefined;
-        const last = (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId).filter((id) => id === "test" || id === "review").at(-1);
+        const last = lastOf(ctx, "test", "review");
         const items = review && last === "review" ? review.points.filter((p) => !p.works).map((p) => `${p.id}: ${p.fix}`) : [(ctx.outputs.test as { trouble?: string }).trouble?.slice(0, 1500) ?? ""];
         return {
           title: "Three tries did not fix this",
@@ -430,18 +476,24 @@ export default defineWorkflow({
       },
     }),
 
+    resume: compute({
+      run: (ctx) => ({ route: lastOf(ctx, "test", "review") === "review" && (ctx.outputs.review as { points: Point[] }).points.some((p) => p.kind === "rebuild") ? "next" : "integrate" }),
+    }),
+
     stopped: compute({ run: () => ({ stopped: true }) }),
   },
   edges: [
-    { from: "abtop", to: "next" },
+    { from: "abtop", to: "prune" },
+    { from: "prune", to: "next" },
     { from: "next", switch: { on: "$.route", cases: { scout: "scout", integrate: "integrate" } } },
     { from: "scout", to: "build" },
     { from: "build", to: "place" },
     { from: "place", to: "next" },
-    { from: "integrate", to: "test" },
+    { from: "integrate", switch: { on: "$.route", cases: { test: "test", next: "next" } } },
     { from: "test", switch: { on: "$.route", cases: { ok: "review", integrate: "integrate", ask: "ask" } } },
-    { from: "review", switch: { on: "$.route", cases: { ok: "land", integrate: "integrate", ask: "ask" } } },
-    humanDecisionEdge({ from: "ask", choices, cases: { more: "integrate", stop: "stopped" } }),
+    { from: "review", switch: { on: "$.route", cases: { ok: "land", integrate: "integrate", next: "next", ask: "ask" } } },
+    humanDecisionEdge({ from: "ask", choices, cases: { more: "resume", stop: "stopped" } }),
+    { from: "resume", switch: { on: "$.route", cases: { next: "next", integrate: "integrate" } } },
     { from: "land", to: "install" },
   ],
 });

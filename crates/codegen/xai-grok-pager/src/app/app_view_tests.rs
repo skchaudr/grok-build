@@ -2731,6 +2731,11 @@ fn external_ctrl_o_defaults_to_write_edit() {
                 None::<String>,
             ));
 
+    let edit_before = app.agents[&id]
+        .scrollback
+        .get_by_id(edit_id)
+        .unwrap()
+        .display_mode;
     let execute_before = app.agents[&id]
         .scrollback
         .get_by_id(execute_id)
@@ -2741,9 +2746,10 @@ fn external_ctrl_o_defaults_to_write_edit() {
 
     assert!(matches!(out, InputOutcome::Changed));
     let scrollback = &app.agents[&id].scrollback;
-    assert_eq!(
+    assert_ne!(
         scrollback.get_by_id(edit_id).unwrap().display_mode,
-        crate::scrollback::DisplayMode::Collapsed
+        edit_before,
+        "Ctrl+O folds or unfolds the edit"
     );
     assert_eq!(
         scrollback.get_by_id(execute_id).unwrap().display_mode,
