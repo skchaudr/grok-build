@@ -24,6 +24,8 @@ const ABTOP = path.join(DATA, "abtop");
 const REX_SESSION = "4612c3";
 const TRIES = 3;
 const MAX_CODE = 400_000;
+/** Home writes this for all four screens; every later builder is shown it whole. */
+const PANELS = "crates/codegen/xai-grok-pager/src/views/panels.rs";
 const CHECK = "cargo check --release -p xai-grok-pager -p xai-grok-pager-bin --tests";
 const TESTS = [
   "cargo test --release -p xai-grok-pager --lib --no-fail-fast -- views::workflow_ views::action_menu views::acpx_modal app::dispatch::tests::modes shift_tab_cycle_thinking_tests external_ctrl_o_defaults_to_write_edit",
@@ -272,6 +274,13 @@ export default defineWorkflow({
           `Write this change to the grok-build pager, a Rust ratatui program: ${s.screens}.`,
           "",
           s.result,
+          ...(s.id === "home"
+            ? [
+                `Write the panel code first, in its own file, ${PANELS}: switching by number key, sharing the space, the c popup, and remembering what is on per screen. It knows nothing about Home. A screen gives it a name, its panels (key, title, on or off at the start) and how to draw each one. These screens use it after you, written by builders who see only that file:`,
+                ...SLICES.slice(1).map((x) => `- ${x.screens}. ${x.result}`),
+              ]
+            : [`The panels are in ${PANELS}, shown below. Use them; do not write a second version. If this screen needs something they lack, add it there without breaking the screens that use it.`]),
+          "",
           "It is done when a person sees this on the screen:",
           ...Object.values(s.points).map((p) => `- ${p}`),
           "",
@@ -283,6 +292,7 @@ export default defineWorkflow({
           "# Scout's notes",
           notes,
           "",
+          ...(fs.existsSync(at(PANELS)) ? [`# The shared panels, whole: ${PANELS}`, read(PANELS), ""] : []),
           "# Current code",
           ...regions.map((r) => `## ${r.file} lines ${r.from}-${r.to}\n${code(r)}`),
           "",
@@ -322,6 +332,9 @@ export default defineWorkflow({
         const cut = opened > blocks.length;
         // A cut-off reply is not placed at all, so the second try starts from the code Fable was shown.
         if (again && cut) return { route: "build", problem: "it stopped before the last @@@ END", slices: earlier };
+        const noPanels = !fs.existsSync(at(PANELS)) && !blocks.some((m) => m[1] === "NEW" && m[2] === PANELS);
+        if (again && noPanels) return { route: "build", problem: `it has no @@@ NEW ${PANELS}, which the other screens need`, slices: earlier };
+        if (noPanels) missed.push(`${PANELS} was not written`);
         if (cut) missed.push("the reply stopped before its last @@@ END; see the end of the reply");
         for (const m of blocks) {
           const [, kind, file, body] = m as unknown as [string, string, string, string];
@@ -384,7 +397,8 @@ export default defineWorkflow({
           "# Work",
           "1. Put in the missed edits, and wire what is not connected: startup, keys, popups, opening a run from every place.",
           `2. \`${CHECK}\` until it has no errors. Read all the errors and fix them together each time.`,
-          "3. Remove code nothing uses any more, such as the old preview and live run screens.",
+          `3. Every screen uses the panels in ${PANELS}. If one has its own version, move it over.`,
+          "4. Remove code nothing uses any more, such as the old preview and live run screens.",
           "You connect things and fix small mistakes. You do not write screens. When a panel, a screen or a whole behavior is missing or wrong, put it in rebuild with what is wrong, and Fable writes it again; you get the result back.",
           "Do not run tests, build or commit: the workflow does that next, once.",
         ].join("\n");
