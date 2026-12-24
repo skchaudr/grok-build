@@ -151,6 +151,7 @@ impl AgentView {
         theme: &Theme,
         bundle_state: &crate::app::bundle::BundleState,
         overlay: Option<InheritedOverlay<'_>>,
+        timeline: Option<crate::app::timeline::TimelineOptions<'_>>,
     ) -> (
         Option<(u16, u16)>,
         Option<crate::terminal::overlay::PostFlush>,
@@ -382,6 +383,7 @@ impl AgentView {
                 AppRenderParams {
                     overlay_header: overlay.map(|o| o.header).unwrap_or_default(),
                     overlay_stop_label: overlay.map(|o| o.stop_label),
+                    timeline: timeline.filter(|(_, host)| host.is_some()),
                     ..AppRenderParams::default()
                 },
             );

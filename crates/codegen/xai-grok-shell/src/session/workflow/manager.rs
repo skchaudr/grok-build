@@ -86,7 +86,7 @@ pub(crate) struct WorkflowManager {
     notify: WorkflowNotifySender,
     backend: Arc<dyn WorkflowAgentBackend>,
     telemetry: TelemetryHook,
-    session_cmd_tx: mpsc::UnboundedSender<crate::session::commands::SessionCommand>,
+    completion_hook: Option<super::WorkflowCompletionHook>,
     templates: HashMap<String, String>,
     active: HashMap<String, ActiveRun>,
     retiring: Vec<(String, oneshot::Receiver<()>)>,
@@ -107,7 +107,7 @@ impl WorkflowManager {
         notify: WorkflowNotifySender,
         backend: Arc<dyn WorkflowAgentBackend>,
         telemetry: TelemetryHook,
-        session_cmd_tx: mpsc::UnboundedSender<crate::session::commands::SessionCommand>,
+        completion_hook: Option<super::WorkflowCompletionHook>,
         templates: HashMap<String, String>,
         max_concurrent_agents: usize,
         task_model_selection: LatchedTaskModelSelection,
@@ -122,7 +122,7 @@ impl WorkflowManager {
             notify,
             backend,
             telemetry,
-            session_cmd_tx,
+            completion_hook,
             templates,
             active: HashMap::new(),
             retiring: Vec::new(),
@@ -272,7 +272,7 @@ impl WorkflowManager {
             .emit(&state, self.tracker.lock().elapsed_ms(&run_id), 0);
 
         let active = WORKFLOW_RUNS_ACTIVE.enter();
-        let work = crate::session::handle::WorkGuard::new(self.active_work.clone());
+        let work = crate::session::work_guard::WorkGuard::new(self.active_work.clone());
         debug_assert!(
             WORKFLOW_RUNS_ACTIVE.get() >= 1,
             "WorkflowRunStarted must stamp a self-inclusive count"
@@ -364,7 +364,7 @@ impl WorkflowManager {
         let tracker = self.tracker.clone();
         let store = self.store.clone();
         let notify = self.notify.clone();
-        let session_cmd_tx = self.session_cmd_tx.clone();
+        let completion_hook = self.completion_hook.clone();
         let watcher_run_id = run_id.clone();
         let watcher_cancel = cancel.clone();
         let watcher_session_id = self.session_id.clone();
@@ -509,12 +509,9 @@ impl WorkflowManager {
                 }
                 notify.broadcast(&state, elapsed, 0, true);
                 if state.status.is_completion_reportable() {
-                    let _ = session_cmd_tx.send(
-                        crate::session::commands::SessionCommand::WorkflowCompletionTurn {
-                            run_id: watcher_run_id.clone(),
-                            revision: state.revision,
-                        },
-                    );
+                    if let Some(on_completion) = completion_hook.as_ref() {
+                        on_completion(watcher_run_id.clone(), state.revision);
+                    }
                 }
             }
             let _ = done_tx.send(());
@@ -561,7 +558,7 @@ impl WorkflowManager {
                 output: Arc::from("mock"),
             }),
             Arc::new(|_, _, _| {}),
-            mpsc::unbounded_channel().0,
+            None,
             std::collections::HashMap::new(),
             super::host_service::DEFAULT_WORKFLOW_MAX_CONCURRENT_AGENTS,
             LatchedTaskModelSelection::default(),
@@ -896,7 +893,7 @@ fn run_ended_status(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-agent"))]
 mod tests {
     use super::*;
     use crate::session::persistence::PersistenceMsg;
@@ -974,7 +971,7 @@ mod tests {
                 task_model_selection: LatchedTaskModelSelection::default(),
             }),
             Arc::new(|_, _, _| {}),
-            mpsc::unbounded_channel().0,
+            None,
             HashMap::new(),
             crate::session::workflow::host_service::DEFAULT_WORKFLOW_MAX_CONCURRENT_AGENTS,
             LatchedTaskModelSelection::default(),
@@ -1856,6 +1853,149 @@ mod tests {
             output_tokens_used: 1,
             ..Default::default()
         });
+    }
+
+    #[tokio::test]
+    async fn cancellation_uses_run_owned_cancel_event_without_parent_detach() {
+        use tokio::time::{Duration, timeout};
+        use xai_grok_tools::implementations::grok_build::task::types::{
+            SubagentCancelTarget, SubagentEvent,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, mut subagent_rx, cancels) =
+            test_manager_with_cancels(Some(dir.path().to_path_buf()));
+        let resolved = resolve_inline(
+            "let meta = #{ name: \"t\", description: \"d\" };\n\
+             let r = agent(\"work\");\ncomplete(r.output);"
+                .into(),
+        )
+        .unwrap();
+        let (run_id, outcome_rx) = manager
+            .launch(
+                resolved,
+                LaunchSpec {
+                    agent_budget: Some(100),
+                    ..spec()
+                },
+            )
+            .unwrap();
+        let SubagentEvent::Spawn(req) = timeout(Duration::from_secs(15), subagent_rx.recv())
+            .await
+            .expect("workflow child spawn did not arrive within 15s")
+            .expect("spawn channel closed")
+        else {
+            panic!("expected spawn");
+        };
+        assert!(req.owner.is_workflow());
+        assert!(manager.cancel(&run_id));
+        // The host's bounded child-drain path may take up to 25s; only the
+        // absence of a terminal outcome is a failure here, not its payload.
+        let _ = timeout(Duration::from_secs(35), outcome_rx)
+            .await
+            .expect("cancelled workflow did not finish within 35s");
+        assert!(
+            req.cancel_token.is_cancelled(),
+            "run cancel must cancel the child token, not silently detach the receiver"
+        );
+        assert!(
+            cancels.lock().iter().any(|target| matches!(
+                target,
+                SubagentCancelTarget::WorkflowRunId(id) if id == &run_id
+            )),
+            "cancellation must emit an explicit run-owned cancel event"
+        );
+    }
+
+    #[tokio::test]
+    async fn control_run_stops_by_run_id_and_pauses_by_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, mut subagent_rx) = test_manager(Some(dir.path().to_path_buf()));
+        let script = "let meta = #{ name: \"t\", description: \"d\" };\n\
+                      let r = agent(\"work\");\ncomplete(r.output);";
+
+        let (stopped_id, stopped_outcome) = manager
+            .launch(resolve_inline(script.into()).unwrap(), spec())
+            .unwrap();
+        let stopped_child = recv_spawn(&mut subagent_rx).await;
+        let (paused_id, paused_outcome) = manager
+            .launch(resolve_inline(script.into()).unwrap(), spec())
+            .unwrap();
+        let paused_child = recv_spawn(&mut subagent_rx).await;
+        let paused_name = manager.tracker.lock().get(&paused_id).unwrap().name;
+
+        assert_eq!(
+            manager
+                .control_run("wf_missing", WorkflowControl::Stop)
+                .unwrap_err(),
+            ControlError::UnknownRun("wf_missing".to_owned())
+        );
+
+        let stopped = manager
+            .control_run(&stopped_id, WorkflowControl::Stop)
+            .unwrap();
+        assert_eq!(
+            (stopped.run_id.as_str(), stopped.name.as_str()),
+            (stopped_id.as_str(), "t")
+        );
+        assert!(matches!(
+            stopped_outcome.await.unwrap(),
+            WorkflowOutcome::Cancelled
+        ));
+        assert!(stopped_child.cancel_token.is_cancelled());
+        let stopped_state = manager.tracker.lock().get(&stopped_id).unwrap();
+        assert_eq!(stopped_state.status, WorkflowRunStatus::Cancelled);
+        // The slash path relies on the completion wake to tell the model about a user stop.
+        assert!(
+            manager
+                .tracker
+                .lock()
+                .is_unreported_completion(&stopped_id, stopped_state.revision)
+        );
+        assert_eq!(
+            manager
+                .control_run(&stopped_id, WorkflowControl::Stop)
+                .unwrap_err(),
+            ControlError::NotApplicable {
+                name: "t".to_owned(),
+                status: WorkflowRunStatus::Cancelled,
+                control: WorkflowControl::Stop,
+            }
+        );
+
+        let paused = manager
+            .control_run(&paused_name, WorkflowControl::Pause)
+            .unwrap();
+        assert_eq!(paused.run_id, paused_id);
+        // A user pause cancels the engine; the pause intent maps that outcome to UserPaused.
+        assert!(matches!(
+            paused_outcome.await.unwrap(),
+            WorkflowOutcome::Cancelled
+        ));
+        assert!(paused_child.cancel_token.is_cancelled());
+        assert_eq!(
+            manager.tracker.lock().get(&paused_id).unwrap().status,
+            WorkflowRunStatus::UserPaused
+        );
+        assert_eq!(
+            manager
+                .control_run(&paused_name, WorkflowControl::Pause)
+                .unwrap_err(),
+            ControlError::NotApplicable {
+                name: paused_name.clone(),
+                status: WorkflowRunStatus::UserPaused,
+                control: WorkflowControl::Pause,
+            }
+        );
+        assert!(
+            manager
+                .control_run(&paused_name, WorkflowControl::Stop)
+                .is_ok()
+        );
+        assert_eq!(
+            manager.tracker.lock().get(&paused_id).unwrap().status,
+            WorkflowRunStatus::Cancelled
+        );
     }
 
     #[tokio::test]

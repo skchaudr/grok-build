@@ -29,6 +29,7 @@ pub mod headless;
 pub mod hyperlink_route;
 pub mod inline_media_ffmpeg;
 pub mod input_log;
+#[cfg(feature = "stock-mcp")]
 pub mod mcp_cmd;
 pub mod memory_cmd;
 pub mod memory_release;
@@ -39,19 +40,24 @@ pub mod minimal_api;
 pub mod minimal_hook;
 #[path = "minimal/reprint.rs"]
 pub mod minimal_reprint;
+#[cfg(feature = "stock-agent")]
 pub mod models;
 pub mod native_feature_conflicts;
 pub mod notifications;
 #[allow(unused_imports, unused_macros)]
 pub mod obf;
+pub mod pi_model_cache;
 pub mod pi_model_config;
 pub mod pi_resource_config;
 pub mod pi_resource_policy;
 pub mod piw;
+#[cfg(feature = "stock-agent")]
 pub mod plugin_cmd;
+#[cfg(feature = "stock-agent")]
 pub mod pty_wrap;
 pub mod recent_dirs;
 pub mod scrollback;
+#[cfg(feature = "stock-agent")]
 pub mod sessions_cmd;
 pub mod settings;
 pub mod share_cmd;
@@ -63,8 +69,11 @@ pub mod tool_usage;
 pub mod tutorial_docs;
 pub mod usage_cmd;
 pub mod wrap_clipboard_image;
+#[cfg(feature = "stock-agent")]
 pub mod wrap_cmd;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod wrap_filter;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod wrap_restore;
 pub use xai_grok_gboom as gboom;
 pub use xai_grok_pager_render::key;
@@ -80,4 +89,5 @@ pub mod tracing;
 pub mod unified_log;
 pub mod views;
 pub mod voice;
+#[cfg(feature = "stock-agent")]
 pub mod worktree_cmd;

@@ -13,11 +13,13 @@ The current entry point is not a self-drawn Ratatui shell. `grok-pi` lives insid
 | Input editor | `views/prompt_widget` | Pi prompt and `set_editor_text` enter the PromptWidget |
 | Slash completion | `slash` + `views/completion_dropdown` | Pi `get_commands` converted to ACP `AvailableCommand` then merged |
 | Markdown / code | `xai-grok-markdown` | `AgentMessageChunk`/`AgentThoughtChunk` enter the native scrollback pipeline |
-| Tools and diffs | `acp/tracker`, native `RenderBlock`/`EditToolCallBlock` | Pi tool lifecycle converted to ACP `ToolCall`/`ToolCallUpdate`; an external-only F2 opt-in (default off) delegates edit rows to a sibling side-by-side layout renderer when wide enough, while disabled/narrow layouts stay on the native unified renderer |
+| Tools and diffs | `acp/tracker`, native `RenderBlock`/`EditToolCallBlock` | Pi tool lifecycle converted to ACP `ToolCall`/`ToolCallUpdate`; an external-only F2 opt-in (default off) delegates edit rows to a sibling side-by-side layout renderer when wide enough, while disabled/narrow layouts stay on the native unified renderer. The parallel renderer defaults to changed-word-only backgrounds via another external-only F2 switch, with the original full-line style available on toggle-off |
 | Q&A overlay | `views/question_view` | `select`/`confirm`/`input`/`editor` converted to `x.ai/ask_user_question` |
 | Status and notifications | native toast / sticky surface | `notify`/`setStatus`/`setWidget` converted to narrow ACP notifications |
 | Voice dictation | native Pager Voice pipeline | opt-in external profile captures speech through xAI STT and inserts text into PromptWidget; Pi receives only the user-submitted prompt |
 | Scroll and transcript | native scrollback / transcript | both historical and live events are ACP `SessionUpdate` |
+| Read image viewer | native block viewer and terminal overlay | Kitty placement is unchanged; iTerm2 uses OSC 1337 with a full repaint after a committed image to clear grid pixels on the next frame |
+| Timeline | Native+Adapted | Pager filters the current scrollback, owns frame anchors, and draws native chrome. Pi SettingsList and input components project through Remote TUI. The Pi extension formats bounded SGR for agent interactions, compactions, and prompt hover excerpts. Pager extracts replies and file change totals from the hovered turn in the active branch and provides a native preview. |
 | Model selection | native model selector | Pi models / thinking levels converted to `SessionModelState` |
 
 ## Evidence of What Is Unchanged
@@ -45,7 +47,9 @@ The ACP standard does not cover all of Pi's UI/command semantics, so narrow seam
 9. voice dictation: the Pi external profile explicitly opts into the existing Pager-only `/voice` / Ctrl+Space/F8 flow. Its STT bearer comes from the local Grok login or API key; it inserts transcript text into PromptWidget and never changes Pi's model, session, or agent ownership.
 10. tutorial copy profile: stock Grok retains its default onboarding content; grok-pi installs 18 static product-specific capability topics while reusing the native `TutorialState`, modal, picker, Markdown renderer and input routing.
 
-These seams do not create a second TUI or scrollback pipeline, nor copy PromptWidget, QuestionView, Markdown, or tool-card infrastructure. The optional sibling EditTool layout renderer reuses native diff data, highlighting helpers, output rows, unified fallback, selection, and fullscreen viewer behavior.
+These seams do not create a second TUI or scrollback pipeline, nor copy PromptWidget, QuestionView, Markdown, or tool-card infrastructure. The optional sibling EditTool layout renderer reuses native diff data, highlighting helpers, output rows, unified fallback, selection, and fullscreen viewer behavior. Pi file argument generation also reuses this native Edit block and viewer: provisional ACP diffs carry the available old/new text, block revisions refresh the open viewer without recreating its ListPane, and running collapsed headers show current +/- counts. Bash argument-generation events remain silent until the canonical execution-start call; execution output keeps streaming.
+
+The `xai-grok-pager-render/src/prompt_images.rs` image-path seam adds only ACP attachment metadata: original user-visible paths remain distinct from durable attachment URIs. The headless adapter appends those paths to Pi's user prompt; native chips, previews, image bytes, and placeholder rendering keep their existing behavior.
 
 ## What Is Not Done
 
@@ -55,3 +59,5 @@ These seams do not create a second TUI or scrollback pipeline, nor copy PromptWi
 - do not simulate toast, widget, or modal with character art;
 - do not wrongly expose Grok login, cloud session, usage, plugin, voice, or other product features to Pi;
 - do not forge an extension component factory that Pi RPC does not expose.
+
+The tool-card click setting is a narrow native input/configuration seam: F2 selects only, toggles folding, or dispatches the existing `OpenBlockViewer` action. It reuses the native viewer and does not add a second input loop or renderer. Explicit source-identity exceptions cover shared UI config, the shell settings writer, mouse dispatch, click selection, and their settings tests.

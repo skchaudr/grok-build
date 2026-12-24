@@ -62,9 +62,11 @@ use interactions::{handle_exit_plan_mode, handle_mcp_elicit};
 #[allow(unused_imports)]
 use mcp::*;
 use mcp::{
-    handle_mcp_elicit_complete, handle_mcp_init_progress, handle_mcp_server_status,
-    handle_mcp_servers_updated, handle_mcp_tools_changed, push_server_status_enabled,
+    handle_mcp_elicit_complete, handle_mcp_init_progress, handle_mcp_servers_updated,
+    handle_mcp_tools_changed,
 };
+#[cfg(feature = "stock-mcp")]
+use mcp::{handle_mcp_server_status, push_server_status_enabled};
 #[cfg(test)]
 use permissions::{
     MCP_ARGS_MAX_LINE_CHARS, MCP_ARGS_MAX_LINES, build_permission_display, mcp_args_lines,
@@ -112,8 +114,8 @@ use session_notification::{
 #[allow(unused_imports)]
 use settings::*;
 use settings::{
-    handle_announcements_update, handle_models_update, handle_sessions_changed,
-    handle_settings_update,
+    handle_announcements_update, handle_commands_update, handle_models_update,
+    handle_sessions_changed, handle_settings_update,
 };
 pub(crate) use subagent_activity::finalize_killed_subagent;
 #[cfg(test)]
@@ -734,6 +736,7 @@ fn handle_ext_notification(notif: &acp::ExtNotification, app: &mut AppView) -> b
         "x.ai/task_backgrounded" => handle_task_backgrounded(notif, app),
         "x.ai/task_completed" => handle_task_completed(notif, app),
         "x.ai/models/update" => handle_models_update(notif, app),
+        "x.ai/commands/update" => handle_commands_update(notif, app),
         "x.ai/settings/update" => handle_settings_update(notif, app),
         "x.ai/sessions/changed" => handle_sessions_changed(notif, app),
         "x.ai/queue/changed" => handle_queue_changed(notif, app),
@@ -749,13 +752,52 @@ fn handle_ext_notification(notif: &acp::ExtNotification, app: &mut AppView) -> b
         "x.ai/mcp/init_progress" => handle_mcp_init_progress(notif, app),
         "x.ai/session/setup" => handle_session_setup_phase(notif, app),
         "x.ai/mcp/tools_changed" | "x.ai/mcp_initialized" => handle_mcp_tools_changed(notif, app),
+        #[cfg(feature = "stock-mcp")]
         "x.ai/mcp/server_status" if push_server_status_enabled() => {
             handle_mcp_server_status(notif, app)
         }
         "x.ai/mcp/elicit_complete" => handle_mcp_elicit_complete(notif, app),
         "x.ai/mcp/servers_updated" => handle_mcp_servers_updated(notif, app),
         m if m.ends_with("claude/sdkMessage") => handle_claude_sdk_message(notif, app),
-        _ => pi_ui::handle(notif, app),
+        // A session owns its popup and editor. The app-level handlers also support the
+        // standalone welcome surface, where a Pi component may open before binding a session.
+        m if matches!(m,
+            "pi/ui/notify" | "pi/ui/compaction_summary" | "pi/ui/btw_history"
+            | "pi/ui/status" | "pi/ui/widget" | "pi/ui/title"
+            | "pi/ui/reset_extension_ui" | "pi/ui/editor_text" | "pi/ui/session_catalog"
+            | "pi/ui/cancel_interaction" | "pi/ui/plan_file" | "pi/ui/remote_tui"
+            | "pi/ui/shortcuts"
+        ) && (app.active_agent().is_some() || pi_ui_params(notif).is_some_and(|p| {
+            p.get("sessionId").or_else(|| p.get("session_id")).is_some_and(|v| v.is_string())
+        })) => pi_ui::handle(notif, app),
+        // Pi RPC extension UI is projected onto native Grok pager surfaces.
+        // info → SystemMessage scrollback (Pi showStatus / chat append);
+        // warning/error stay transient toasts.
+        "pi/ui/notify" => handle_pi_ui_notify(notif, app),
+        "pi/ui/compaction_summary" => handle_pi_ui_compaction_summary(notif, app),
+        "pi/ui/btw_history" => handle_pi_ui_btw_history(notif, app),
+        "pi/ui/status" => handle_pi_ui_status(notif, app),
+        // Mirrored `ctx.ui.setWorkingMessage()` text (RPC mode drops the call).
+        "pi/ui/working_message" => handle_pi_ui_working_message(notif, app),
+        "pi/ui/widget" => handle_pi_ui_widget(notif, app),
+        "pi/ui/title" => handle_pi_ui_title(notif, app),
+        "pi/ui/reset_extension_ui" => handle_pi_ui_reset_extension_ui(app),
+        "pi/ui/editor_text" => handle_pi_ui_editor_text(notif, app),
+        "pi/ui/session_catalog" => handle_pi_ui_session_catalog(notif, app),
+        "pi/ui/cancel_interaction" => handle_pi_ui_cancel_interaction(notif, app),
+        "pi/ui/plan_file" => handle_pi_ui_plan_file(notif, app),
+        // Experimental Remote TUI frame projection (PI_GROK_REMOTE_TUI=1 on Pi).
+        "pi/ui/remote_tui" => handle_pi_ui_remote_tui(notif, app),
+        "pi/ui/timeline" => {
+            pi_ui_params(notif).is_some_and(|params| super::timeline::handle_message(app, params))
+        }
+        // Extension shortcut registry sync from Pi.
+        "pi/ui/shortcuts" => handle_pi_ui_shortcuts(notif, app),
+        // Extensible `@` object-mention catalog published by TS extensions.
+        "pi/ui/mentions_catalog" => handle_pi_ui_mentions_catalog(notif, app),
+        // Atomic `@` mention chip insertion returned from a TS picker overlay.
+        "pi/ui/mention_insert" => handle_pi_ui_mention_insert(notif, app),
+        _ => false,
     }
 }
 
@@ -818,12 +860,499 @@ fn handle_review_ask_delta(notif: &acp::ExtNotification, app: &mut AppView) -> b
     false
 }
 
+fn handle_pi_ui_mentions_catalog(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Ok(catalog) =
+        serde_json::from_value::<crate::views::file_search::MentionCatalog>(params)
+    else {
+        return false;
+    };
+    app.mention_catalog = Some(catalog.clone());
+    app.welcome_prompt
+        .file_search
+        .set_mention_catalog(catalog.clone());
+    for agent in app.agents.values_mut() {
+        agent.prompt.file_search.set_mention_catalog(catalog.clone());
+    }
+    if let Some(dashboard) = app.dashboard.as_mut() {
+        dashboard
+            .dispatch
+            .file_search
+            .set_mention_catalog(catalog.clone());
+        dashboard.peek_reply.file_search.set_mention_catalog(catalog);
+    }
+    true
+}
+
+fn handle_pi_ui_mention_insert(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    if let Some(origin) = params.get("sessionId").or_else(|| params.get("session_id"))
+        .and_then(serde_json::Value::as_str)
+        && app.active_session_id() != Some(origin)
+    {
+        return false;
+    }
+    let Some(kind) = params.get("kind").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let Some(id) = params.get("id").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let title = params
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(id);
+    let insert_text = params
+        .get("insertText")
+        .or_else(|| params.get("insert_text"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    // TS `/resume` overlay returns the chosen session ID + CWD via this bridge
+    // so the Pager performs a full session load + transcript replay.
+    if kind == "resume" {
+        let session_cwd = if insert_text.trim().is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(insert_text.trim()))
+        };
+        let effects = crate::app::dispatch::dispatch(
+            crate::app::actions::Action::LoadSession(id.to_owned(), session_cwd, false),
+            app,
+        );
+        app.pending_effects.extend(effects);
+        return true;
+    }
+    if kind == "tree_navigate" {
+        let effects = crate::app::dispatch::dispatch(
+            crate::app::actions::Action::NavigateSessionTree {
+                entry_id: id.to_owned(),
+                summarize: title == "summarize",
+                custom_instructions: None,
+            },
+            app,
+        );
+        app.pending_effects.extend(effects);
+        return true;
+    }
+    if kind == "pi_config_mutate" {
+        let ActiveView::Agent(agent_id) = app.active_view else {
+            return false;
+        };
+        let Some(cwd) = app.agents.get(&agent_id).map(|a| a.session.cwd.clone()) else {
+            return false;
+        };
+        let result = serde_json::from_str::<serde_json::Value>(insert_text)
+            .map_err(anyhow::Error::from)
+            .and_then(|payload| {
+                let catalog = crate::pi_resource_config::PiResourceCatalog::load(cwd.clone())?;
+                let msg = catalog.apply_ui_mutation(&payload)?;
+                // Refresh snapshot so any subsequent open/reload sees persisted state.
+                if let Ok(reloaded) = crate::pi_resource_config::PiResourceCatalog::load(cwd) {
+                    let _ = reloaded.write_ui_snapshot_file();
+                }
+                Ok(msg)
+            });
+        match result {
+            Ok(msg) => app.show_toast(&msg),
+            Err(err) => app.show_toast(&format!("Pi config update failed: {err:#}")),
+        }
+        return true;
+    }
+    let ActiveView::Agent(agent_id) = app.active_view else {
+        return false;
+    };
+    let Some(agent) = app.agents.get_mut(&agent_id) else {
+        return false;
+    };
+    agent.prompt.insert_mention_chip(kind, id, title, insert_text);
+    true
+}
+
+fn handle_pi_ui_notify(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(message) = params.get("message").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let kind = params
+        .get("notifyType")
+        .or_else(|| params.get("kind"))
+        .and_then(serde_json::Value::as_str);
+    app.show_external_notification(message, kind);
+    true
+}
+
+fn handle_pi_ui_compaction_summary(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(summary) = params
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .filter(|summary| !summary.trim().is_empty())
+    else {
+        return false;
+    };
+    let target_id = params
+        .get("sessionId")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|session_id| {
+            app.agents.iter().find_map(|(id, agent)| {
+                agent
+                    .session
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|current| current.0.as_ref() == session_id)
+                    .then_some(*id)
+            })
+        })
+        .or_else(|| match app.active_view {
+            ActiveView::Agent(id) => Some(id),
+            _ => None,
+        });
+    let Some(agent) = target_id.and_then(|id| app.agents.get_mut(&id)) else {
+        return false;
+    };
+    agent.scrollback.push_block(RenderBlock::session_event(
+        SessionEvent::CompactionSummary {
+            summary: summary.to_string(),
+        },
+    ));
+    true
+}
+
+fn handle_pi_ui_btw_history(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    if params.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return false;
+    }
+    let source = params
+        .get("source")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("replay");
+    let entries = params
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let question = entry.get("question")?.as_str()?.to_owned();
+                    let answer = entry.get("answer")?.as_str()?.to_owned();
+                    if question.trim().is_empty() || answer.trim().is_empty() {
+                        return None;
+                    }
+                    Some((question, answer))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let session_id = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+
+    let agent = if let Some(session_id) = session_id.as_deref() {
+        let session_id = acp::SessionId::new(session_id);
+        let Some((matched, _is_active, agent)) = resolve_notif_agent(app, &session_id) else {
+            return false;
+        };
+        // BTW is a root-session surface; never project a root history into a
+        // child/subagent transcript that happens to share the Pager process.
+        if matches!(matched, SessionMatch::Child(_)) {
+            return false;
+        }
+        agent
+    } else {
+        let ActiveView::Agent(id) = app.active_view else {
+            return false;
+        };
+        let Some(agent) = app.agents.get_mut(&id) else {
+            return false;
+        };
+        agent
+    };
+
+    let mut added = 0;
+    for (question, answer) in &entries {
+        let already_visible = (0..agent.scrollback.len()).any(|index| {
+            let Some(entry) = agent.scrollback.entry(index) else {
+                return false;
+            };
+            let RenderBlock::Btw(block) = &entry.block else {
+                return false;
+            };
+            block.question.as_str() == question.as_str()
+                && block.content().text().as_str() == answer.as_str()
+        });
+        if already_visible {
+            continue;
+        }
+        agent
+            .scrollback
+            .push_block(RenderBlock::Btw(crate::scrollback::blocks::BtwBlock::new(
+                question.clone(),
+                answer.clone(),
+            )));
+        added += 1;
+    }
+
+    if source == "command" && added == 0 {
+        let message = if entries.is_empty() {
+            "No saved BTW history."
+        } else {
+            "BTW history is already visible."
+        };
+        agent.scrollback.push_block(RenderBlock::system(message));
+    }
+    true
+}
+
+fn handle_pi_ui_status(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(key) = params
+        .get("statusKey")
+        .or_else(|| params.get("key"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    let text = params
+        .get("statusText")
+        .or_else(|| params.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    app.set_external_status(key, text)
+}
+
+fn handle_pi_ui_widget(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(key) = params
+        .get("widgetKey")
+        .or_else(|| params.get("key"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    if key == "__pi_grok_remote_tui_layout__" {
+        let layout = params
+            .get("widgetLines")
+            .or_else(|| params.get("lines"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|lines| lines.first())
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| crate::app::app_view::RemoteTuiLayout::from_json(&value));
+        app.set_remote_tui_layout(layout);
+        return true;
+    }
+    if key == "__pi_grok_remote_tui_image__" {
+        let image = params
+            .get("widgetLines")
+            .or_else(|| params.get("lines"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|lines| lines.first())
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| crate::app::app_view::RemoteTuiImageOverlay::from_json(&value));
+        app.set_remote_tui_image(image);
+        return true;
+    }
+    let lines = match params.get("widgetLines").or_else(|| params.get("lines")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(values)) => Some(
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ),
+        Some(_) => return false,
+    };
+    let placement = match params
+        .get("widgetPlacement")
+        .or_else(|| params.get("placement"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("belowEditor") => crate::app::app_view::ExternalWidgetPlacement::BelowEditor,
+        _ => crate::app::app_view::ExternalWidgetPlacement::AboveEditor,
+    };
+    app.set_external_widget(key, lines, placement)
+}
+
+fn handle_pi_ui_title(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(title) = params.get("title").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    super::set_terminal_title(title);
+    // Bootstrap/rename session metadata is durable and owns the prompt-border
+    // title. An extension's `ctx.ui.setTitle()` is temporary terminal UI and
+    // must be undone by Pi's reload reset without renaming the session.
+    if params.get("source").and_then(serde_json::Value::as_str) != Some("extension") {
+        app.set_external_session_title(title);
+    }
+    true
+}
+
+fn handle_pi_ui_reset_extension_ui(app: &mut AppView) -> bool {
+    app.timeline_host = None;
+    let Some(session_title) = app.reset_external_extension_ui() else {
+        return false;
+    };
+    super::set_terminal_title(&session_title);
+    true
+}
+
+fn handle_pi_ui_editor_text(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(text) = params
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    app.set_external_editor_text(text)
+}
+
+fn handle_pi_ui_cancel_interaction(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(tool_call_id) = params
+        .get("toolCallId")
+        .or_else(|| params.get("tool_call_id"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    app.dismiss_external_interaction(tool_call_id)
+}
+
+fn handle_pi_ui_plan_file(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(plan_path) = params
+        .get("planFilePath")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    // Route to the active agent (same pattern as other pi/ui/* handlers).
+    let ActiveView::Agent(id) = app.active_view else {
+        return false;
+    };
+    if let Some(agent) = app.agents.get_mut(&id) {
+        agent.pi_plan_file_path = Some(std::path::PathBuf::from(plan_path));
+    }
+    true
+}
+
+fn handle_pi_ui_remote_tui(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let op = params
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let id = params
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let title = params
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let lines = match params.get("lines") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(values)) => Some(
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        ),
+        Some(_) => None,
+    };
+    app.apply_remote_tui(op, id, lines, title)
+}
+
+fn handle_pi_ui_shortcuts(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let Some(shortcuts_arr) = params
+        .get("shortcuts")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    let shortcuts: Vec<crate::app::extension_shortcuts::ExtensionShortcut> = shortcuts_arr
+        .iter()
+        .filter_map(|v| {
+            Some(crate::app::extension_shortcuts::ExtensionShortcut {
+                key: v.get("key")?.as_str()?.to_string(),
+                description: v
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                extension: v
+                    .get("extension")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                enabled: v.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true),
+                remapped_to: v
+                    .get("remappedTo")
+                    .and_then(|r| r.as_str())
+                    .map(|s| s.to_string()),
+            })
+        })
+        .collect();
+    app.external_ui.extension_shortcuts.set_shortcuts(shortcuts);
+    true
+}
+
 fn pi_ui_params(notif: &acp::ExtNotification) -> Option<serde_json::Value> {
     serde_json::from_str(notif.params.get())
         .map_err(|error| {
             tracing::warn!(method = %notif.method, %error, "invalid Pi UI notification payload");
         })
         .ok()
+}
+
+fn handle_pi_ui_working_message(notif: &acp::ExtNotification, app: &mut AppView) -> bool {
+    let Some(params) = pi_ui_params(notif) else {
+        return false;
+    };
+    let text = params
+        .get("text")
+        .or_else(|| params.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    app.set_external_working_message(text)
 }
 
 pub(super) fn handle_pi_ui_session_catalog(notif: &acp::ExtNotification, app: &mut AppView) -> bool {

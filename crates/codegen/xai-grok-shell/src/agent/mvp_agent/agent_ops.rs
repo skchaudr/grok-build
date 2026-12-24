@@ -183,15 +183,18 @@ impl MvpAgent {
                 }
             })
     }
+    #[cfg(feature = "stock-mcp")]
     fn has_managed_mcp_auth(&self) -> bool {
         self.auth_manager
             .current_or_expired()
             .is_some_and(|a| a.is_managed_mcp_eligible())
     }
+    #[cfg(feature = "stock-mcp")]
     fn can_fetch_managed_mcp_gateway_tools(&self) -> bool {
         self.cfg.borrow().managed_mcp_gateway_tools_enabled
             && self.has_managed_mcp_auth()
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn get_managed_mcp_gateway_tool_catalog(
         &self,
     ) -> Option<crate::session::managed_mcp::GatewayToolCatalog> {
@@ -214,11 +217,13 @@ impl MvpAgent {
             )
             .await
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) fn managed_mcp_cache(
         &self,
     ) -> &crate::session::managed_mcp::ManagedMcpStateHandle {
         &self.managed_mcp_cache
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) fn disable_managed_gateway_tools_and_refresh_sessions(&self) {
         self.disable_managed_gateway_tools_and_refresh_sessions_with_txs({
             let mut txs = Vec::new();
@@ -229,6 +234,7 @@ impl MvpAgent {
             txs
         });
     }
+    #[cfg(feature = "stock-mcp")]
     fn disable_managed_gateway_tools_and_refresh_sessions_with_txs(
         &self,
         session_txs: Vec<tokio::sync::mpsc::UnboundedSender<SessionCommand>>,
@@ -241,6 +247,7 @@ impl MvpAgent {
             }
         });
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) fn spawn_managed_gateway_tool_catalog_fetch(&self) {
         let session_txs = self.resident_cmd_txs();
         if !self.can_fetch_managed_mcp_gateway_tools() {
@@ -283,6 +290,7 @@ impl MvpAgent {
     /// Rebuild `search_tool` in every live session after a fresh gateway tool catalog committed.
     /// Gateway tools live in the agent-level catalog, not per-session `McpServers`.
     /// Callers skip on a failed refetch so the last-good index stays.
+    #[cfg(feature = "stock-mcp")]
     pub(crate) fn refresh_mcp_search_index_in_sessions(&self) {
         let session_txs = self.resident_cmd_txs();
         for tx in session_txs {
@@ -292,6 +300,7 @@ impl MvpAgent {
     /// `mcp/list` catalog fetch: optional cache bust, then gateway list, then fan `RefreshMcpSearchIndex` only when a fresh catalog commits.
     /// Gateway off (or no eligible auth) goes through [`Self::get_managed_mcp_gateway_tool_catalog`].
     /// That path disables the cache the same way initialize does.
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn fetch_gateway_catalog_for_mcp_list(
         &self,
         cache: bool,
@@ -325,6 +334,7 @@ impl MvpAgent {
     /// Resolve folder trust and load launch-dir MCP configs after `initialize` returns.
     /// The walks are synchronous and expensive in large monorepos.
     /// They must not block the ACP response (grok-desktop sends `initialize` immediately).
+    #[cfg(feature = "stock-mcp")]
     pub(super) fn spawn_initialize_launch_mcp_setup(&self) {
         let cwd = self.launch_cwd.clone();
         let compat = self.cfg.borrow().compat_resolved;
@@ -360,6 +370,7 @@ impl MvpAgent {
                 .await;
         });
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) fn agent_mcp_state(
         &self,
     ) -> std::sync::Arc<tokio::sync::Mutex<crate::session::mcp_servers::McpState>> {
@@ -2447,6 +2458,7 @@ impl MvpAgent {
             restore_code,
             session_registry_local,
             managed_mcp_cache: Default::default(),
+            #[cfg(feature = "stock-mcp")]
             agent_mcp_state: std::sync::Arc::new(
                 tokio::sync::Mutex::new(
                     crate::session::mcp_servers::McpState::new(vec![]),
@@ -3412,7 +3424,7 @@ impl MvpAgent {
         let supports_effort = self
             .models_manager
             .model_supports_reasoning_effort(model_id.0.as_ref());
-        let effort_options: Vec<ReasoningEffortOption> = if supports_effort {
+        let mut effort_options: Vec<ReasoningEffortOption> = if supports_effort {
             let options = self
                 .models_manager
                 .model_reasoning_efforts(model_id.0.as_ref());
@@ -3424,6 +3436,8 @@ impl MvpAgent {
         } else {
             Vec::new()
         };
+        // Selection rows read highest → lowest, matching the pager's effort menu.
+        effort_options.sort_by(|a, b| b.value.cmp(&a.value));
         let current_effort = if supports_effort {
             session_id
                 .and_then(|sid| self.resident_handle(sid).map(|h| h.reasoning_effort))
@@ -3900,9 +3914,9 @@ impl MvpAgent {
             auth_manager: self.auth_manager.clone(),
         })
     }
-    /// Resolve the agent definition for a session. Priority (highest to lowest): Model `agent_type` if it names a strict harness (codex, …). `acp_agent_profile` from ACP `_meta.agentProfile` (remote clients).
-    /// `agent_profile_path` from CLI `--agent-profile`. `agent_config` from config.toml `[agent]`. `GROK_AGENT` env var. Built-in default agent. `GROK_AGENT` and an explicit `[agent] name` bypass step 1.
-    /// Strict-harness classification is structural; see [`xai_grok_agent::config::is_strict_harness_agent_type`]. Harness inheritance for a profile that pins its own model is applied by the caller via [`inherited_harness_template`], not here.
+/// Resolve the agent definition for a session. Priority (highest to lowest): Model `agent_type` if it names a strict harness (codex, …). `acp_agent_profile` from ACP `_meta.agentProfile` (remote clients).
+/// `agent_profile_path` from CLI `--agent-profile`. `agent_config` from config.toml `[agent]`. `GROK_AGENT` env var. Built-in default agent. `GROK_AGENT` and an explicit `[agent] name` bypass step 1.
+/// Strict-harness classification is structural; see [`xai_grok_agent::config::is_strict_harness_agent_type`]. Harness inheritance for a profile that pins its own model is applied by the caller via [`inherited_harness_template`], not here.
     pub fn resolve_agent_definition(
         cwd: &std::path::Path,
         agent_profile_path: Option<&std::path::Path>,
@@ -3910,128 +3924,13 @@ impl MvpAgent {
         acp_agent_profile: Option<xai_grok_agent::AgentDefinition>,
         model_agent_type: Option<&str>,
     ) -> xai_grok_agent::AgentDefinition {
-        use xai_grok_agent::AgentDefinition;
-        let grok_agent_env_set = std::env::var("GROK_AGENT")
-            .ok()
-            .is_some_and(|s| !s.trim().is_empty());
-        let config_agent_explicitly_set = agent_config.name.is_some();
-        let model_requires_strict_harness = model_agent_type
-            .is_some_and(xai_grok_agent::config::is_strict_harness_agent_type);
-        if !grok_agent_env_set && !config_agent_explicitly_set
-            && model_requires_strict_harness && let Some(required) = model_agent_type
-            && let Some(def) = xai_grok_agent::discovery::by_name_in_cwd(required, cwd)
-        {
-            tracing::info!(
-                agent_name = %def.name,
-                "Using agent definition from model agent_type"
-            );
-            return def;
-        }
-        if let Some(def) = acp_agent_profile {
-            tracing::info!(
-                agent_name = %def.name,
-                "Using agent profile from ACP _meta.agentProfile"
-            );
-            return def;
-        }
-        if let Some(path) = agent_profile_path {
-            match AgentDefinition::from_file(path) {
-                Ok(def) => return def,
-                Err(e) => {
-                    tracing::error!(
-                        path = %path.display(),
-                        error = %e,
-                        "Failed to load agent profile from --agent-profile path"
-                    );
-                    eprintln!(
-                        "error: failed to load agent profile '{}': {}",
-                        path.display(),
-                        e
-                    );
-                    crate::instrumentation::finalize_and_exit(1);
-                }
-            }
-        }
-        if let Some(ref path) = agent_config.definition {
-            match AgentDefinition::from_file(path) {
-                Ok(def) => {
-                    tracing::info!(
-                        agent_name = %def.name,
-                        path = %path.display(),
-                        "Using agent definition from config.toml [agent] definition"
-                    );
-                    return def;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %e,
-                        "Failed to load agent definition from config.toml [agent] definition, \
-                         falling through to next source"
-                    );
-                }
-            }
-        }
-        if let Some(ref name) = agent_config.name {
-            tracing::info!(
-                agent_name = %name,
-                "Resolving agent definition from config.toml [agent] name"
-            );
-            if let Some(def) = xai_grok_agent::discovery::by_name_in_cwd(name, cwd) {
-                return def;
-            }
-            tracing::warn!(
-                agent_name = %name,
-                "Agent '{}' not found via discovery, falling through to next source",
-                name
-            );
-        }
-        let agent_name = std::env::var("GROK_AGENT").ok();
-        let resolved = match agent_name.as_deref() {
-            Some("browser-use") | Some("browser_use") => AgentDefinition::browser_use(),
-            Some("grok-build-concise") | Some("grok_build_concise") => {
-                AgentDefinition::grok_build_concise()
-            }
-            Some(path) if std::path::Path::new(path).is_absolute() => {
-                match AgentDefinition::from_file(path) {
-                    Ok(def) => def,
-                    Err(e) => {
-                        tracing::warn!(
-                            path = path,
-                            error = %e,
-                            "Failed to load agent definition from file, falling back to default"
-                        );
-                        AgentDefinition::grok_build_plan()
-                    }
-                }
-            }
-            Some(name) => {
-                xai_grok_agent::discovery::by_name_in_cwd(name, cwd)
-                    .unwrap_or_else(AgentDefinition::grok_build_plan)
-            }
-            None => AgentDefinition::grok_build_plan(),
-        };
-        if !grok_agent_env_set && !config_agent_explicitly_set
-            && model_requires_strict_harness && let Some(required) = model_agent_type
-            && resolved.name != required
-        {
-            tracing::info!(
-                resolved_agent = %resolved.name,
-                model_agent_type = %required,
-                "resolve_agent_definition: model requires different agent, re-resolving"
-            );
-            if let Some(def) = xai_grok_agent::discovery::by_name_in_cwd(required, cwd) {
-                return def;
-            }
-            tracing::warn!(
-                model_agent_type = %required,
-                fallback_agent = %resolved.name,
-                "resolve_agent_definition: model agent_type '{}' not found via discovery, \
-                 keeping chain-resolved agent",
-                required,
-            );
-        }
-        resolved
+        crate::agent::config::resolve_agent_definition(
+            cwd,
+            agent_profile_path,
+            agent_config,
+            acp_agent_profile,
+            model_agent_type,
+        )
     }
     /// Whether the requesting client will draw a status row.
     /// Session `_meta` first, for the same reason as [`Self::resolve_client_io_caps`].
@@ -4618,23 +4517,30 @@ impl MvpAgent {
                     "LSP tools enabled, but no language servers are configured"
                 );
             } else {
-                use xai_grok_tools::implementations::lsp::{
-                    LspBackend, LspBackendAdapter, LspManager,
-                };
-                let mgr = std::sync::Arc::new(
-                    tokio::sync::Mutex::new(
-                        LspManager::new(
-                                servers,
-                                tool_ctx.cwd.as_path().to_path_buf(),
-                                true,
-                                xai_grok_tools::notification::ToolNotificationHandle::noop(),
-                            )
-                            .with_process_scope(tool_ctx.process_scope.clone()),
-                    ),
-                );
-                let adapter = std::sync::Arc::new(LspBackendAdapter::new(mgr));
-                adapter.ensure_started_background();
-                tool_ctx.lsp = Some(adapter as std::sync::Arc<dyn LspBackend>);
+                #[cfg(feature = "stock-lsp")]
+                {
+                    use xai_grok_tools::implementations::lsp::{
+                        LspBackend, LspBackendAdapter, LspManager,
+                    };
+                    let mgr = std::sync::Arc::new(
+                        tokio::sync::Mutex::new(
+                            LspManager::new(
+                                    servers,
+                                    tool_ctx.cwd.as_path().to_path_buf(),
+                                    true,
+                                    xai_grok_tools::notification::ToolNotificationHandle::noop(),
+                                )
+                                .with_process_scope(tool_ctx.process_scope.clone()),
+                        ),
+                    );
+                    let adapter = std::sync::Arc::new(LspBackendAdapter::new(mgr));
+                    adapter.ensure_started_background();
+                    tool_ctx.lsp = Some(adapter as std::sync::Arc<dyn LspBackend>);
+                }
+                #[cfg(not(feature = "stock-lsp"))]
+                {
+                    let _ = servers;
+                }
             }
         }
         let inference_idle_timeout_secs = {
@@ -4771,7 +4677,7 @@ impl MvpAgent {
                 client_version: sampling_config.client_version.clone(),
             };
             let attribution_callback: Option<
-                xai_grok_sampler::SharedAttributionCallback,
+                xai_grok_sampling_types::SharedAttributionCallback,
             > = Some(
                 xai_grok_login::attribution::ShellAttribution::new(
                     self.auth_manager.clone(),
@@ -4839,9 +4745,10 @@ impl MvpAgent {
                     reasoning_effort: reasoning_effort_to_persist,
                     context_window: None,
                 });
-            let acp_mcp_servers = crate::session::acp_mcp::parse_acp_mcp_servers(
-                session_meta,
-            );
+            #[cfg(feature = "stock-mcp")]
+            let acp_mcp_servers = crate::session::acp_mcp::parse_acp_mcp_servers(session_meta);
+            #[cfg(not(feature = "stock-mcp"))]
+            let acp_mcp_servers = Vec::new();
             let git_head_changed = init
                 .client_capabilities
                 .meta
@@ -4874,6 +4781,7 @@ impl MvpAgent {
                     mcp_servers,
                     initial_client_mcp_servers,
                     mcp_meta_config_map,
+                    #[cfg(feature = "stock-mcp")]
                     None,
                     acp_mcp_servers,
                     support_permission,
@@ -5172,6 +5080,7 @@ impl MvpAgent {
         if is_headless {
             self.session_registry.mark_headless(&session_info.id);
         }
+        #[cfg(feature = "stock-mcp")]
         self.spawn_managed_gateway_tool_catalog_fetch();
         let cwd_for_maintenance = session_info.cwd.clone();
         tokio::spawn(async move {

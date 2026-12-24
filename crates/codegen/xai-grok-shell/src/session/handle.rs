@@ -28,26 +28,12 @@ pub(crate) enum SessionLiveState {
     /// A load or resume is building the actor.
     Attaching,
 }
-/// `_meta` key carrying the persistent-memory implementation pinned at session spawn.
-pub const MEMORY_MODE_META_KEY: &str = "x.ai/memoryMode";
 /// Everything the `session/new` reply reads from session state; built before the actor task starts so the reply cannot wait on it.
 #[derive(Clone)]
 pub struct SpawnSnapshot {
     pub applied_tool_overrides: Option<xai_grok_sampling_types::ToolOverrides>,
     /// Persistent-memory implementation pinned when the session was spawned.
     pub memory_mode: Option<crate::config::MemoryMode>,
-}
-pub(crate) struct WorkGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-impl WorkGuard {
-    pub(crate) fn new(active_work: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
-        active_work.fetch_add(1, std::sync::atomic::Ordering::Release);
-        Self(active_work)
-    }
-}
-impl Drop for WorkGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
-    }
 }
 #[derive(Clone)]
 pub struct SessionHandle {
@@ -134,7 +120,7 @@ pub struct SessionHandle {
     /// The parent SessionActor's live `Auth401AttributionCallback` (if any).
     /// Exposed on the handle so `MvpAgent::build_subagent_spawn_context` can copy it into the spawn context.
     /// Subagents then inherit the parent's callback rather than getting a fresh one, preserving the parent's session_id on the child's emits.
-    pub attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback>,
+    pub attribution_callback: Option<xai_grok_sampling_types::SharedAttributionCallback>,
     /// The agent definition name for this session.
     pub agent_name: String,
     pub managed_mcp_proxy_base_url: String,
@@ -448,6 +434,7 @@ impl SessionHandle {
         rx.await.ok().flatten()
     }
     /// Snapshot the session's live MCP client pool for subagent inheritance.
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn snapshot_mcp_pool(
         &self,
     ) -> Option<crate::session::mcp_servers::SharedMcpPool> {
@@ -554,6 +541,7 @@ impl SessionHandle {
     pub(crate) fn set_client_hooks(&self, hooks: crate::extensions::hooks::ClientHooks) {
         let _ = self.cmd_tx.send(SessionCommand::SetClientHooks { hooks });
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn get_mcp_status(&self) -> crate::extensions::mcp::McpStatusSnapshot {
         let (tx, rx) = oneshot::channel();
         if self
@@ -565,6 +553,7 @@ impl SessionHandle {
         }
         rx.await.unwrap_or_default()
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn toggle_mcp_server(
         &self,
         server_name: String,
@@ -587,6 +576,7 @@ impl SessionHandle {
         rx.await
             .map_err(|_| agent_client_protocol::Error::internal_error().data("session closed"))?
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn toggle_mcp_tool(
         &self,
         server_name: String,
@@ -596,6 +586,7 @@ impl SessionHandle {
         self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, false)
             .await
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn toggle_managed_gateway_tool(
         &self,
         server_name: String,
@@ -605,6 +596,7 @@ impl SessionHandle {
         self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, true)
             .await
     }
+    #[cfg(feature = "stock-mcp")]
     async fn toggle_mcp_tool_with_source(
         &self,
         server_name: String,
@@ -629,6 +621,7 @@ impl SessionHandle {
         rx.await
             .map_err(|_| agent_client_protocol::Error::internal_error().data("session closed"))?
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn managed_gateway_disabled_tool_names(
         &self,
     ) -> HashMap<String, HashSet<String>> {
@@ -642,6 +635,7 @@ impl SessionHandle {
         }
         rx.await.unwrap_or_default()
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn retry_auth_required_servers(&self) {
         let (tx, rx) = oneshot::channel();
         if self
@@ -653,6 +647,7 @@ impl SessionHandle {
         }
         let _ = rx.await;
     }
+    #[cfg(feature = "stock-mcp")]
     pub async fn call_mcp_tool(
         &self,
         server_name: String,
@@ -677,6 +672,7 @@ impl SessionHandle {
         rx.await
             .unwrap_or_else(|_| Err("session closed".to_string()))
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn read_mcp_resource(
         &self,
         server_name: String,
@@ -697,6 +693,7 @@ impl SessionHandle {
         rx.await
             .unwrap_or_else(|_| Err("session closed".to_string()))
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn mcp_auth_status(&self) -> Vec<crate::extensions::mcp::McpAuthStatusEntry> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -708,6 +705,7 @@ impl SessionHandle {
         }
         rx.await.unwrap_or_default()
     }
+    #[cfg(feature = "stock-mcp")]
     pub(crate) async fn mcp_auth_trigger(&self, server_name: String) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         if self

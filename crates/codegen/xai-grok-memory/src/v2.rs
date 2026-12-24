@@ -9,8 +9,8 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
-use xai_grok_tools::util::truncate_str;
 use xai_sqlite_journal::JournalMode;
+use xai_tool_types::text::truncate_str;
 
 use crate::v2_topic_reads::{compare_observations_newest_first, compare_topics_by_use};
 

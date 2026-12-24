@@ -20,7 +20,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{TerminalName, terminal_context};
+use super::{MultiplexerKind, TerminalName, terminal_context};
 
 // -------------------------------------------------------------------------
 // Graphics protocol detection
@@ -78,8 +78,34 @@ pub fn detect_graphics_protocol() -> GraphicsProtocol {
         if ctx.graphics_protocol_skip_reason().is_some() {
             return GraphicsProtocol::None;
         }
-        protocol_for_brand(ctx.brand, cfg!(target_os = "windows"))
+        protocol_for_brand_and_mux(
+            ctx.brand,
+            ctx.multiplexer,
+            cfg!(target_os = "windows"),
+        )
     })
+}
+
+/// Graphics protocol for a detected terminal brand, taking the multiplexer into account.
+///
+/// Herdr overwrites TERM_PROGRAM with "herdr", so the outer terminal brand cannot be
+/// detected and resolves to Unknown, which has no graphics protocol. Herdr itself parses
+/// Kitty graphics sequences emitted in a pane and forwards them to a compatible outer
+/// terminal, so treat herdr as Kitty-capable. Outer terminals that cannot render them
+/// (tmux, iTerm2) drop the sequence inside herdr, which is the same visible result as
+/// sending nothing.
+pub(crate) fn protocol_for_brand_and_mux(
+    brand: TerminalName,
+    multiplexer: MultiplexerKind,
+    is_windows: bool,
+) -> GraphicsProtocol {
+    if is_windows {
+        return GraphicsProtocol::None;
+    }
+    if multiplexer == MultiplexerKind::Herdr && brand == TerminalName::Unknown {
+        return GraphicsProtocol::Kitty;
+    }
+    protocol_for_brand(brand, is_windows)
 }
 
 /// Narrower than Kitty graphics support. Warp accepts some escapes but not the placement/scrollback model, leaving stale pixels.
@@ -88,11 +114,12 @@ pub fn scrollback_inline_overlay_active() -> bool {
     if INLINE_OVERLAY_FORCE_OFF.load(Ordering::Relaxed) {
         return false;
     }
-    let protocol = detect_graphics_protocol();
+    let protocol = prompt_preview_graphics_protocol();
     if test_protocol_override_active() {
-        return protocol == GraphicsProtocol::Kitty;
+        return matches!(protocol, GraphicsProtocol::Kitty | GraphicsProtocol::ITerm2);
     }
-    scrollback_inline_overlay_active_for_brand(protocol, terminal_context().brand)
+    let ctx = terminal_context();
+    scrollback_inline_overlay_active_for_brand(protocol, ctx.brand, ctx.multiplexer)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -109,13 +136,17 @@ fn test_protocol_override_active() -> bool {
 fn scrollback_inline_overlay_active_for_brand(
     protocol: GraphicsProtocol,
     brand: TerminalName,
+    multiplexer: MultiplexerKind,
 ) -> bool {
+    if protocol == GraphicsProtocol::Kitty && multiplexer == MultiplexerKind::Herdr {
+        return true;
+    }
     matches!(
         (protocol, brand),
         (
             GraphicsProtocol::Kitty,
             TerminalName::Kitty | TerminalName::Ghostty | TerminalName::WezTerm
-        )
+        ) | (GraphicsProtocol::ITerm2, TerminalName::Iterm2)
     )
 }
 
@@ -315,7 +346,7 @@ fn convert_via_sips(image_data: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn prepare_overlay_image_bytes(image_data: &[u8]) -> Option<Vec<u8>> {
-    match detect_graphics_protocol() {
+    match prompt_preview_graphics_protocol() {
         GraphicsProtocol::Kitty => prepare_kitty_overlay_image_bytes(image_data),
         GraphicsProtocol::ITerm2 => Some(image_data.to_vec()),
         GraphicsProtocol::None => None,
@@ -424,13 +455,12 @@ pub fn clear_kitty_image(image_id: u32) -> String {
 // iTerm2 inline images protocol
 // -------------------------------------------------------------------------
 
+/// Bare width/height numbers are cell counts in the iTerm2 protocol.
 /// `preserveAspectRatio=0`: callers already sized the rect. Re-preserving against real cell geometry letterboxes blank bands.
 pub fn render_iterm2_image(image_data: &[u8], cols: u16, rows: u16) -> String {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(image_data);
-    format!(
-        "\x1b]1337;File=inline=1;width={cols}cells;height={rows}cells;preserveAspectRatio=0:{b64}\x07",
-    )
+    format!("\x1b]1337;File=inline=1;width={cols};height={rows};preserveAspectRatio=0:{b64}\x07",)
 }
 
 // -------------------------------------------------------------------------
@@ -477,7 +507,7 @@ pub(super) fn build_overlay_image_escapes_for_protocol(
 /// Kitty: uploads with the given `image_id`.
 /// iTerm2: no-op; the data is sent with each placement instead.
 pub fn transmit_inline_image(image_data: &[u8], image_id: u32) -> Option<String> {
-    match detect_graphics_protocol() {
+    match prompt_preview_graphics_protocol() {
         GraphicsProtocol::Kitty => {
             let format = kitty_format_from_bytes(image_data)?;
             Some(transmit_kitty_image(image_data, format, image_id))
@@ -501,7 +531,7 @@ pub fn place_inline_image(
     image_id: u32,
     emit_iterm_data: bool,
 ) -> Option<String> {
-    let protocol = detect_graphics_protocol();
+    let protocol = prompt_preview_graphics_protocol();
     if protocol == GraphicsProtocol::None {
         return None;
     }
@@ -513,9 +543,9 @@ pub fn place_inline_image(
     let img_y = area.y;
 
     let mut esc = String::new();
-    esc.push_str(&format!("\x1b[{};{}H", img_y + 1, img_x + 1));
     match protocol {
         GraphicsProtocol::Kitty => {
+            esc.push_str(&format!("\x1b[{};{}H", img_y + 1, img_x + 1));
             let visible_rows = area.height.min(fit_rows);
             if top_crop_rows > 0 || visible_rows < fit_rows {
                 let src_y = if fit_rows > 0 {
@@ -544,7 +574,18 @@ pub fn place_inline_image(
         }
         GraphicsProtocol::ITerm2 => {
             if emit_iterm_data {
-                esc.push_str(&render_iterm2_image(image_data, fit_cols, area.height));
+                let (cols, rows) = if top_crop_rows > 0 || area.height < fit_rows {
+                    fit_image_to_cells(img_w, img_h, area.width, area.height)
+                } else {
+                    (fit_cols, fit_rows)
+                };
+                let iterm_x = area.x + area.width.saturating_sub(cols) / 2;
+                // OSC 1337 advances the cursor past the image; save/restore it (DECSC/DECRC)
+                // so ratatui's parked prompt caret is preserved.
+                esc.push_str("\x1b7");
+                esc.push_str(&format!("\x1b[{};{}H", img_y + 1, iterm_x + 1));
+                esc.push_str(&render_iterm2_image(image_data, cols, rows));
+                esc.push_str("\x1b8");
             }
         }
         GraphicsProtocol::None => unreachable!(),

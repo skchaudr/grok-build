@@ -282,7 +282,11 @@ impl ScrollbackState {
             let mode_before = entry.display_mode;
             mutate(entry);
             grew = display_rank(entry.display_mode) > display_rank(mode_before);
-            if respect_manual_folds {
+            let codemode_manual_override = matches!(
+                &entry.block,
+                RenderBlock::ToolCall(ToolCallBlock::Codemode(_))
+            );
+            if respect_manual_folds || codemode_manual_override {
                 entry.display_mode_pinned = true;
                 tracing::debug!(
                     entry_id = id.value(),
@@ -307,9 +311,6 @@ impl ScrollbackState {
     /// expansion keyed on the flipped entry or a former anchor onto the run's CURRENT first entry. The group then stays
     /// expanded across member open/close instead of snapping into a fresh collapsed fold.
     pub(super) fn rekey_verb_group_expansion(&mut self, i: usize) {
-        if !crate::appearance::cache::load_group_tool_verbs() {
-            return;
-        }
         let show_thinking = crate::appearance::cache::load_show_thinking_blocks();
         // The run `i` belongs to after the flip: `i` itself when it (re)joined, else the run past the transparent entries it opened out of
         // Hitting a `Break` means there is no adjacent run to migrate

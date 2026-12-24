@@ -215,6 +215,7 @@ mod tests {
             total_bytes: output.len(),
             output_delta: None,
             was_bare_echo: false,
+            shell_trace: None,
         }
     }
 

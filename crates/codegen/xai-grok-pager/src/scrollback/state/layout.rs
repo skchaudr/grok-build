@@ -979,8 +979,10 @@ impl ScrollbackState {
             .iter()
             .map(|e| e.height as usize + e.gap_after as usize)
             .sum();
-        self.pin_reserve_pad = self.pin_reserve_pad_rows(total);
-        self.total_height = total.saturating_add(self.pin_reserve_pad);
+        self.thinking_hold_pad = self.thinking_hold_pad_rows(total);
+        let held_total = total.saturating_add(self.thinking_hold_pad);
+        self.pin_reserve_pad = self.pin_reserve_pad_rows(held_total);
+        self.total_height = held_total.saturating_add(self.pin_reserve_pad);
     }
 
     /// Update heights for dirty entries only.
@@ -1465,9 +1467,6 @@ impl ScrollbackState {
     /// The broader dense-group run would leak across separators like Edit. Post-layout queries go through
     /// [`Self::verb_group_span_range`] instead.
     pub(super) fn verb_group_range_of(&self, idx: usize) -> Option<Range<usize>> {
-        if !crate::appearance::cache::load_group_tool_verbs() {
-            return None;
-        }
         let show_thinking = crate::appearance::cache::load_show_thinking_blocks();
         // An unclaimable `idx` has no range, even when its neighbors form a run
         let (_, entry) = self.entries.get_index(idx)?;

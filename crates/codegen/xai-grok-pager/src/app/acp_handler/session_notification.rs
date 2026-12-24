@@ -779,6 +779,12 @@ pub(super) fn handle_session_notification_with_origin(
                     is_background,
                 );
                 let entry_id = agent.scrollback.push_block(RenderBlock::Subagent(block));
+                if let Some(call_id) = session_notif.meta.as_ref()
+                    .and_then(|meta| meta.get("timelineSpawnCallId"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    agent.scrollback.set_timeline_spawn_anchor(call_id, entry_id);
+                }
                 agent.scrollback.set_last_running(true);
                 if let Some(info) = agent.subagent_sessions.get_mut(&child_session_id) {
                     info.attempt.scrollback_entry_id = Some(entry_id);
@@ -1335,6 +1341,11 @@ pub(super) fn handle_session_notification_with_origin(
             planning,
             ..
         } => {
+            let tree_restored = last_event.as_deref() == Some("goal_tree_restored");
+            if tree_restored {
+                // The selected branch supersedes the previous branch's tombstone.
+                agent.last_cleared_goal_id = None;
+            }
             let new_status = GoalDisplayStatus::parse(&status);
             let just_completed = new_status == GoalDisplayStatus::Complete
                 && agent
@@ -1342,10 +1353,22 @@ pub(super) fn handle_session_notification_with_origin(
                     .as_ref()
                     .is_none_or(|g| g.status != GoalDisplayStatus::Complete);
             if status == "cleared" {
+                // An in-flight clear from an older execution generation must
+                // not remove a newer goal created/restored with a different ID.
+                if !tree_restored
+                    && !goal_id.is_empty()
+                    && agent
+                        .goal_state
+                        .as_ref()
+                        .is_some_and(|g| g.goal_id != goal_id)
+                {
+                    return false;
+                }
                 if let Some(g) = agent.goal_state.take() {
                     agent.last_cleared_goal_id = Some(g.goal_id);
                 }
                 agent.show_goal_detail = false;
+                agent.goal_workspace.clear();
                 true
             } else if agent.last_cleared_goal_id.as_deref() == Some(goal_id.as_str()) {
                 false
@@ -1404,6 +1427,9 @@ pub(super) fn handle_session_notification_with_origin(
                     received_at: std::time::Instant::now(),
                     elapsed_floor_ms,
                 });
+                if let Some(ref current) = agent.goal_state {
+                    agent.goal_workspace.record_update(current);
+                }
                 true
             }
         }
@@ -1901,6 +1927,12 @@ fn handle_nested_subagent_lifecycle(
                     is_background,
                 );
                 let entry_id = parent.scrollback.push_block(RenderBlock::Subagent(block));
+                if let Some(call_id) = meta
+                    .and_then(|meta| meta.get("timelineSpawnCallId"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    parent.scrollback.set_timeline_spawn_anchor(call_id, entry_id);
+                }
                 parent.scrollback.set_last_running(true);
                 if let Some(info) = parent.subagent_sessions.get_mut(&child_session_id) {
                     info.attempt.scrollback_entry_id = Some(entry_id);

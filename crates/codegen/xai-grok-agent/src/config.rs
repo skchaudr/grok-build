@@ -7,10 +7,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use strum::{AsRefStr, Display, EnumIter, EnumString, IntoStaticStr};
+pub use xai_grok_config::agent_scope::AgentScope;
+#[cfg(feature = "stock-tool-dialects")]
 use xai_grok_tools::implementations::codex;
 use xai_grok_tools::implementations::grok_build;
+#[cfg(feature = "stock-tool-dialects")]
 use xai_grok_tools::implementations::grok_build_concise;
 use xai_grok_tools::implementations::memory;
+#[cfg(feature = "stock-tool-dialects")]
 use xai_grok_tools::implementations::opencode;
 use xai_grok_tools::implementations::search_tool;
 use xai_grok_tools::implementations::use_tool;
@@ -143,6 +147,7 @@ fn kill_task_tool_config() -> ToolConfig {
 /// In proxy mode the workspace server executes all tools; the shell has zero local dispatch.
 pub fn workspace_grok_build_toolset() -> ToolServerConfig {
     let mut tools = default_grok_build_toolset().tools;
+    #[cfg(feature = "stock-tool-dialects")]
     tools.push((&opencode::OpenCodeWriteTool).into());
     tools.push((&grok_build::EnterPlanModeTool).into());
     tools.push((&grok_build::ExitPlanModeTool).into());
@@ -179,7 +184,6 @@ fn grok_computer_toolset() -> ToolServerConfig {
         bash_tool_config(),
         (&grok_build::ReadFileTool).into(),
         (&grok_build::SearchReplaceTool).into(),
-        (&opencode::OpenCodeWriteTool).into(),
         (&grok_build::ListDirTool).into(),
         (&grok_build::GrepTool).into(),
         (&grok_build::KillTerminalCommandTool).into(),
@@ -188,6 +192,8 @@ fn grok_computer_toolset() -> ToolServerConfig {
         (&grok_build::SchedulerDeleteTool).into(),
         (&grok_build::SchedulerListTool).into(),
     ];
+    #[cfg(feature = "stock-tool-dialects")]
+    tools.push((&opencode::OpenCodeWriteTool).into());
     ToolServerConfig {
         tools,
         behavior_preset: None,
@@ -197,15 +203,18 @@ fn grok_computer_toolset() -> ToolServerConfig {
 /// Single source of truth: [`toolset_for_preset`] resolves through this table, and coverage tests iterate it.
 /// A new preset is covered the moment it becomes resolvable.
 fn native_toolset_presets() -> Vec<(&'static str, ToolServerConfig)> {
-    vec![
+    let mut presets = vec![
         ("grok-build", workspace_grok_build_toolset()),
-        ("grok-build-concise", grok_build_concise_toolset()),
         ("grok-build-plan", grok_build_plan_toolset()),
-        ("codex", codex_toolset()),
         ("explore", explore_toolset()),
         ("plan", plan_toolset()),
         ("grok-computer", grok_computer_toolset()),
-    ]
+    ];
+    #[cfg(feature = "stock-tool-dialects")]
+    presets.push(("grok-build-concise", grok_build_concise_toolset()));
+    #[cfg(feature = "stock-tool-dialects")]
+    presets.push(("codex", codex_toolset()));
+    presets
 }
 /// Every named **public** toolset preset (native and externally registered public presets), as `(name, config)` pairs.
 /// Harness-internal registered presets are intentionally excluded; resolve them by name via [`toolset_for_preset`].
@@ -287,6 +296,7 @@ fn grok_build_core_toolset_with(
         behavior_preset: None,
     }
 }
+#[cfg(feature = "stock-tool-dialects")]
 fn grok_build_concise_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
@@ -310,6 +320,7 @@ fn grok_build_concise_toolset() -> ToolServerConfig {
 }
 /// Hashline toolset: anchor-based read/edit/search and standard utilities.
 /// `hashline_tools` should be the 3 hashline `ToolConfig` entries; they carry the scheme parameters as tool params.
+#[cfg(feature = "stock-tool-dialects")]
 pub fn grok_build_hashline_toolset(
     hashline_tools: Vec<xai_grok_tools::registry::types::ToolConfig>,
 ) -> ToolServerConfig {
@@ -337,6 +348,7 @@ pub fn grok_build_hashline_toolset(
         behavior_preset: None,
     }
 }
+#[cfg(feature = "stock-tool-dialects")]
 fn codex_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
@@ -519,6 +531,7 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
         behavior_preset: None,
     }
 }
+#[cfg(feature = "stock-tool-dialects")]
 fn opencode_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
@@ -671,12 +684,21 @@ impl BuiltinAgentName {
     pub fn definition(self) -> AgentDefinition {
         match self {
             Self::GrokBuild => AgentDefinition::default_grok_build(),
+            #[cfg(feature = "stock-tool-dialects")]
             Self::GrokBuildConcise => AgentDefinition::grok_build_concise(),
+            #[cfg(not(feature = "stock-tool-dialects"))]
+            Self::GrokBuildConcise => AgentDefinition::default_grok_build(),
             Self::GrokBuildPlan => AgentDefinition::grok_build_plan(),
             Self::GrokBuildPlanNoSubagents => AgentDefinition::grok_build_plan_no_subagents(),
             Self::GrokBuildAskUser => AgentDefinition::grok_build_ask_user(),
+            #[cfg(feature = "stock-tool-dialects")]
             Self::Codex => AgentDefinition::codex(),
+            #[cfg(not(feature = "stock-tool-dialects"))]
+            Self::Codex => AgentDefinition::default_grok_build(),
+            #[cfg(feature = "stock-tool-dialects")]
             Self::Opencode => AgentDefinition::opencode(),
+            #[cfg(not(feature = "stock-tool-dialects"))]
+            Self::Opencode => AgentDefinition::default_grok_build(),
             Self::GeneralPurpose => AgentDefinition::general_purpose(),
             Self::Explore => AgentDefinition::explore(),
             Self::Plan => AgentDefinition::plan(),
@@ -851,34 +873,6 @@ pub enum PromptMode {
 }
 fn default_prompt_mode() -> PromptMode {
     PromptMode::Extend
-}
-/// Where the agent definition was discovered.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AgentScope {
-    /// .grok/agents/ (project-level, highest priority)
-    Project,
-    /// ~/.grok/agents/ (user-level)
-    User,
-    /// ~/.grok/bundled/agents/ (lowest-priority bundled cache)
-    Bundled,
-    /// Built-in agent (e.g., default_grok_build(), browser_use()).
-    #[default]
-    BuiltIn,
-}
-impl AgentScope {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Project => "project",
-            Self::User => "user",
-            Self::Bundled => "bundled",
-            Self::BuiltIn => "built-in",
-        }
-    }
-}
-impl std::fmt::Display for AgentScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label())
-    }
 }
 /// Controls which parent MCP servers a subagent inherits.
 /// Custom `Deserialize` because `serde_yaml` 0.9 uses YAML tags for externally-tagged enums.
@@ -1479,6 +1473,7 @@ impl AgentDefinition {
         }
     }
     /// Concise output format for SFT/RL.
+    #[cfg(feature = "stock-tool-dialects")]
     pub fn grok_build_concise() -> Self {
         Self {
             tool_config: grok_build_concise_toolset(),
@@ -1516,6 +1511,7 @@ impl AgentDefinition {
             )
         }
     }
+    #[cfg(feature = "stock-tool-dialects")]
     pub fn codex() -> Self {
         Self {
             tool_config: codex_toolset(),
@@ -1523,6 +1519,7 @@ impl AgentDefinition {
             ..Self::base(BuiltinAgentName::Codex, "Codex toolset and prompt")
         }
     }
+    #[cfg(feature = "stock-tool-dialects")]
     pub fn opencode() -> Self {
         Self {
             tool_config: opencode_toolset(),
@@ -1693,6 +1690,7 @@ mod tests {
         ids
     }
     #[test]
+    #[cfg(all(test, feature = "stock-tool-dialects"))]
     fn send_feedback_exposure_is_grok_build_only() {
         use strum::IntoEnumIterator;
         let presets = all_toolset_presets();
@@ -1825,6 +1823,7 @@ mod tests {
     /// The grok-computer preset must ship a full-file write tool (legacy `write_file` parity), the same OpenCode `write` tool grok-build uses.
     /// Guards against `search_replace` being the only file-mutation path.
     /// With the empty-old_string overwrite guard enabled, that path has no single-tool full rewrite.
+    #[cfg(all(test, feature = "stock-tool-dialects"))]
     #[test]
     fn grok_computer_preset_includes_write_tool() {
         let gc = toolset_for_preset("grok-computer").unwrap();

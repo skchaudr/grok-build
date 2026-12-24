@@ -13,7 +13,7 @@ use xai_grok_telemetry::startup;
 use tracing::Instrument;
 use xai_grok_login::{CachedTokenState, SilentRefresh};
 use crate::upload::trace::PromptMetadataParams;
-use crate::leader::protocol::InternalMethod;
+use crate::leader_protocol::InternalMethod;
 use crate::agent::config::ModelInfo;
 use crate::agent::handlers::model_switch::SwitchContextWindow;
 use xai_grok_sampling_types::CONTEXT_WINDOW_META_KEY;
@@ -530,8 +530,13 @@ impl acp::Agent for MvpAgent {
         self.sync_process_static_api_key(None);
         let current_working_directory = self.launch_cwd.clone();
         let hostname = gethostname::gethostname();
+        #[cfg(feature = "stock-mcp")]
         let mcp_servers: Vec<crate::extensions::mcp::McpServerEntry> = Vec::new();
+        #[cfg(not(feature = "stock-mcp"))]
+        let mcp_servers: Vec<serde_json::Value> = Vec::new();
+        #[cfg(feature = "stock-mcp")]
         self.spawn_initialize_launch_mcp_setup();
+        #[cfg(feature = "stock-mcp")]
         self.spawn_managed_gateway_tool_catalog_fetch();
         {
             let agent_ref = LocalRef::new(self);
@@ -587,7 +592,9 @@ impl acp::Agent for MvpAgent {
                             acp::PromptCapabilities::new().embedded_context(true),
                         )
                         .mcp_capabilities(
-                            acp::McpCapabilities::new().http(true).sse(true),
+                            acp::McpCapabilities::new()
+                                .http(cfg!(feature = "stock-mcp"))
+                                .sse(cfg!(feature = "stock-mcp")),
                         )
                         .session_capabilities(session_capabilities),
                 )
@@ -596,13 +603,10 @@ impl acp::Agent for MvpAgent {
                     let metadata = crate::util::parse_json_object_env(
                         "GROK_AGENT_METADATA",
                     );
-                    serde_json::json!({
+                    let mut capabilities = serde_json::json!({
                     "grokShell": true,
                     // Re-deriving this precedence client-side has regressed OIDC refresh, so clients consume the agent's choice from here
                     "defaultAuthMethodId": default_auth_method_id_wire,
-                    // The agent can drive in-process SDK MCP servers over the ACP reverse channel (`x.ai/mcp/sdk_call`)
-                    // The SDK reads this to enable transport="acp"
-                    (xai_grok_mcp::wire::MCP_SDK): true,
                     // `session/new` / `session/load` accept per-session plugin roots in `_meta.pluginDirs`
                     // The SDKs gate `GrokOptions.plugins` on this
                     (SESSION_PLUGIN_DIRS_CAPABILITY_KEY): true,
@@ -613,7 +617,7 @@ impl acp::Agent for MvpAgent {
                     "hostname": hostname.to_string_lossy().to_string(),
                     "modelState": init_model_state,
                     "mcpServers": mcp_servers,
-                    "mcpApps": client_supports_mcp_apps,
+                    "mcpApps": cfg!(feature = "stock-mcp") && client_supports_mcp_apps,
                     "metadata": metadata,
                     "availableCommands": crate::session::slash_commands::builtin_commands(self.command_availability()),
                     "cancelRewind": self
@@ -626,9 +630,14 @@ impl acp::Agent for MvpAgent {
                     "sessionRecap": self.cfg.borrow().is_session_recap_enabled(),
                     "feedbackTraceOffer": self.feedback_trace_offer(),
                     "voiceMode": self.cfg.borrow().is_voice_mode_enabled(),
-                })
-                        .as_object()
-                        .cloned()
+                });
+                    // Only the stock agent advertises the original Grok MCP
+                    // reverse-channel capability. Pi's own Eval MCP is separate.
+                    #[cfg(feature = "stock-mcp")]
+                    {
+                        capabilities[xai_grok_mcp::wire::MCP_SDK] = serde_json::Value::Bool(true);
+                    }
+                    capabilities.as_object().cloned()
                 }),
         )
     }
@@ -2315,6 +2324,7 @@ impl acp::Agent for MvpAgent {
             s if s.starts_with("x.ai/pr/") => {
                 crate::extensions::pr::handle(self, &args).await
             }
+            #[cfg(feature = "stock-mcp")]
             s if s.starts_with(crate::extensions::mcp::mcp_methods::PREFIX) => {
                 crate::extensions::mcp::handle(self, &args).await
             }

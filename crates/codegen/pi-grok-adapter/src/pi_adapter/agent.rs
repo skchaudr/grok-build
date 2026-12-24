@@ -59,11 +59,13 @@ impl acp::Agent for PiAgent {
             let mut state = self.state.borrow_mut();
             let plan_path = plan_file_path(&bootstrap.state, &state.session_dir);
             state.plan_mode = crate::plan_mode::PiPlanTracker::with_plan_file(plan_path);
+            state.active_plan_approval_id = None;
         }
         // Mirror load_session: push Pi's baseline contextUsage so the pager
         // context bar does not keep the previous session's numerator.
         if !cancelled {
             self.refresh_context_usage().await;
+            self.sync_goal_for_current_session().await;
         }
         let mut response = acp::NewSessionResponse::new(bootstrap.state.session_id.clone());
         if let Some(models) = bootstrap.acp_models() {
@@ -89,11 +91,8 @@ impl acp::Agent for PiAgent {
         }
         if requested != active {
             let session_path = self
-                .state
-                .borrow()
-                .session_paths
-                .get(&requested)
-                .cloned()
+                .resolve_session_path(&requested)
+                .await
                 .ok_or_else(|| {
                     acp::Error::invalid_params().data(format!(
                         "Pi session {requested} is not in the local catalog"
@@ -119,6 +118,7 @@ impl acp::Agent for PiAgent {
             state.acp_session_id = requested.clone();
             let plan_path = plan_file_path(&bootstrap.state, &state.session_dir);
             state.plan_mode = load_plan_tracker(&plan_path).map_err(acp_internal)?;
+            state.active_plan_approval_id = None;
         }
         self.replay_history().await.map_err(acp_internal)?;
         if bridge_command_is_registered(&bootstrap.commands, SUBAGENT_REPLAY_COMMAND) {
@@ -126,6 +126,7 @@ impl acp::Agent for PiAgent {
         }
         self.publish_bootstrap(&bootstrap).await;
         self.refresh_context_usage().await;
+        self.sync_goal_for_current_session().await;
         let mut response = acp::LoadSessionResponse::new();
         if let Some(models) = bootstrap.acp_models() {
             response = response.models(Some(models));
@@ -152,6 +153,7 @@ impl acp::Agent for PiAgent {
                 let was_plan = state.plan_mode.state() != crate::plan_mode::PiPlanState::Inactive;
                 if was_plan {
                     state.plan_mode.user_exit(turn_in_flight);
+                    state.active_plan_approval_id = None;
                     true
                 } else {
                     false
@@ -177,6 +179,74 @@ impl acp::Agent for PiAgent {
         &self,
         arguments: acp::PromptRequest,
     ) -> Result<acp::PromptResponse, acp::Error> {
+        // Multi-agent switcher: rebind the single Pi RPC host on-the-fly when a
+        // prompt targets a session that is not the currently bound one. This
+        // keeps typing fast even when the async rebind effect has not landed yet.
+        // Subagent sessions take the bridge route and skip the rebind.
+        let requested_session = arguments.session_id.0.to_string();
+        let active_session = self.state.borrow().acp_session_id.clone();
+        let is_subagent = self
+            .state
+            .borrow()
+            .subagent_session_to_id
+            .contains_key(&requested_session);
+        if requested_session != active_session && !is_subagent {
+            let session_path = self.resolve_session_path(&requested_session).await;
+            match session_path {
+                Some(path) => {
+                    let result = self
+                        .switch_session(&path, &requested_session)
+                        .await
+                        .map_err(acp_internal)?;
+                    if result.cancelled {
+                        return Err(acp::Error::invalid_params()
+                            .data("Pi session switch cancelled"));
+                    }
+                }
+                None => {
+                    return Err(acp::Error::invalid_params().data(format!(
+                        "Pi session {requested_session} is not in the local catalog"
+                    )));
+                }
+            }
+        }
+
+        // Subagent prompts route through the hidden bridge command so the
+        // extension delivers them to the correct child session. The child's
+        // updates stream back via the subagent bridge notifications.
+        if is_subagent {
+            let subagent_id = self
+                .state
+                .borrow()
+                .subagent_session_to_id
+                .get(&requested_session)
+                .cloned()
+                .expect("checked is_subagent above");
+            let (message, images) = prompt_to_pi(&arguments.prompt);
+            let delivery = if arguments
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("sendNow"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                "steer"
+            } else {
+                "follow_up"
+            };
+            if message.trim().is_empty() && images.is_empty() {
+                return Err(acp::Error::invalid_params().data("Pi prompt is empty"));
+            }
+            let args = json!({
+                "subagentId": subagent_id,
+                "message": message,
+                "delivery": delivery,
+            })
+            .to_string();
+            self.run_bridge_command(SUBAGENT_SEND_COMMAND, &args).await?;
+            return Ok(prompt_response(acp::StopReason::EndTurn, None));
+        }
+
         if let Some(command) = direct_bash_command(&arguments.prompt) {
             return self.execute_bash(command, arguments.meta.as_ref()).await;
         }
@@ -243,16 +313,19 @@ impl acp::Agent for PiAgent {
             let mut state = self.state.borrow_mut();
             let streaming_behavior =
                 prompt_streaming_behavior(Self::adapter_busy(&state), arguments.meta.as_ref());
-            // Steer requests are held locally too (lane is the only
-            // difference): the row stays editable/cancellable until the
-            // assistant message_end safe-point flush forwards it to Pi.
-            if let Some(lane) = streaming_behavior.map(|behavior| {
-                if behavior == "steer" {
+            // Follow-up requests stay in the adapter's isolated local queue until
+            // the current run settles. Steering requests are forwarded immediately
+            // to Pi (unless cancelling) so they catch the very next tool boundary
+            // instead of waiting for another assistant message_end; they remain
+            // cancellable/editable via Pi's `clear_queue` RPC.
+            if streaming_behavior == Some("followUp")
+                || (streaming_behavior == Some("steer") && state.cancelling)
+            {
+                let lane = if streaming_behavior == Some("steer") {
                     QueueLane::Steering
                 } else {
                     QueueLane::FollowUp
-                }
-            }) {
+                };
                 let id = state.queue_mirror.enqueue_local(
                     client_prompt_id.clone(),
                     message,
@@ -286,6 +359,7 @@ impl acp::Agent for PiAgent {
                 if pin_primary_running {
                     let client_id = client_prompt_id.clone().expect("checked non-empty");
                     state.live_prompt_id = Some(client_id.clone());
+                    state.primary_user_echo_pending = true;
                     state.queue_mirror.set_running_primary(
                         client_id,
                         execution_message.clone(),
@@ -293,6 +367,8 @@ impl acp::Agent for PiAgent {
                         images.clone(),
                         QueueOrigin::Client,
                     );
+                } else if streaming_behavior.is_none() {
+                    state.primary_user_echo_pending = true;
                 }
                 state.agent_running = true;
                 state.active_prompts.push(ActivePrompt {
@@ -340,30 +416,52 @@ impl acp::Agent for PiAgent {
                 if let Some(streaming_behavior) = streaming_behavior {
                     request["streamingBehavior"] = Value::String(streaming_behavior.to_string());
                 }
-                if let Err(error) = self.rpc.request(request).await {
+                let response = match self.rpc.request(request).await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        if let Some(client_id) = client_prompt_id.as_deref() {
+                            self.state
+                                .borrow_mut()
+                                .queue_mirror
+                                .release_reservation(client_id);
+                        }
+                        self.remove_prompt(operation_id);
+                        if pin_primary_running {
+                            let mut state = self.state.borrow_mut();
+                            state.agent_running = false;
+                            state.live_prompt_id = None;
+                            state.primary_user_echo_pending = false;
+                            state.queue_mirror.clear_running();
+                        }
+                        self.publish_queue_snapshot().await;
+                        return Err(acp_internal(error));
+                    }
+                };
+                let rpc_disposition = string(&response, &["disposition"]);
+                if rpc_disposition == Some("handled") {
                     if let Some(client_id) = client_prompt_id.as_deref() {
                         self.state
                             .borrow_mut()
                             .queue_mirror
                             .release_reservation(client_id);
                     }
-                    self.remove_prompt(operation_id);
+                    self.settle_handled_prompt(operation_id, pin_primary_running)
+                        .await;
+                } else {
                     if pin_primary_running {
-                        let mut state = self.state.borrow_mut();
-                        state.agent_running = false;
-                        state.live_prompt_id = None;
-                        state.queue_mirror.clear_running();
+                        self.rebroadcast_queue_mirror().await;
                     }
-                    self.publish_queue_snapshot().await;
-                    return Err(acp_internal(error));
+                    // Pi's modern RPC reports authoritative `disposition` ("started" |
+                    // "queued" | "handled"). Only fall back to the 40ms idle probe when
+                    // an older Pi host omits `disposition`, avoiding premature settlement
+                    // on slow-starting turns.
+                    if rpc_disposition.is_none() {
+                        let probe = self.clone();
+                        tokio::task::spawn_local(async move {
+                            probe.probe_prompt_without_agent().await;
+                        });
+                    }
                 }
-                if pin_primary_running {
-                    self.rebroadcast_queue_mirror().await;
-                }
-                let probe = self.clone();
-                tokio::task::spawn_local(async move {
-                    probe.probe_prompt_without_agent().await;
-                });
                 let completion = completion_rx.await.unwrap_or(PromptCompletion {
                     reason: acp::StopReason::Cancelled,
                     client_prompt_id: client_prompt_id.clone(),
@@ -390,22 +488,48 @@ impl acp::Agent for PiAgent {
                 .await?;
             return Ok(());
         }
+        // Multi-agent switcher cross-talk guard: a cancel from a stale AgentView
+        // must never abort the currently bound Pi session's turn.
+        let active_session = self.state.borrow().acp_session_id.clone();
+        if child_session_id != active_session {
+            return Ok(());
+        }
 
-        let (command, queued, running) = {
+        // Freeze the goal synchronously, but do not await Pager notifications
+        // ahead of Pi's abort signal: cancellation must never be held up by UI.
+        // Pi's agent_settled(aborted) persists this pause into the session JSONL.
+        let paused_goal = if let Some(control) =
+            self.refresh_goal_from_disk().await.filter(GoalControl::is_active)
+        {
+            self.goal_host.borrow_mut().as_mut().and_then(|host| {
+                match host.pause_for_cancel(&control) {
+                    Ok(value) => Some(value),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to pause goal during ACP cancellation");
+                        None
+                    }
+                }
+            })
+        } else {
+            None
+        };
+
+        let (abort_bash, abort_agent, queued, running) = {
             let mut state = self.state.borrow_mut();
+            let has_active_prompts = !state.active_prompts.is_empty();
             for active in &mut state.active_prompts {
                 active.cancelled = true;
             }
             state.cancelling = true;
-            let command = if state.bash_running {
-                "abort_bash"
-            } else {
-                "abort"
-            };
+            state.primary_user_echo_pending = false;
+            let abort_bash = state.bash_running;
+            // Direct `!bash`/`!!bash` can run concurrently with an active agent
+            // turn: aborting bash alone would leave Pi's LLM loop orphaned.
+            let abort_agent = !abort_bash || state.agent_running || has_active_prompts;
             let queued = state.queue_mirror.clear_local();
             let running = state.queue_mirror.clear_running();
             state.queue_mirror.clear();
-            (command, queued, running)
+            (abort_bash, abort_agent, queued, running)
         };
 
         self.finish_queued_entries(queued, acp::StopReason::Cancelled);
@@ -418,10 +542,25 @@ impl acp::Agent for PiAgent {
         }
         self.publish_queue_snapshot().await;
 
+        // Clear Pi's internal steering/follow-up queues before aborting so a
+        // residual queued message cannot open a ghost continuation turn.
+        if let Err(error) = self.rpc.notify(json!({ "type": "clear_queue" })) {
+            tracing::debug!(%error, "failed to notify Pi clear_queue during cancel");
+        }
         // Do not await Pi's abort RPC. AgentSession.abort() waits for idle, and
         // extension continuations can otherwise keep ACP cancel blocked forever.
-        if let Err(error) = self.rpc.notify(json!({ "type": command })) {
-            tracing::warn!(%error, "failed to notify Pi abort");
+        if abort_bash {
+            if let Err(error) = self.rpc.notify(json!({ "type": "abort_bash" })) {
+                tracing::warn!(%error, "failed to notify Pi abort_bash");
+            }
+        }
+        if abort_agent {
+            if let Err(error) = self.rpc.notify(json!({ "type": "abort" })) {
+                tracing::warn!(%error, "failed to notify Pi abort");
+            }
+        }
+        if let Some(paused) = paused_goal {
+            self.emit_goal_updated_from_control(&paused).await;
         }
         let probe = self.clone();
         tokio::task::spawn_local(async move {
@@ -493,6 +632,23 @@ impl acp::Agent for PiAgent {
 
     async fn ext_method(&self, arguments: acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
         match arguments.method.as_ref() {
+            // `session/new` publishes its session update before its response,
+            // so Pager cannot route that update until it binds the returned id.
+            // Serve the refreshed Pi catalog for Pager's post-bind recovery.
+            "x.ai/commands/list" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).map_err(acp_internal)?;
+                let session_id = string(&params, &["sessionId", "session_id"])
+                    .ok_or_else(|| acp::Error::invalid_params().data("sessionId is required"))?;
+                let state = self.state.borrow();
+                if session_id != state.acp_session_id {
+                    return Err(acp::Error::invalid_params().data("Pi session is no longer active"));
+                }
+                ext_response(json!({
+                    "commands": state.bootstrap.acp_commands(self.workflows_enabled),
+                }))
+                .map_err(acp_internal)
+            }
             "x.ai/interject" => self.handle_steer_message(arguments.params.get()).await,
             "x.ai/terminal/background" => {
                 self.handle_bash_background_request(arguments.params.get())
@@ -752,6 +908,79 @@ impl acp::Agent for PiAgent {
                     .await?;
                 ext_response(json!({ "entryId": entry_id, "executed": true })).map_err(acp_internal)
             }
+            // Multi-agent switcher: rebind the single Pi RPC host to another
+            // session WITHOUT a full history replay. The pager keeps every
+            // loaded AgentView's scrollback locally; switching between two
+            // already-loaded rows only needs Pi to point at the right JSONL so
+            // later prompts land in the right session. Idempotent.
+            "x.ai/session/rebind" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).unwrap_or_default();
+                let requested = string(&params, &["sessionId", "session_id"])
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| acp::Error::invalid_params().data("sessionId is required"))?;
+                let active = self.state.borrow().acp_session_id.clone();
+                if requested == active {
+                    return ext_response(json!({ "sessionId": requested, "rebound": false }))
+                        .map_err(acp_internal);
+                }
+                let session_path = self
+                    .resolve_session_path(requested)
+                    .await
+                    .ok_or_else(|| {
+                        acp::Error::invalid_params().data(format!(
+                            "Pi session {requested} is not in the local catalog"
+                        ))
+                    })?;
+                let result = self
+                    .switch_session(&session_path, requested)
+                    .await
+                    .map_err(acp_internal)?;
+                if result.cancelled {
+                    return Err(acp::Error::invalid_params().data("Pi session switch cancelled"));
+                }
+                ext_response(json!({ "sessionId": requested, "rebound": true }))
+                    .map_err(acp_internal)
+            }
+            // Dashboard row delete for Pi-hosted sessions. Mirrors Pi's own
+            // interactive session-selector: trash-cli first, unlink fallback.
+            // Deliberately refuses to delete the currently bound session.
+            "x.ai/session/delete" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).unwrap_or_default();
+                let requested = string(&params, &["sessionId", "session_id"])
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        acp::Error::invalid_params().data("sessionId is required")
+                    })?;
+                let active = self.state.borrow().acp_session_id.clone();
+                if requested == active {
+                    return Err(acp::Error::invalid_params()
+                        .data("Cannot delete the currently active session"));
+                }
+                let session_path = self
+                    .resolve_session_path(requested)
+                    .await
+                    .ok_or_else(|| {
+                        acp::Error::invalid_params().data(format!(
+                            "Pi session {requested} is not in the local catalog"
+                        ))
+                    })?;
+                let method = tokio::task::spawn_blocking(move || {
+                    delete_pi_session_file(&session_path)
+                })
+                .await
+                .map_err(acp_internal)?
+                .map_err(acp_internal)?;
+                self.state
+                    .borrow_mut()
+                    .session_paths
+                    .remove(requested);
+                ext_response(json!({ "sessionId": requested, "method": method }))
+                    .map_err(acp_internal)
+            }
             "x.ai/session/rename" => {
                 let params: Value =
                     serde_json::from_str(arguments.params.get()).map_err(acp_internal)?;
@@ -884,6 +1113,12 @@ impl acp::Agent for PiAgent {
                 }
                 Ok(())
             }
+            "pi/ui/timeline/reply" => {
+                if let Err(error) = forward_timeline_message(arguments.params.get()) {
+                    tracing::debug!(%error, "Timeline extension delivery failed");
+                }
+                Ok(())
+            }
             // Experimental Remote TUI: keys go to extension host via keyfile
             // (no Pi source patch / no custom stdin RPC types).
             "pi/ui/remote_tui/input" => {
@@ -900,6 +1135,20 @@ impl acp::Agent for PiAgent {
                 }
                 Ok(())
             }
+            "pi/ui/remote_tui/mouse" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).unwrap_or_default();
+                if let Some(event) = params.get("event") {
+                    if let Err(error) = append_remote_tui_key_event(json!({
+                        "id": params.get("id"),
+                        "op": "mouse",
+                        "event": event,
+                    })) {
+                        tracing::debug!(%error, "remote_tui keyfile mouse event failed");
+                    }
+                }
+                Ok(())
+            }
             "pi/ui/remote_tui/cancel" => {
                 let params: Value =
                     serde_json::from_str(arguments.params.get()).unwrap_or_default();
@@ -907,6 +1156,18 @@ impl acp::Agent for PiAgent {
                     append_remote_tui_key_event(json!({ "id": params.get("id"), "op": "cancel" }))
                 {
                     tracing::debug!(%error, "remote_tui keyfile cancel failed");
+                }
+                Ok(())
+            }
+            "pi/ui/remote_tui/resize" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).unwrap_or_default();
+                let cols = params.get("cols").and_then(Value::as_u64).unwrap_or(0);
+                let rows = params.get("rows").and_then(Value::as_u64).unwrap_or(0);
+                if cols > 0 && rows > 0
+                    && let Err(error) = write_remote_tui_viewport(cols, rows)
+                {
+                    tracing::debug!(%error, "remote_tui viewport persist failed");
                 }
                 Ok(())
             }
@@ -938,6 +1199,31 @@ impl acp::Agent for PiAgent {
                 }
                 Ok(())
             }
+            // Contextual `@mention` provider action (Pager → RPC prompt →
+            // hidden /<provider.action.command> <query> → TS extension overlay).
+            "pi/ui/mention_action" => {
+                let params: Value =
+                    serde_json::from_str(arguments.params.get()).unwrap_or_default();
+                if let Some(command) = string(&params, &["command"]) {
+                    let command = command.trim().trim_start_matches('/');
+                    let is_safe_cmd = !command.is_empty()
+                        && command
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                    if is_safe_cmd {
+                        let query = string(&params, &["query"]).unwrap_or("");
+                        let message = bridge_command_message(command, query);
+                        if let Err(error) = self
+                            .rpc
+                            .request(json!({ "type": "prompt", "message": message }))
+                            .await
+                        {
+                            tracing::warn!(%error, %command, "mention_action RPC prompt failed");
+                        }
+                    }
+                }
+                Ok(())
+            }
             "x.ai/queue/remove" => {
                 let params: Value =
                     serde_json::from_str(arguments.params.get()).unwrap_or_default();
@@ -953,19 +1239,21 @@ impl acp::Agent for PiAgent {
                     .take_local(id, expected_version);
                 if let Some(entry) = removed {
                     self.finish_queued_entries(vec![entry], acp::StopReason::Cancelled);
-                } else {
+                    self.publish_queue_snapshot().await;
+                } else if !self.mutate_pi_queue(id, expected_version, None).await {
                     self.send_ui_notification(
                         "This queue row is already running or belongs to Pi's external queue",
                         Some("warning"),
                     )
                     .await;
+                    self.publish_queue_snapshot().await;
                 }
-                self.publish_queue_snapshot().await;
                 Ok(())
             }
             "x.ai/queue/clear" => {
                 let removed = self.state.borrow_mut().queue_mirror.clear_local();
                 self.finish_queued_entries(removed, acp::StopReason::Cancelled);
+                self.clear_pi_queue_rpc().await;
                 self.publish_queue_snapshot().await;
                 Ok(())
             }
@@ -977,16 +1265,29 @@ impl acp::Agent for PiAgent {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .map(str::to_string);
-                let edited = new_text
-                    .is_some_and(|text| self.state.borrow_mut().queue_mirror.edit_local(id, text));
+                let edited = if let Some(text) = new_text {
+                    if self
+                        .state
+                        .borrow_mut()
+                        .queue_mirror
+                        .edit_local(id, text.clone())
+                    {
+                        self.publish_queue_snapshot().await;
+                        true
+                    } else {
+                        self.mutate_pi_queue(id, None, Some(text)).await
+                    }
+                } else {
+                    false
+                };
                 if !edited {
                     self.send_ui_notification(
                         "Only pending adapter queue rows can be edited",
                         Some("warning"),
                     )
                     .await;
+                    self.publish_queue_snapshot().await;
                 }
-                self.publish_queue_snapshot().await;
                 Ok(())
             }
             "x.ai/queue/reorder" => {
@@ -1256,4 +1557,38 @@ impl PiAgent {
         };
         ext_response(data).map_err(acp_internal)
     }
+}
+
+/// Deliver a complete message through the same instance-private directory as
+/// Remote TUI. Timeline is also active while there is no open Pi component.
+fn forward_timeline_message(body: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    let params: Value = serde_json::from_str(body)?;
+    let host = params
+        .get("host")
+        .or_else(|| params.pointer("/scope/host"))
+        .and_then(Value::as_str)
+        .filter(|host| {
+            host.len() == 36
+                && host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        })
+        .ok_or_else(|| anyhow!("invalid Timeline host ID"))?;
+    let meta = std::env::var_os("PI_GROK_REMOTE_TUI_META")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow!("Remote TUI transport unavailable"))?;
+    let directory = meta
+        .parent()
+        .ok_or_else(|| anyhow!("invalid Remote TUI transport path"))?
+        .join(format!("timeline-{host}"));
+    let mut file = tempfile::Builder::new()
+        .prefix("message-")
+        .suffix(".tmp")
+        .tempfile_in(directory)?;
+    file.write_all(body.as_bytes())?;
+    let path = file.path().with_extension("json");
+    file.persist_noclobber(path)?;
+    Ok(())
 }

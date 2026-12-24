@@ -6,23 +6,595 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.1.11-beta.1] - 2026-10-13
+## [0.1.16] - 2026-12-03
+
+### Added
+
+- **`/review` now syntax-highlights its diff and file panes** — Pi already exports `highlightCode` and `getLanguageFromPath` for custom tools and extensions, but only `@file`'s preview used them, so the review overlay rendered every code block as plain text. `createPiCodeHighlighter` moved into `pi-grok-tui-kit` so every overlay shares one loader (still lazily required, so `jiti` startup and standalone `bun test` are unaffected). The file pane highlights the whole buffer; the diff pane re-assembles the changed hunks **with their context lines** before highlighting, so a multi-line string or a block comment still colors correctly instead of being cut at the hunk boundary. The `+`/`-` markers keep their own colors while the code carries the syntax colors, and results are cached by source text so re-rendering the same diff stays free.
+
+- **Program resume through OSC 7577** — Grok Pager now tells terminals that support the Program Resume Protocol which command brings the session back after the terminal restarts. Pi's own reporter only runs in its interactive mode, which the RPC-driven grok-pi never enters, so this is a Pager reporter: `grok-pi [--session-dir <dir>] --session <id>` run in the session's directory, authenticated with the `OSC7577_TOKEN` the terminal sets. The token is taken out of the environment before any child process can inherit it and then read once per process; the report is replaced when the active session changes, cleared on a deliberate quit, and left in place when the terminal ends grok-pi on `SIGHUP`/`SIGTERM`, because that is exactly when the terminal resumes it.
+
+- **Remote TUI follows the live PTY size and owns a private transport** — Pager samples the terminal on startup, on resize/focus and on a 100 ms probe while a component is open, then publishes one `pi/ui/remote_tui/resize` notification with the current size. `pi-grok-adapter` atomically replaces `<meta>.viewport.json` instead of appending resize records to the keyfile, so overlays opened after a resize and overlays already on screen see the same snapshot. Each grok-pi process now writes its meta, viewport and keyfile into a private temp directory that is removed on exit, while the extension source stays in the shared content-addressed cache; nested invocations no longer inherit the parent's transport path. The host watches the directory, keeps the 50 ms drain as a fallback, and re-layouts on viewport replacement without needing a key event.
+
+### Changed
+
+- **Program status reports `blocked:kind=question`, not only `permission`** — `BlockedKind` had a single `Permission` variant, so every dialog the user must answer was reported to the terminal as `working`. Pi's `question` kind covers the same surface, and grok-pi routes every `ctx.ui.select/confirm/input`, `ask_user_question`, MCP elicitation, and `exit_plan_mode` review through the native QuestionView with an empty permission queue, so the gap hid the most frequent blockers. `TitleState::has_pending_permissions: bool` became `blocked_kind: Option<BlockedKind>`, letting one field answer both "is it blocked" and "on what", and the new `AgentView::blocked_kind()` derives it from the permission queue plus the three question-owned overlays. Pi's `auth` kind is deliberately not added: it is emitted by interactive mode's `/login` block only, which the RPC-driven grok-pi has no surface for.
+
+- **Large Remote TUI overlays dim the surrounding frame** — `render_remote_tui_overlay_surface` now calls the same `dim_area(buf, area, theme.bg_base, 0.5)` native pickers use when the frame spans more than half the drawable width and height. The frame rectangle is reset and repainted afterwards, so only the background is flattened; small overlays and inline frames leave surrounding scrollback untouched. Four unit tests cover the threshold and repaint order.
+
+- **Pi extension errors name their source** — `extension_error` notifications now prefix the message with the extension directory/name and, when present, the event name, so a failure from a bundled overlay is identifiable without opening logs.
+
+### Fixed
+
+- **The web config page offered install telemetry that Pi no longer has** — Pi 1.7.0 removed `enableInstallTelemetry` and `PI_TELEMETRY` outright, and `showCacheMissNotices` was split into `notices.{cacheMisses,cacheWarming,compactionCosts,reasoningDrops}` back in 1.6.1. `ui-config.json` still rendered `enableInstallTelemetry` in its quick toggles, so the switch wrote a key that Pi silently dropped. Removed it and its two `i18n.json` strings; every remaining key now resolves in both languages.
+
+- **Edit cards kept the right line numbers and a stable gutter** — When `oldText` was longer than the patch's ±context window, `pi-grok-adapter` could not find it in the hunk and fell back to line 1, rendering a region that started at line 329 as `6..16`. It now anchors on the longest shared line run and carries the skipped prefix into the old→new mapping. Pager computes gutter width across every hunk of one edit card, so a second region at line 201 no longer shifts the first region's content column.
+
+- **Session path lookup no longer probes PSM unconditionally** — `resolve_session_path` checks that the database file exists before querying it, so environments without PSM skip the port probe and still fall back to the disk scan.
+
+- **Stale UI contexts no longer throw after session replacement** — mentions and tree defer reading `ctx.ui` until inside their try blocks, and shortcut-manager clears its cached context on `session_shutdown`.
+
+### Verification
+
+- `bun test --timeout 15000 extensions/pi-grok-tui-kit/ extensions/pi-grok-mentions/ extensions/pi-grok-tree/ extensions/pi-grok-review/ extensions/pi-grok-remote-tui/ extensions/pi-grok-config/ extensions/pi-grok-goal/` → **128 pass, 0 fail, 1,271 expect() calls** across 16 files.
+- `git diff --check` is clean; changelog self-test (66 sections) and strict extraction for `0.1.16` with `--with-prereleases` pass.
+- No local Cargo command was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux (`pi-slim-linux-checks.yml`, `scope=all`) and the six-platform `release.yml` build for this tag.
+
+## [0.1.15-beta.5] - 2026-11-27
+
+### Fixed
+
+- **`xai-grok-pager-render` did not compile** — `queue_synchronized_clear` queued `crossterm::terminal::ClearType::AfterCursor`, but that name belongs to `ratatui::backend::ClearType`; crossterm spells the same CSI 0J `FromCursorDown` (E0599). `v0.1.15-beta.4` never produced a release: its `release.yml` macOS ARM64 build and the Linux source checks both failed here, so this tag carries the fix.
+
+### Verification
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21** (36 assertions); `test-eval-pi-mcp.mjs`, `test-env-tool.mjs`, and `test-shell-backend.mjs` also pass. esbuild parses the three changed extension files; `git diff --check` is clean; changelog self-test (66 sections) and strict extraction for this tag both pass.
+- No local Cargo command was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux (`pi-slim-linux-checks.yml`) and the `v0.1.15-beta.5` release build.
+
+## [0.1.15-beta.4] - 2026-11-27
+
+### Added
+
+- **Image `[Open]` and Enter now open the TUI popup preview instead of the OS viewer** — Inline-image clicks, image tool cards' `[Open]` buttons, and Enter on an image block all route through the new `AgentView::open_image_preview_modal` / `BlockViewerPane::for_image_path`, which renders the pixels in the centered Kitty/iTerm2 overlay modal used by `read` previews and falls back to the OS-native viewer on terminals without a graphics protocol. Video `[Open]` buttons and posters still open/play natively, and image-producing generic tool cards (`generate_image`, MCP image tools) gain the same popup body.
+- **`searchTools` / `tools.search` / `skills.search` accept precompiled patterns** — Eval v2's JS workers take a `RegExp` (with `g`/`y` flags stripped so a stateful `lastIndex` cannot skip matches) and the Python workers take a `re.Pattern`, alongside the existing string form, which is still compiled case-insensitively and still rejects invalid regexes.
+
+### Fixed
+
+- **`xai-grok-pager` did not compile** — `ScrollbackImageRef::from_path(&path.to_string_lossy())` passed `&Cow<'_, str>` to a parameter declared `impl Into<PathBuf>`; `Cow<'_, str>` does not implement `AsRef<OsStr>`, so the call was E0277. It now passes `&PathBuf` directly.
+- **iTerm2 flashed black on every full clear** — `terminal.clear()` wrote the clear escape and flushed it before the next frame's diff, so TUI clears (scroll, modal open/close, resize) painted an intermediate blank screen. The new `render::draw::queue_synchronized_clear()` buffers the clear inside `BeginSynchronizedUpdate`, resets the back buffer, and lets the following `draw_frame()` repaint every cell and emit `EndSynchronizedUpdate` in one atomic PTY write.
+- **`mcp_servers` prompt rewrite lost the race with `builtin:mcp`** — Pi's `DefaultResourceLoader` always appends `builtin:*` after filesystem `--extension` paths, so `builtin:mcp`'s `before_agent_start` ran after ours and overwrote `sections.mcp_servers` with the unmodified codemode wording. The section now carries a configurable getter/setter accessor that rewrites on every read and write, so both pre- and post-`builtin:mcp` mutations render the Eval v2 instructions.
+- **`McpManagerView` opened without the Eval v2 notify bridge** — `patchMcpEvalV2Notify` ran after `original.call(...)`, but `wrapUIPromptContext` shallow-copies the UI context, so the copy captured the raw unpatched `notify`. The patch is applied before the wrapped call now, on both the facade and the capture hook.
+- **`builtin:mcp` warned about unreachable tools under `--eval-v2-only`** — When Eval v2 bridges codemode MCP tools without loading Pi's built-in `codemode` tool, `builtin:mcp` emitted "MCP tools are only reachable from the codemode or tool_search tool, but neither is active". `pi-grok-adapter` now drops that specific warning when `eval_v2_only` is set.
+
+### Verification
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21** (36 assertions). `test-eval-pi-mcp.mjs`, `test-env-tool.mjs` (8 assertions) and `test-shell-backend.mjs` also pass.
+- esbuild parses `extensions/pi-grok-bash/{index,eval}.ts` and `extensions/pi-grok-rpc-compat/index.ts` cleanly; `git diff --check` is clean.
+- Rust changes were reviewed statically only: `viewport_area`/`reset_back_buffer` exist on `xai_ratatui_inline::Terminal`, `for_image_path`/`install_block_viewer`/`EntryId::new`/`ViewerKind::PlainText` resolve, `RenderBlock::image_references` reaches `OtherToolCallBlock` through the delegate macro, and `PiAgent::eval_v2_only` exists. No local Cargo command was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux and the release build for this tag.
+
+## [0.1.15-beta.3] - 2026-11-26
+
+### Added
+
+- **Native Pi MCP bridge (`builtin:mcp` + `grok-pi mcp`)** — `grok-pi` now loads Pi's built-in `builtin:mcp` extension by default (disable with `--no-mcp`) without starting `builtin:codemode`, reusing Pi's native `mcp.json`, `mcp-auth.json` OAuth store, and `/mcp` commands (`/mcp`, `/mcp login`, `/mcp logout`, `/mcp reconnect`). Added `grok-pi mcp <args...>` CLI passthrough directly to `pi mcp` (list, add, remove, login, logout), wired `pi-grok-rpc-compat` to re-bind Remote TUI on every `setUIContext` so Pi's original `McpManagerView` opens reliably in Grok Pager, and registered `app.message.copy` (`Ctrl+X`) in Remote TUI for copying OAuth authorization URLs.
+- **Pi 1.0–1.6 CLI, keybinding, and tool-timing parity** — Added `grok-pi auth <args...>` passthrough to Pi 1.5.1's `pi auth login`/`logout` CLI; updated `tools_extension` to handle Pi 1.0.4/1.1.0 `--tools +name,-name` delta syntax and `*` glob patterns (preventing `-t +codemode` from disabling the Bash bridge); aligned Remote TUI `app.message.copy` default to Pi 1.0.1's `Ctrl+X`; and forwarded Pi 1.1.0's `tool_execution_end.durationMs` through `pi-grok-adapter` into `xai-grok-pager` tool cards.
+- **Eval v2 × Pi Codemode MCP parity (without `builtin:codemode`)** — `EvalSessionToolBridge` now honors Pi's `exposure` (`codemode`/`deferred` tools are discoverable and callable inside Eval v2 while `hidden`/`model-only`/`codemode`/`tool_search` fail closed), forwards `structuredContent`, `namespace`, `outputSchema`, and `annotations`, and incrementally syncs `runner.getAllRegisteredTools()` so `/mcp login`, `/mcp reconnect`, and `tools/list_changed` immediately bind the new connection. Eval v2 declares `reachesTools` so `builtin:mcp` waits for referenced servers before executing a cell, rewrites `sections.mcp_servers` from `codemode` scripts to `eval` scripts, and exposes `ALL_TOOLS`, `searchTools(query, { namespace, limit })`, `describeTool`, `describeNamespace`, `tools.namespaces()`, and `tools.describeNamespace()` in both JS and Python workers.
+
+### Changed
+
+- **Steering, follow-up, and Pi keybinding alignment** — Live steering messages render immediately in the transcript, `clear_queue` backs steering undo/edit parity with `pi-main`, `Alt+Enter` and `Alt+Up` align with `pi-main` queue/steer shortcuts, and double-Enter key-repeat guards prevent accidental duplicate submissions.
+- **Direct `!bash` / `!!bash` execution without queuing** — `!bash`, `!!bash`, and `!!!bash` run immediately via Pi's `bash` RPC (`excludeFromContext: true` for `!!`) without creating queue echo rows, stream live `bash_execution_update` deltas into the Execute card with a 128 KB UTF-8-safe tail cap, and dispatch queued follow-ups after completion.
+
+### Fixed
+
+- **Every `console.*` write inside an Eval v2 JS cell was discarded** — The REPL started with `output: replOutput`, a `PassThrough`, but only the Node 26+ branch (where REPL domains are gone) forwarded those bytes to `process.stdout`; on Node ≤24, which does create a REPL domain, `console.log` output never reached the kernel protocol, so cells that logged instead of returning a value reported `(no output)`. The forwarder is now unconditional, and the `Uncaught ...` salvage only runs on the domain-less branch.
+- **Model switch and metadata updates triggered phantom `Thinking…`** — `PiAgent::send_update` now stamps `turnStartMs`/`streamStartMs`/`promptId` only on real agent output updates (excluding `AvailableCommandsUpdate`, `SessionInfoUpdate`, `ConfigOptionUpdate`, `CurrentModeUpdate`, `UserMessageChunk`, and empty `totalTokens` placeholder chunks), and `xai-grok-pager`'s tracker gates `pre_create_thinking` on non-empty agent output.
+- **`Esc` during concurrent `!bash` orphaned the running LLM turn** — `PiAgent::cancel` now sends both `abort_bash` and `abort` whenever a direct `!bash` command runs alongside an active agent turn, preventing background LLM streams from continuing after cancellation.
+- **Pi RPC session refresh, `agent_settled.aborted`, and `disposition` parity** — `replace_bootstrap()` preserves running/queue state on same-session refreshes, `agent_settled.aborted` and `prompt` `data.disposition` (`handled`/`started`/`queued`) settle cleanly, and `summarization_retry_*` status updates surface in the status line.
+- **Node 26 top-level `await` rejection timeout in Eval v2** — Added a `replOutput` fallback when `server._domain` is absent (Node 26+) so rejected top-level `await` host calls settle immediately instead of timing out.
+- **Upstream `pi-main` parity for MCP `isError` results, `/login` unresolved `!command` keys, and `!bash` `fullOutputError`** — Eval v2 now resolves MCP `isError: true` results that carry `structuredContent` instead of throwing (`pi-main` `1acc72acd`); `/login` maps `{ configured: false, source: "stored" }` to `{ kind: "unresolved" }` so `OAuthSelectorComponent` displays `stored key did not resolve` (`pi-main` `585648aaf`); and `format_bash_result()` surfaces `fullOutputError` when truncated `!bash` output cannot be written to a temp file (`pi-main` `943a99e3c` / `8209929fb`).
+
+### Verification
+
+- `node extensions/pi-grok-bash/test-v2.1.mjs` → **PASS 1 – PASS 21** (including PASS 3 for the host tool envelope, PASS 20 for Eval v2 × Pi Codemode MCP parity, and PASS 21 for MCP reconnect/login tool handler refresh). PASS 3 is what caught the dropped `console.*` output above; it failed with `(no output)` against `v0.1.15`, so this beta carries a real fix, not only a test repair.
+- Static checks (`git diff --check`, esbuild syntax checks, and Rust delimiter balance) pass; `pi-main` remains untouched. No local Cargo commands were run.
+
+## [0.1.15] - 2026-11-26
+
+### Added
+
+- **`/trace` plus Pi custom tool renderers** — `/trace` and the Left-arrow `__pi_trace` path inspect full JSONL entries in a bordered two-pane overlay with clickable kind-filter pills, live multi-term search, and `Pretty → Pi Element → Raw JSON` cycling. Custom Pi plugin tools open their own `renderCall`/`renderResult` popup (`__pi_tool_render`) behind a new F2 setting, `Pi custom tool renderer` (`pi_custom_tool_renderer`, default **off** — off keeps the generic JSON viewer). Built-in adapted tools (`read`, `edit`, `write`, `bash`) always keep their native viewers, and each session remembers its per-tool view mode.
+- **`/resume` session management shortcuts** — `Ctrl+S` cycles sort, `Ctrl+N` filters named-only sessions, `Ctrl+D` deletes behind a confirmation (the current session is protected), `Ctrl+P` toggles the path column, and `Ctrl+R` renames. Delete goes through `trash` with an `unlink` fallback; rename appends a `session_info` entry to the session JSONL and never writes PSM's SQLite index.
+- **Cross-platform `sessions-lite.db` fallback index** — For users without PSM (`sessions.db`), a lazily maintained `sessions-lite.db` (WAL, incremental `(path, mtimeMs, size)` sync, bounded 16 KB head + 32 KB tail probe, lazy detail hydration, corrupt-DB self-recovery, in-memory fallback when no SQLite binding exists) keeps `/resume`, `@session`, search, and ID resolution working. It is activated only when `sessions.db` is absent and never writes to PSM's database.
+- **TS `extensions_modal` and `goal_detail` overlays** — Heavyweight Rust modals moved to `extensions/pi-grok-config/extensions-modal-tui.ts` (`__pi_extensions_modal`) and `extensions/pi-grok-goal/goal-detail-tui.ts` (`__pi_goal_detail` / `/goal-detail`), joining the shared split-pane surface with `DividerDragController`, `RenderCoalescer`, and bounded preview caching.
+
+### Changed
+
+- **`/resume` rebuilt for Pi parity and 10k+ session scale** — Session titles are truncated without `…`; local filtering and SQLite FTS share one debounce with a `searching…` indicator, an `Enter` flush, and cancel on `Esc`/close; session details render through Pi's `Markdown` component with an overlay-theme mapping. The 300-session cap is gone: rows load without joining details, sorting happens in JS over ISO timestamps, a DB/WAL `(ino, size, mtimeMs)` fingerprint caches the catalog, right-pane details hydrate by primary-key lookup, and an O(1) row map keeps fullscreen scrolling flat. `/resume` now defaults to project scope, the fullscreen divider drags (ratio kept in memory only), and `/review` collapses every 3 path levels into one tree node.
+- **Fast point lookup for session paths** — `PiAgent::resolve_session_path` issues an O(1) indexed SQLite point lookup before falling back to a disk scan, instead of loading and hashing the entire catalog for one ID.
+- **Cheaper Pi RPC stdout handling** — The child stdout reader uses a 64 KB `BufReader`, and response routing matches `type`/`id` without allocating an owned ID for every streaming event.
+- **Read-only PSM probing** — The `psm_session_catalog` port probe caches its answer for 3 s and honors `PI_CODING_AGENT_DIR`, so repeated catalog reads stop re-probing the PSM server.
+
+### Fixed
+
+- **`/resume` and `@session` were empty without PSM** — `openReadOnlySqlite` opened our own `sessions-lite.db` read-only, but SQLite needs to create the `-shm`/`-wal` sidecars for a WAL database, so the connection opened successfully and then every query failed with `unable to open database file`, yielding an empty list. The lite index now opens writable (all writes still confined to `session-lite-db.ts`) while PSM's `sessions.db` stays strictly read-only.
+- **`xai-grok-pager` did not compile** — `custom_tool_render_call_id` called `crate::app::dispatch::get_active_agent`, but `dispatch` only re-exports `SwitchCause` and `switch_to_agent` from `ctx`, so the name never resolved (E0425). The dispatcher now imports `get_active_agent` from `super::ctx`, matching every other caller.
+- **`xai-grok-pager-bin` did not compile** — `write_rollback_extension` kept its `.context("create rollback control dir")` call after the injector rewrite dropped `anyhow::Context` from its imports (E0599). The import is restored.
+
+### Verification
+
+- `bun test --timeout 15000 extensions/pi-grok-tui-kit/ extensions/pi-grok-mentions/ extensions/pi-grok-tree/ extensions/pi-grok-review/ extensions/pi-grok-config/ extensions/pi-grok-remote-tui/ extensions/pi-grok-goal/` → **122 pass, 0 fail, 1,254 expect() calls** across 16 files. The WAL read-only defect above was found by that suite and fixed before this release.
+- Changelog self-check (`python3 scripts/extract-changelog-section.py --self-test`) and strict section extraction with `--with-prereleases` both pass; `git diff --check` is clean.
+- No local Cargo build, `check`, or test was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux (`pi-slim-linux-checks.yml`) and the six-platform `release.yml` build for this tag.
+
+## [0.1.15-beta.2] - 2026-11-25
+
+### Fixed
+
+- **`xai-grok-pager` did not compile** — `custom_tool_render_call_id` called `crate::app::dispatch::get_active_agent`, but `dispatch` only re-exports `SwitchCause` and `switch_to_agent` from `ctx`, so the name never resolved (E0425). The dispatcher now imports `get_active_agent` from `super::ctx`, matching every other caller.
+- **`xai-grok-pager-bin` did not compile** — `write_rollback_extension` kept its `.context("create rollback control dir")` call after the injector rewrite dropped `anyhow::Context` from its imports (E0599). The import is restored.
+
+### Verification
+
+- `v0.1.15-beta.1` never produced a release: its `release.yml` macOS ARM64 job failed on the E0425 above, and the Linux source checks found the E0599 after that was fixed. Both are compile-time defects in code that had never been pushed before this release, not behaviour changes.
+
+## [0.1.15-beta.1] - 2026-11-25
+
+### Changed
+
+- **Content-addressed cache for embedded TS extensions (`grok-pi-ext-cache`)** — Every bundled TypeScript extension is now materialized into a deterministic FNV-1a content-hashed directory under `<temp_dir>/grok-pi-ext-cache/<name>-<hash>/` instead of a fresh random `TempDir` with per-file `fsync` on each launch, so `jiti`'s on-disk `fsCache` hits across runs and built-in extensions are transpiled once rather than every startup (30-extension load: `6,604.8 ms` cold → `337.6 ms` warm, `-94.9%`). Writes go to a sibling temp path and are renamed into place, and a file whose byte length already matches is left untouched, so concurrent `grok-pi` launches never observe half-written `.ts` modules. `tui_kit.rs` now owns the shared primitives (`write_cached_file`, `materialize_cached_bundle`, `materialize_cached_file`, `materialize_cached_tui_bundle`, `TUI_KIT_FILES`) plus the `CachedExtensionFile` handle, and the 22 injectors that previously owned per-launch sources delegate to them. Process-private control files (`control.json`, control tempfiles) deliberately stay on `TempDir`/`NamedTempFile`.
+- **Timeline rail ticks mark decisions, not polling** — Added a `plan` family (`P`) for `exit_plan_mode` and trimmed the subagent/team families to key moments: `spawn_subagent`, `send_message_to_subagent`, `kill_command_or_subagent`; `spawn_team_agent`, `spawn_team`, `team_send_message`, `team_followup_task`, `team_interrupt`. `list_subagents`, `get_command_or_subagent_output`, `team_wait`, `team_list`, and `team_report` no longer claim a rail slot (the transcript still shows them inline), and tests pin the exact per-family membership.
+
+### Verification
+
+- `bun test` in `extensions/pi-grok-remote-tui/` (7 pass) and `extensions/pi-grok-tui-kit/` (11 pass, including the Rust-injector embedding parity test) both pass; `git diff --check` is clean.
+- No local Cargo build, `check`, or test was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux (`pi-slim-linux-checks.yml`) and the `v0.1.15-beta.1` prerelease build.
+
+## [0.1.14] - 2026-11-25
+
+### Added
+
+- **Pi-native `@` object mentions (`@session`, `@skill`, `@file`, `@folder`, `@mcp`)** — Resolved `@` references are injected as `custom_message` XML blocks (`<referenced_objects>` with structured `<session>`, `<skill>`, `<file>`, `<folder>`, `<mcp>` tags) instead of mutating `systemPrompt`, preserving LLM prompt KV caching while persisting resolved references visibly in session JSONL across turns. Pickers are TS-pluginized on a shared `extensions/pi-grok-tui-kit/` base, sized `90vw × 90vh` with short model names, debounced `rg` grep (`180ms`) and SQLite FTS5 session search (`150ms`), Pi syntax-highlighted code previews, and HD image previews (Herdr / Kitty / iTerm2 native overlays with Half-Block fallback).
+- **Fullscreen Codex-style `/resume` session command center** — Edge-to-edge split workspace with a `Sessions · Group: Project` bar, `All` / `Project` filter tabs, inline `/` search, project-grouped left table, and right `Session details` pane. Rows carry deterministic FNV-1a per-session identity colors (modeled on Codex's `thread_color.rs`), trimmed model names (`magpie/auto/deepseek-v4.1-flash` → `deepseek-v4.1-flash`), and `Msgs` / `Created` / `Updated` columns. Search spans the entire session archive (not just the top 300 in memory) via PSM's SQLite `message_fts` (FTS5) plus `sessions` metadata/body matching, with highlighted `Match` snippets.
+- **Standalone TS overlays: `/tree`, `/review`, `/review-session`, `/review-message`, `/pi-config`** — `/tree` renders flat linear chains (only fork points add `├─`/`└─`), sized `90vw × 90vh`, with native `TuiMouseEvent` support (click pills/close/rows, double-click jump, wheel scroll) and `pi-main` shortcuts (`Alt+←/→` branch jump, `Home/End`, `Ctrl+X` copy, `Shift+L` label editor, `Shift+T` timestamps, `Ctrl+D/T/U/L/A`, `Ctrl+O`/`Shift+Ctrl+O` filters). `/review` and `/pi-config` render over the Rust `PiResourceCatalog` API; `/pi-config` becomes the TS resource manager.
+- **Live Remote TUI** — Resize support via `Effect::RemoteTuiResize` (`pi/ui/remote_tui/resize`) threaded from `xai-grok-pager` through `pi-grok-adapter` into `extensions/pi-grok-remote-tui/`, updating both active overlays and persisting `<meta>.viewport.json` so later overlays open at live dimensions. Larger Timeline hover cards (width `36–72` cols, up to 14 rows) with wrapped prompts, section dividers, and `+`/`-` colored file summaries.
+- **Pi model catalog cache & pre-ready model switching** — Hydrates from `${GROK_HOME:-~/.grok-pi}/pi-models-cache.json` (falling back to `~/.pi/agent/models.json` and `settings.json`) and refreshes atomically when Pi finishes loading, so `/model` (`Ctrl+M`), `NextModel`, and `CycleThinkingLevel` work before Pi finishes booting; pre-ready choices are stashed in `deferred_model_switch` and queued prompts are held by `model_switch_pending` until `SwitchModelComplete`.
+- **Standalone OMP Shell with on-demand download TUI** — `grok-pi-shell-host` is decoupled from main release tarballs into its own `omp-shell-host-latest` release with a stable `grok-pi-shell-host-macos-arm64.tar.gz` alias. `[ui].pi_omp_shell` stays off by default; enabling it in F2 Settings checks `PI_GROK_OMP_SHELL_HOST`, `${GROK_HOME:-~/.grok-pi}/bin/grok-pi-shell-host`, and `PATH`, then opens a live progress modal (resolve → streaming download bar → extract → `--handshake` verify → atomic install) when missing.
+- **Timeline trackpad haptics (macOS)** — Driven through the private macOS trackpad actuator, with a configurable hover strength and materially stronger tick feedback.
+
+### Changed
+
+- **Pi runtime bumped to upstream Pi `v1.6.0+80`** — The pinned `pi-main` submodule advanced from `v1.5.2+100` (`a40abecaa`) to `v1.6.0+80` (`8209929fb`), 348 upstream commits. Rust toolchain bumped to `1.97.0`; extension dev folder loading and the `bash_env_tool` environment tool are wired through.
+- **Faster `grok-pi` startup** — Added a `<1ms` fast-path in `pi_version.rs` (`read_managed_pi_version`) that reads `~/.pi/agent/install/current-version` instead of spawning `pi --version` (~1.9s), and converted heavy TUI/data imports in `pi-grok-mentions`, `pi-grok-review`, `pi-grok-tree`, and `pi-grok-config` to lazy `await import(...)` so startup skips synchronous `jiti` transpilation of unused overlays.
+- **`pi-slim` becomes the default feature set and default-run binary** — `xai-grok-pager-bin` now defaults to `default-run = "grok-pi"` with `default = ["sandbox-enforce"]`; the stock `xai-grok-pager` binary moved behind `required-features = ["stock-agent"]` and the previous fat default list was preserved as `stock-full`. Release builds stay on `--bin grok-pi --no-default-features --features release-dist,sandbox-enforce`.
+- **Default `Thinking stream mode` set to `Height hold`** — Collapsing thinking blocks during an active turn holds scrollback height without viewport bounce. The mode remains configurable; Pi working-message projection sits behind an F2 toggle (default off).
+- **Single-platform / dynamic release matrix** — Beta tags build macOS ARM64 only as a prerelease and never move `releases/latest`; stable tags build all six platforms. `scripts/release-targets.json` is the single source of truth, `prepare-matrix` resolves it dynamically, and release CI is pinned to `ubuntu-24.04`.
+- **Reply emphasis pills, tool-call density, and a fresh-session context bar** — Visual density is now tuned per surface instead of globally.
+
+### Fixed
+
+- **`/resume` correctness** — Pressing `/` on an empty search bar focuses search instead of inserting a duplicate literal `/`; a reserved 2-column gap keeps truncated titles from clipping `Msgs`/`Model`/`Created`/`Updated`; the dark-terminal identity palette was upgraded to Codex-style soft pastels with an automatic light-terminal fallback; and `Pi session <id> is not in the local catalog` is fixed by lazily hydrating `session_paths` from PSM's global SQLite catalog in `PiAgent::resolve_session_path`.
+- **Remote TUI input bleed** — Unhandled mouse events (including macOS trackpad `ScrollLeft`/`ScrollRight`) are absorbed and `dispatch_scroll` / `tick_scroll` are blocked while an overlay is active; covered cells and transparent span backgrounds reset to `theme.bg_base` in `render_remote_tui_overlay_surface`.
+- **`@` mentions empty after startup or new sessions** — The latest `pi/ui/mentions_catalog` payload is persisted on `AppView` and seeded into `file_search.mention_catalog` for the welcome prompt, dashboard composers, and every newly created, loaded, or forked `AgentView`.
+- **Welcome screen routing** — Remote TUI overlays render on `ActiveView::Welcome` (`welcome_remote_tui_rect`), and `dispatch_show_session_picker` routes straight to `__pi_resume_session` when an external agent is active, so `Ctrl+R` / `F3` open the TS overlay instead of the Rust picker.
+- **Herdr lifecycle authority takeover** — Full-lifecycle delivery is fixed so Header state is no longer dropped on takeover.
+- **Tool `details` preserved during session replay** — `toolResult` `message_end` todos survive replay, and the top `TodoPane` auto-shows on `todo` tool updates.
+
+### Verification
+
+- Changelog self-check (`python3 scripts/extract-changelog-section.py --self-test`) and strict section extraction with `--with-prereleases` both pass; `git diff --check` is clean.
+- No local Cargo build, `check`, or test was run — per `AGENTS.md`, Rust verification is delegated to GitHub Actions Linux (`pi-slim-linux-checks.yml`) and the six-platform `release.yml` build for the `v0.1.14` tag. The `v0.1.14-beta.14` prerelease build failed before compiling ("The job was not acquired by Runner of type hosted"), so this stable tag is the first full six-platform build of the beta.14 feature set.
+
+## [0.1.14-beta.14] - 2026-11-24
+
+### Changed
+
+- **Inject `@` mentions as Pi-native `custom_message` XML blocks instead of mutating `systemPrompt`** — Switched `extensions/pi-grok-mentions/index.ts` `before_agent_start` from `systemPromptOptions.sections.referenced_objects` to returning `{ message: { customType: "pi-grok-mentions/v1", display: false, content: "<referenced_objects>...</referenced_objects>" } }` with structured `<session>`, `<skill>`, `<file>`, `<folder>`, and `<mcp>` XML tags, preserving LLM prompt KV caching and persisting resolved references visibly in session JSONL across turns.
+- **Enlarged `@session`/`@skill`/`@file`/`@mcp` overlays to `90% × 90%`, short model names, debounced search, and Pi syntax-highlighted file previews** — Updated all four `@` mention pickers to `90vw × 90vh` (removing the `34`-row `computeSplitGeometry` cap), reused `shortModelName` in bordered `@session` left/right panes, added debounced `rg` grep (`180ms` with `searching…` indicator and Enter flush) + debounced SQLite FTS5 session search (`150ms`), and wired Pi's built-in `highlightCode` + `getLanguageFromPath` into `@file` right-pane code previews with per-file caching.
+- **`/review` TS TUI enlarged to `90% × 90%`** — Updated `extensions/pi-grok-review` `overlayOptions` to `width: "90%"`, `maxHeight: "90%"` and removed the `34`-row ceiling in `ReviewTui::render` so tall terminals use the full 90% viewport height.
+- **Colorful Codex-style `/resume` rows with short model names, Created/Updated, and message counts** — Added deterministic FNV-1a per-session identity colors (modeled on Codex's `thread_color.rs`), trimmed model names to the trailing segment after `/` (`magpie/auto/deepseek-v4.1-flash` → `deepseek-v4.1-flash`), and displayed `Msgs`, `Created`, and `Updated` in both the fullscreen left table and right `Session details` panel.
+- **TS `/resume` full-text search across all historical sessions** — Added `searchSessionPickerRecords` in `extensions/pi-grok-mentions/session-data.ts` querying PSM's SQLite `message_fts` (FTS5) + `sessions` metadata/body `LIKE` across the entire session archive (not just the top 300 loaded in memory) and displaying highlighted `Match` snippets in the fullscreen right details pane.
+- **`/tree` flat linear-chain rendering, `90% × 90%` sizing, mouse support, and `pi-main` shortcuts** — Fixed `buildFlattenedSessionTree` so linear single-child chains stay flat instead of indenting diagonally on every turn (only fork points add `├─`/`└─` and increase depth); enlarged `/tree` to `90vw × 90vh` (`computeSplitGeometry` `heightRatio`/`maxRows` override); added native `TuiMouseEvent` handling (click pills/close/rows, double-click jump, left/right wheel scroll); and aligned `pi-main` shortcuts (`Alt+←/→` branch jump, `Home/End`, `Ctrl+X` copy, `Shift+L` inline label editor, `Shift+T` timestamps toggle, `Ctrl+D/T/U/L/A` & `Ctrl+O`/`Shift+Ctrl+O` filters).
+
+### Fixed
+
+- **Live Remote TUI terminal resize support** — Added `Effect::RemoteTuiResize` (`pi/ui/remote_tui/resize`) from `xai-grok-pager` through `pi-grok-adapter` into `extensions/pi-grok-remote-tui/` (`host.ts`, `transport.ts`, `layout.ts`), updating both active Remote TUI overlays on `Event::Resize` and persisting `<meta>.viewport.json` so subsequently opened overlays immediately use live terminal dimensions.
+- **Fixed `/resume` duplicate `/` on search focus, right-column misalignment on truncated titles, and dark-terminal pastel colors** — Pressing `/` on an empty `/resume` search bar now focuses search without inserting a duplicate literal `/`, reserved a 2-column gap between truncated session titles and `Msgs`/`Model`/`Created`/`Updated` so columns stay strictly aligned without right-edge `…` clipping, and upgraded the dark-terminal session identity palette to Codex-style soft pastels (with automatic light-terminal fallback).
+- **Welcome screen `/resume` & shortcuts now open the fullscreen TS TUI** — Rendered Remote TUI overlays on `ActiveView::Welcome` (`welcome_remote_tui_rect`) and routed `dispatch_show_session_picker` directly to `__pi_resume_session` whenever `external_agent` is active.
+- **Stopped trackpad scroll & background tint bleed through Remote TUI overlays** — Absorbed unhandled mouse events (including macOS trackpad `ScrollLeft`/`ScrollRight`) and blocked `dispatch_scroll` / `tick_scroll` while a Remote TUI overlay is active, and reset covered cells + filled transparent span backgrounds with `theme.bg_base` in `render_remote_tui_overlay_surface`.
+
+## [0.1.14-beta.13] - 2026-11-24
+
+### Changed
+
+- **Pi runtime bumped to upstream Pi `v1.6.0+80`** — Advanced the pinned `pi-main` submodule from `v1.5.2+100` (`a40abecaa`) to `v1.6.0+80` (`8209929fb`), 348 upstream commits across the v1.6.0 release.
+- **Faster `grok-pi` startup (managed Pi version fast-path + lazy TS TUI imports)** — Added a `<1ms` fast-path in `pi_version.rs` (`read_managed_pi_version`) to read `~/.pi/agent/install/current-version` directly instead of spawning `pi --version` (~1.9s) before starting Pi RPC, and converted heavy TUI/data imports in `pi-grok-mentions`, `pi-grok-review`, `pi-grok-tree`, and `pi-grok-config` to lazy `await import(...)` inside command handlers so startup skips synchronous `jiti` transpilation of unused overlays.
+- **Larger, richer Timeline hover card** — Expanded the Timeline tick hover popup width (`36–72` cols at 60% of scrollback, up from `24–48`) and height (up to 14 rows, up from 6–7), wrapped user prompts to 2 lines, added subtle `─` section dividers between user prompt / assistant reply / file changes, raised captured file summaries from 2 to 6 (showing up to 5 file rows + overflow count), and colored `+added` green / `-deleted` red in both `extensions/pi-grok-remote-tui/timeline-format.ts` and the native Rust fallback.
+## [0.1.14-beta.12] - 2026-11-24
+
+### Changed
+
+- **Fullscreen Codex-style `/resume` TS TUI** — Upgraded `/resume` (`__pi_resume_session`) in `extensions/pi-grok-mentions` to an edge-to-edge full-screen (`width: "100%"`, `maxHeight: "100%"`, `anchor: "top-left"`) split workspace modeled on Codex's Agent Command Center: top `Sessions · Group: Project` bar with `All` / `Project` filter tabs and inline `/` search, left project-grouped session table (`Title`, `Model`, `Updated`) with high-contrast inverted selection, right `Session details` panel (`Model`, `Updated`, `Project`, scrollable `Last messages` preview), and full keyboard + mouse support.
+
+### Fixed
+
+- **Aligned all `/resume` shortcuts to the TS TUI** — Routed `AgentView::open_session_picker()` (`Ctrl+R` / `ActionId::OpenSessions`) and Welcome `F3` through `Action::ShowSessionPicker` so external Pi sessions consistently open the TS `/resume` overlay instead of the Rust session picker.
+- **Fixed `Pi session <id> is not in the local catalog` on `/resume`** — Added `PiAgent::resolve_session_path` in `pi-grok-adapter` to lazily hydrate `session_paths` from PSM's global SQLite catalog (with local session directory scan fallback) on cache misses across `load_session`, `prompt`, `x.ai/session/rebind`, and `x.ai/session/delete`.
+- **Fixed `@` mentions showing empty after startup or new sessions** — Persisted the latest `pi/ui/mentions_catalog` payload on `AppView` and seeded `file_search.mention_catalog` for `welcome_prompt`, dashboard composers, and every newly created, loaded, or forked `AgentView`.
+
+## [0.1.14-beta.11] - 2026-11-24
+
+### Added
+
+- **Pi model catalog cache & instant pre-ready model switching** — Hydrates external Pi sessions at startup from `${GROK_HOME:-~/.grok-pi}/pi-models-cache.json` (falling back on cold launch to Pi's existing `~/.pi/agent/models.json` and `~/.pi/agent/settings.json`) and refreshes the cache atomically whenever Pi finishes loading (`SessionCreated`, `WorktreeSessionCreated`, `SessionLoaded`). Users can open `/model` (`Ctrl+M`), cycle models (`NextModel`), or adjust thinking level (`CycleThinkingLevel`) before Pi finishes booting; pre-ready selections are stashed in `deferred_model_switch`, dispatched ahead of background fetches on session ready, and strictly hold queued user prompts via `model_switch_pending` (also fixed in `handle_session_loaded`) until `SwitchModelComplete`.
+- **Standalone OMP Shell on-demand download TUI** — Decoupled `grok-pi-shell-host` from main `grok-pi` release tarballs in `.github/workflows/release.yml` and published a stable alias (`grok-pi-shell-host-macos-arm64.tar.gz`) alongside content-addressed archives on `omp-shell-host-latest`. `[ui].pi_omp_shell` stays off by default; toggling it on in F2 Settings now checks local paths (`PI_GROK_OMP_SHELL_HOST`, `${GROK_HOME:-~/.grok-pi}/bin/grok-pi-shell-host`, `PATH`) and, when missing, opens a live progress TUI modal (resolving → streaming download bar → `tar` extract → `--handshake` verification → atomic install) before enabling and persisting `pi_omp_shell = true`.
+- **Timeline trackpad haptics (macOS)** — Drive timeline haptic feedback via the private macOS trackpad actuator (`f5dd07a4`).
+
+### Changed
+
+- **Default `Thinking stream mode` set to `Height hold`** — Switched `[ui].thinking_stream_mode` default from `inline` to `height_hold` so collapsing thinking blocks during an active turn hold scrollback height without viewport bounce.
+- **Pi-only build slimming (S12)** — Gated 10 stock-only dependencies behind `stock-agent` without touching `Cargo.lock`: `tokio-retry`, `backon`, `webbrowser`, `nucleo`, and `xai-computer-hub-sdk` in `xai-grok-shell`, plus `signal-hook`, `portable-pty`, `backon`, `flate2`, and `tar` in `xai-grok-pager` (gating `pty_wrap`/`wrap_cmd` and `trace_cmd` archive/upload runtime while preserving `TraceArgs` CLI parsing). Added CI closure guards asserting `tokio-retry` and `signal-hook` stay out of the `grok-pi` compile closure.
+- **CI workflow cleanup** — Dropped unused verification workflows and the redundant `main`-push CI trigger (`2e0eb846`).
+
+### Fixed
+
+- **OMP Shell Host dependency lock** — Locked `grep-searcher` in `tools/grok-pi-shell-host` to the vendored fork to prevent resolution drift in CI builds (`e96fcbaf`).
+
+### 中文说明
+
+- **Pi 模型目录本地缓存与启动前切换模型**：启动时立即从 `~/.grok-pi/pi-models-cache.json` 预热模型列表（首次冷启动自动读取 Pi 已有 `~/.pi/agent/models.json` 与 `settings.json`），每次 Pi 加载完成后后台原子覆写最新缓存；在 Pi 加载完成前即可通过 `/model`、`Ctrl+M`、`NextModel`、`CycleThinkingLevel` 切换模型并暂存，待 Pi 就绪后优先下发切换并严格等待 `SwitchModelComplete` 后再发送排队的用户消息（同步修复 `handle_session_loaded` 中 `model_switch_pending` 置位偏晚的竞态）。
+- **OMP Shell 独立构建与 F2 按需下载 TUI**：从 `release.yml` 主发布包中解耦 `grok-pi-shell-host`（避免主二进制/压缩包体积膨胀），在 `omp-shell-host-latest` 独立发布并同步提供稳定别名资产；F2 `OMP Shell backend` 默认关闭，开启时若本地未安装则弹出实时下载进度 TUI（查询发布 → 流式进度条 → 解压 → `--handshake` 校验 → 安装到 `~/.grok-pi/bin/grok-pi-shell-host`），全部成功后才开启并持久化，失败或取消保持关闭。
+- **思考流模式默认切换为 `Height hold`**：将 `[ui].thinking_stream_mode` 默认值改为 `height_hold`，减少思考块折叠时的滚动跳动。
+- **S12 架构瘦身**：将 `xai-grok-shell`（`tokio-retry`、`backon`、`webbrowser`、`nucleo`、`xai-computer-hub-sdk`）与 `xai-grok-pager`（`signal-hook`、`portable-pty`、`backon`、`flate2`、`tar`）共 10 个 Stock-only 依赖及 `wrap`/`trace` CLI 运行时门控至 `stock-agent`（零 `Cargo.lock` 改动），并在 CI 中新增 `tokio-retry` 与 `signal-hook` 的 Pi 负向闭包断言。
+- **Timeline 触控板震动反馈**：macOS 下通过私有触控板驱动为 Timeline 交互提供触觉反馈。
+- **OMP Shell Host 与 CI 修复**：锁定 `grok-pi-shell-host` 的 `grep-searcher` 至 vendored fork，并清理冗余验证工作流与 `main` push 触发器。
+
+## [0.1.14-beta.10] - 2026-11-23
+
+### Added / Changed
+
+- **OMP Shell (`grok-pi-shell-host`) F2 toggle, `oh-my-pi`-style trace rendering, and Enter `BlockViewer` trace preview**:
+  - Added persisted `[ui].pi_omp_shell` (`OMP Shell backend`) toggle under F2 Settings (`Agent → Pi features`); when enabled and `PI_GROK_BASH_BACKEND` is not explicitly overridden in the environment, `grok-pi` injects `PI_GROK_BASH_BACKEND=omp` on launch.
+  - Refactored inline Bash execution trace rendering in `xai-grok-pager` (`execute.rs`) after `oh-my-pi`'s shell visualizer: unwraps redundant AST wrapper nodes (`and_or`, single/multi-stage `pipeline` containers, empty/`word` nodes), renders multi-stage pipelines cleanly with `| ` continuation prefixes, suppresses duplicate trace blocks on single-command runs in scrollback, and uses compact 1-char status gutters (`×` / `▶` / `⊘` / space), lightweight shell syntax highlighting, and clean dim metadata (omitting noisy `0ms`).
+  - Wired full structured OMP execution trace into the Enter fullscreen preview modal (`BlockViewerPane::for_execute`), displayed above `Output` with late-trace change detection (`execute_generation`) and theme-switch refresh.
+- **Auto-show top `TodoPane` on `todo` tool updates** — `TodoPane::update_todos` now automatically displays the pinned top todo panel (without stealing focus) when non-empty todos arrive from `SessionUpdate::Plan`, while respecting explicit user dismissal (`Ctrl+T` / `Esc` / `[close]`) until cleared or reopened; `todo_bridge` also falls back to `details.todos` (`content` field) when `details.tasks` is absent.
+- **Preserve tool `details` during session replay and project `toolResult` `message_end` todos** — Fixed `pi-grok-adapter` `replay.rs` overwriting `raw_output` (`details`) with text-only `content` when folding history tool blocks (which wiped `todo` snapshots and OMP `shell_trace` on `/resume`), and added a `message_end` (`role: "toolResult"`) fallback projection for `todo` plans.
+
+## [0.1.14-beta.9] - 2026-11-23
+
+### Added
+
+- **Dynamic `@` mention shortcuts & TS pluginized pickers (`@session`, `@skill`, `@file`, `@mcp`)** — Rust owns the generic `MentionProviderAction` protocol (`key`, `label`, `command`), dynamic pinned bottom-bar shortcut hints, `pi/ui/mention_action` RPC dispatch, and atomic `pi/ui/mention_insert` chip insertion, while TypeScript extensions own the interactive bordered overlays:
+  - **`@session` (`Ctrl+O`)**: Full bordered left/right split TUI over PSM SQLite (`sessions.db` + `session_details_cache`) with Global/Project toggle (default Global), full metadata (created/updated timestamps, message counts, project, ID, tokens in `M` units, model), user/agent-only search and preview (strictly hiding tool calls and thinking blocks), and full mouse support.
+  - **`@skill` (`Ctrl+O`)**: Bordered left/right split TUI over Pi's live skill registry with Global/Project scope toggle, ranked multi-term search, metadata card (scope, path, updated, size, companion `scripts`/`references`/`assets` counts), lazy `SKILL.md` preview, and mouse support.
+  - **`@file` (`Ctrl+O`)**: NvChad-inspired (`nvim-tree` + `nvim-web-devicons` + `telescope`) three-mode file explorer (`Tree` lazy directory tree with indent markers, `Files·fd` smart fuzzy search, `Grep·rg` full-text search with auto-centered line preview and `@path:line` insertion), Nerd Font icons with automatic terminal detection and ASCII fallback, hidden-file toggle, and mouse support.
+  - **`@mcp` (`Ctrl+O`)**: Bordered left/right split TUI over Pi's live MCP server and tool registries (`pi.getMcpServers()` + `pi.getAllTools()`) with `All` / `With Tools` filter pills, transport/endpoint metadata, scrollable tool & description preview, and mouse support.
+- **Shared TS TUI Kit (`extensions/pi-grok-tui-kit/`) & TS `/resume` offload** — Extracted bordered split-frame geometry, header pills, search/footer rows, CJK-safe width wrapping, highlight matching, mouse hit-testing, and Nerd/ASCII icons into a shared kit consumed by all TS overlays, and routed active-agent `/resume` in `grok-pi` to the shared TS `SessionPickerTui` (`__pi_resume_session` → `Action::LoadSession`).
+- **HD image direct preview in TS `@file` explorer (Herdr / Kitty / iTerm2 + Half-Block fallback)** — Added `__pi_grok_remote_tui_image__` overlay support in `xai-grok-pager` reusing the bounded 64 MB `inline_media_cache` and `static_centered_read_viewer` (zero steady-state retransmission, automatic cleanup on switch/close), enabled Herdr Kitty graphics in `scrollback_inline_overlay_active`, and added fast header-only image probing + LRU-cached Truecolor `▀` half-block fallback in `extensions/pi-grok-tui-kit/image.ts`.
+- **Standalone TS `/tree` session branch explorer (`extensions/pi-grok-tree/`) & `/review` HD image preview** — Offloaded the `/tree` modal UI in `grok-pi` to a bordered two-pane TS plugin built on `pi-grok-tui-kit` + `ListController` (`Messages`/`All`/`Labeled` filters, active-branch & leaf indicators, live search, `Enter`/`Ctrl+S` jump via Rust `Action::NavigateSessionTree`), deduplicated Rust `pi-grok-tui-kit` bundling into `grok_pi::tui_kit`, and enabled HD image preview in `/review-session` and `/review-message`.
+- **TS `/pi-config` resource manager renderer (`extensions/pi-grok-config/`) over Rust `PiResourceCatalog` API** — Rust (`pi_resource_config.rs`) remains the single source of truth for discovery, project trust checks, and `settings.json` persistence (`to_ui_snapshot_json` / `write_ui_snapshot_file` / `apply_ui_mutation`), while TS renders the bordered two-pane UI (`All`/`Extensions`/`Skills`/`Prompts`/`Themes`, `Global`/`Project` scope toggle, source preview, and instant toggle/override callbacks via `pi_config_mutate`).
+- **Standalone TS `/review-session` & `/review-message` plugin (`pi-grok-review`)** — Migrated session and message code review in `grok-pi` to a lean TS extension sharing `file-data.ts` Nerd icons and previews, replacing the sprawling Rust review keymap with 5 intuitive actions (`↑`/`↓`, `Tab` Diff/File, `t` Tree/List, `Enter`/`c` inline note, `Ctrl+S` send feedback) plus full mouse support.
+- **Inline image previews for `read` tool results & iTerm2 graphics overlay** — `pi-grok-adapter` projects `image` blocks from Pi `read` tool outputs into `ReadFile.ImageContent`, and `xai-grok-pager` / `xai-grok-pager-render` extend scrollback inline image overlays to support both Kitty and iTerm2 graphics protocols.
+- **Folder references in the `@` dropdown** — `@` can now reference a whole folder, not just files, and the model actually learns what is inside it.
+  - **Directories are visible as directories.** Every directory row ends with `/`, so a folder is distinguishable from a file before you accept it. Previously the only way to tell was to accept and watch where the dropdown went.
+  - **Tab/Enter takes the folder itself.** Dir mode used to drill down on accept, which made it impossible to reference a directory: accepting `crates/` always descended to `crates/<child>/`. Tab/Enter now close an atomic `@crates/common` chip on the folder, while **Right Arrow** keeps its drill-down role — explore with Right, take what you see with Tab.
+  - **Folder contents reach the model.** The Pager inserts `@path` as literal text and Pi core does not expand it, so a folder reference used to arrive as a bare path. `pi-grok-mentions` now resolves bare `@path` at prompt time and, when it points at a directory, injects a `referenced_objects` outline: one level, sorted, dotfiles skipped, capped at 200 entries with an explicit "N more" note. File paths and missing paths are left untouched, and `@kind:id`, `@!`, and `@path:10` forms keep their existing handling.
+
+### 中文发布说明
+
+- **`@` 动态快捷键基座与 TS 插件化选择器（`@session`、`@skill`、`@file`）** — Rust 仅提供通用协议（`MentionProviderAction`、底部快捷键栏动态置顶、`pi/ui/mention_action` 分发与 `pi/ui/mention_insert` 原子 chip 插入），交互式带边框左右分栏 TUI 全部由 TypeScript 扩展承接：
+  - **`@session`（`Ctrl+O`）**：基于 PSM SQLite 的完整左右分栏会话选择器，默认全局并支持一键切换项目作用域，展示起止时间、消息数、项目、ID、Token（`M` 单位）与模型，搜索与预览严格隐藏工具调用与思考块，支持完整鼠标操作。
+  - **`@skill`（`Ctrl+O`）**：基于 Pi 实时技能注册表的左右分栏技能选择器，支持全局/项目切换、多词排序、元数据卡片（含附属 `scripts`/`references`/`assets` 目录统计）与 `SKILL.md` 懒加载预览。
+  - **`@file`（`Ctrl+O`）**：参考 NvChad（`nvim-tree` + `nvim-web-devicons` + `telescope`）的三模式文件浏览器（`Tree` 懒展开目录树、`Files·fd` 智能搜索、`Grep·rg` 全文检索并自动居中定位命中行与插入 `@path:line`），支持 Nerd Font 图标自动探测/降级与全鼠标操作。
+  - **`@mcp`（`Ctrl+O`）**：基于 Pi 实时 MCP 服务与工具注册表的左右分栏选择器，支持 `All` / `With Tools` 过滤、传输协议与端点元数据展示、可滚动工具列表与描述高亮预览，以及完整鼠标操作。
+- **共享 TS TUI 基础库（`extensions/pi-grok-tui-kit/`）与 TS 版 `/resume` 会话恢复** — 抽离圆角边框左右分栏布局、Header PillBar、搜索栏/Footer、CJK 安全宽度截断与换行、搜索高亮、鼠标区域命中测试及 Nerd/ASCII 图标库供所有 TS 弹窗复用；在 `grok-pi` 活跃会话下将 `/resume` 路由至共享 TS `SessionPickerTui`（`__pi_resume_session` → `Action::LoadSession`）。
+- **TS `@file` 浏览器高清图片直接预览（支持 Herdr / Kitty / iTerm2 原生叠加层与半块降级）** — 在 `xai-grok-pager` 新增 `__pi_grok_remote_tui_image__` 高清叠加层通道，复用 64 MB 有界图片缓存与 `static_centered_read_viewer`（稳态零重传、切图/关闭自动清理），同步在 `scrollback_inline_overlay_active` 放行 Herdr Kitty 图形协议，并在 `extensions/pi-grok-tui-kit/image.ts` 提供毫秒级图片头部分辨率探测与 LRU 缓存的 Truecolor `▀` 半块降级渲染。
+- **独立 TS `/tree` 会话树插件（`extensions/pi-grok-tree/`）与 `/review` 高清图预览** — 将 `grok-pi` 下的 `/tree` 弹窗迁移为基于 `pi-grok-tui-kit` + `ListController` 的双栏 TS 插件（支持 `Messages`/`All`/`Labeled` 过滤、当前分支/叶节点标识、多词搜索与 `Enter`/`Ctrl+S` 经 Rust `Action::NavigateSessionTree` 跳转），抽离 Rust 侧共享 `grok_pi::tui_kit` 挂载，并为 `/review-session` / `/review-message` 接入高清图片预览。
+- **TS `/pi-config` 资源管理渲染器（`extensions/pi-grok-config/`）+ Rust `PiResourceCatalog` 权威 API** — 严格保持“Rust 提供权威目录发现、信任校验与持久化 API（`to_ui_snapshot_json` / `write_ui_snapshot_file` / `apply_ui_mutation`），TS 仅负责渲染与交互”的边界，提供 `All`/`Extensions`/`Skills`/`Prompts`/`Themes` 分类、`Global`/`Project` 作用域切换、源文件预览与一键切换回写。
+- **独立精简 TS `/review-session` 与 `/review-message` 插件（`pi-grok-review`）** — 将 `grok-pi` 下的代码评审迁移为独立 TS 扩展并共享文件图标与预览库，彻底精简冗余快捷键（`↑`/`↓`、`Tab` 切 Diff/File、`t` 切 Tree/List、`Enter`/`c` 写批注、`Ctrl+S` 一键发给 Agent）并支持完整鼠标操作。
+- **`read` 工具图片内联预览与 iTerm2 图形协议支持** — `pi-grok-adapter` 支持透传 Pi `read` 工具返回的图片内容，`xai-grok-pager` / `xai-grok-pager-render` 扩展支持 Kitty 与 iTerm2 滚动区图片内联叠加渲染。
+- **`@` 下拉支持文件夹引用** — `@` 现在能引用整个文件夹，并且模型真的能知道里面有什么。
+  - **目录一眼可辨**：目录行统一以 `/` 结尾，接受之前就能分清文件夹和文件；以前只能接受后看下拉跳到哪才知道。
+  - **Tab/Enter 直接取整个文件夹**：目录模式过去在接受时下钻，导致无法引用目录本身（选中 `crates/` 一定进入 `crates/<子目录>/`）。现在 Tab/Enter 会在文件夹上闭合一枚 `@crates/common` chip，**右方向键**保留逐层下钻——用右方向键探索，用 Tab 取当前所见。
+  - **文件夹内容真正传给模型**：Pager 只是把 `@path` 当字面量插入，Pi 核心不展开，所以文件夹引用过去只是一个裸路径。`pi-grok-mentions` 现在在提示词阶段解析裸 `@path`，指向目录时注入 `referenced_objects` 大纲：单层、已排序、跳过点文件、最多 200 条并注明「还有 N 条」。文件路径与不存在的路径不受影响，`@kind:id`、`@!`、`@path:10` 等形式保持原有处理。
+
+## [0.1.14-beta.8] - 2026-11-21
+
+### Fixed
+
+- **Mention chips failed to compile** — `accept_mention_entry` passed a `String` where `replace_range_with_element` expects `Option<Line<'static>>`, so `xai-grok-pager` did not build and `v0.1.14-beta.7` published no assets. Accepted `@kind:` chips now render through `mention_ref_display`: `@` and the `kind:` separator in the dim accent, the kind in the path accent, the title in primary text — the same family as file chips. A plain `.into()` would have compiled but dropped the chip styling. The chip also falls back to the object id when a provider omits a title, so it never renders empty.
+
+### 中文发布说明
+
+- **修复 `@` 引用 chip 无法编译** — `accept_mention_entry` 传给 `replace_range_with_element` 的是 `String`，而该参数要 `Option<Line<'static>>`，导致 `xai-grok-pager` 编译失败、`v0.1.14-beta.7` 没有产出任何资产。现在通过新增的 `mention_ref_display` 渲染带样式的 `Line`：`@` 与 `kind:` 分隔符用暗色强调，kind 用路径色，标题用主文本色，与文件 chip 同一风格（单纯加 `.into()` 虽能过编译，但会丢掉 chip 配色）。提供方缺标题时回退到对象 id，chip 不会渲染成空。
+
+## [0.1.14-beta.7] - 2026-11-21
+
+### Added
+
+- **Extensible `@` object mentions** — the `@` completion dropdown now serves structured objects, not just files. Rust owns the generic capability (catalog state, prefix/alias matching, dropdown rendering, atomic chip insertion); TypeScript extensions own the concrete providers, so a new object type is an extension registration rather than a Pager change. Built-in providers are `@skill`, `@session`, `@mcp`, plus the existing file search, with ASCII and Chinese aliases (`@技能:`, `@会话:`, `@工具服务:`, `@文件:`).
+  - Typing bare `@` or a partial word lists matching provider headers above the usual fuzzy file rows; accepting a header drills into that provider (`@skill:`), and accepting an item inserts one atomic `@kind:title` chip that is undoable as a single edit.
+  - An explicit `@<kind>:<query>` scopes the dropdown to that provider only. `@file:`, `@f:`, `@path:` and `@文件:` stay pure file search, and `@src/main.rs:10` is still a file reference — a prefix containing `/`, `\` or `.` is never treated as a provider.
+  - `@session` reads the read-only PSM SQLite index (`~/.pi/agent/sessions/sessions.db`) instead of scanning JSONL transcripts. When the host Node runtime has no built-in `node:sqlite`, `pi-grok-adapter` hydrates the list from its compiled `rusqlite` reader, so the provider works either way.
+  - Mention resolution happens at prompt time: the `pi-grok-mentions` extension rewrites `@kind:id` into a `referenced_objects` system-prompt section, resolving skills to their file path and sessions to a bounded recent excerpt.
+
+### Fixed
+
+- **Stable release notes dropped the beta train** — `scripts/extract-changelog-section.py` split a version at `-` and discarded the prerelease part, so every `0.1.14-beta.N` collapsed to the same `(0, 1, 14)` key. Betas could not be ordered against each other, which is why a final release could not summarize the betas before it. Ordering is now full SemVer (`0.1.13 < 0.1.14-beta.1 < 0.1.14-beta.6 < 0.1.14`), and a stable tag folds every `X.Y.Z-beta.N` section of its own core version into the release notes via `--with-prereleases`. The final release's own section still leads, a beta tag still emits exactly one section, and a missing stable section still fails `--strict` instead of quietly shipping betas as the body.
+
+### Changed
+
+- **Release runbook** — `docs/usage/release.md` documents `--with-prereleases`, the SemVer ordering guarantee, and the requirement that a stable tag have its own changelog section.
+
+### 中文发布说明
+
+- **可扩展的 `@` 对象引用** — `@` 补全不再只有文件：Rust 侧提供通用能力（目录状态、前缀/别名匹配、下拉渲染、原子 chip 插入），具体对象类型由 TypeScript 扩展注册，新增一类对象无需改 Pager。内置 `@skill`、`@session`、`@mcp` 与原文件搜索，并支持中文别名（`@技能:`、`@会话:`、`@工具服务:`、`@文件:`）。
+  - 裸 `@` 或部分词会在文件结果上方列出匹配的提供方分类行；回车分类行进入该提供方（`@skill:`），回车具体条目则插入一枚 `@kind:标题` chip，整次插入是一个撤销步。
+  - `@<kind>:<query>` 把下拉收敛到该提供方。`@file:`、`@f:`、`@path:`、`@文件:` 仍是纯文件搜索；`@src/main.rs:10` 仍是文件引用——前缀含 `/`、`\` 或 `.` 时不会被当成提供方。
+  - `@session` 直接只读 PSM 的 SQLite 索引（`~/.pi/agent/sessions/sessions.db`），不扫 JSONL 原文；宿主 Node 没有内置 `node:sqlite` 时，`pi-grok-adapter` 用编译进来的 `rusqlite` 补全列表，两种运行时都可用。
+  - 引用在提示词阶段解析：`pi-grok-mentions` 把 `@kind:id` 改写成 `referenced_objects` 系统提示段，技能解析到文件路径，会话附带一段有长度上限的近期摘要。
+- **修复正式版说明丢失 beta 段落** — 提取脚本原先在 `-` 处截断版本号，把 `0.1.14-beta.N` 全部压成同一个 `(0, 1, 14)`，导致 beta 之间无法排序，正式版也就无法汇总此前的 beta。现在按完整 SemVer 排序（`0.1.13 < 0.1.14-beta.1 < 0.1.14-beta.6 < 0.1.14`），非 beta tag 会通过 `--with-prereleases` 把同核心版本的所有 `X.Y.Z-beta.N` 段落并入 release notes；正式版自己的段落仍在最前，beta tag 仍只输出一段，正式版段落缺失时 `--strict` 依旧失败，不会拿 beta 段落顶替。
+- **发布手册** — `docs/usage/release.md` 补充 `--with-prereleases`、SemVer 排序保证，以及「正式版必须有自身段落」的要求。
+
+## [0.1.14-beta.6] - 2026-11-21
+
+### Added
+
+- **Configurable thinking stream mode** — F2 → Appearance → Thinking → **Thinking stream mode** (`[ui].thinking_stream_mode`) offers three live-switchable modes to eliminate scrollback bounce during multi-tool turns:
+  - `inline` (**Inline preview**, default): existing multi-line truncated preview.
+  - `single_line` (**Single-line ticker**): renders live thinking on one fixed row (`Thinking… · <rolling tail>`) with right-anchored horizontal scrolling (Unicode/CJK width-aware, left-edge `…` + dim fade cue, and `<signature>` / `**` sanitization).
+  - `height_hold` (**Height hold**): locks scrollback high-water height as virtual bottom reserve when a thinking block collapses or folds into a verb group mid-turn so the scrollbar and upper transcript stay stationary while subsequent tool calls fill the reserved space; releases cleanly when the turn finishes.
+
+### Changed
+
+- **Pi-slim feature gating & CI cleanup** — gated `sentry`, `mixpanel`, `bm25`, `moka`, and `kanal` behind optional stock features, removed redundant test/lab workflows, and added a manual-only Linux workflow for pi-slim boundary checks.
+
+### 中文发布说明
+
+- **可配置的思考流展示模式（Thinking stream mode）** — F2 → Appearance → Thinking → **Thinking stream mode**（`[ui].thinking_stream_mode`）支持三种模式实时切换，解决多轮工具调用期间思考块反复展开/折叠导致的视口闪烁：
+  - `inline`（默认）：保持原有流式多行截断预览。
+  - `single_line`（**Single-line ticker**）：单行固定高度展示 `Thinking… · <流式尾部>`，超宽时右锚定水平滚动（兼容中文双宽字符、左边缘 `…` 与暗色渐隐提示，并自动清洗 `<signature>` 与 `**` 标记）。
+  - `height_hold`（**Height hold**）：思考块在 Turn 内顶高后折叠或被工具聚合行吸收时，将回缩高度保留为底部虚拟留白，保持滚动条与上方历史位置完全不动，后续新增工具调用自然填充留白，Turn 结束时统一释放。
+- **Pi-slim 特性拆分与 CI 精简** — 将 `sentry`、`mixpanel`、`bm25`、`moka`、`kanal` 收口到可选 stock 特性下，移除冗余测试工作流并补充手动触发的 Linux 边界检查工作流。
+
+## [0.1.14-beta.5] - 2026-11-21
+
+### Added
+
+- **Reply emphasis pills** — F2 → Agent → Pi features → **Pi reply emphasis** (`[ui].pi_emphasis`, default on). The agent writes `[[Done]]`, `[[Failed]]` and `[[Needs you]]` beside the things they describe, and the Pager draws each as a chip whose colour and icon come from the word. Seven tones: green settled, red wrong, yellow look-here, solid red consequences, cyan kind-of-work, blue ownership, soft blue context. Display only — stored messages, copied text and exports keep the original `[[Word]]` Markdown. A host bridge extension (`pi-grok-emphasis`) adds the `reply_style` system-prompt section, since Pi runs in `rpc` mode and its own markdown transformers never fire here.
+- **Tool call density** — F2 → Appearance → Tool calls → **Tool call density** (`[ui].tool_call_density`) and `/density` mirror the native Grok tool-call density: five levels (Detailed, Diff focus, Balanced, Grouped, Compact) decide whether edits render a diff or a one-line `+N/-M` row, whether shell commands keep their output preview, and which tool runs fold into a single summary row. Switching a level re-materializes the current transcript. The retired `collapsed_edit_blocks` and `group_tool_verbs` settings migrate to the closest level on first read.
+
+### Changed
+
+- **Apple Silicon-only standalone macOS builds** — new beta tags, the macOS release-cache warmer, and the independent macOS compile lab default to ARM64 only. Stable releases retain all six platform targets; explicitly requested manual release targets remain supported.
+- **Pi-slim decoupling progress** — moved the sampler runtime outside the Pi compile closure and sank pure auth configuration below shell and login.
+
+### Fixed
+
+- **Herdr full-lifecycle authority takeover** — withholds session identity until the absolute session file path is materialized (avoiding ID-locked fallback), preserves `session_start_source` across deferred `agent_start` and in-process session replacements (`new` / `resume` / `fork`), and preserves fast lifecycle transitions across bounded socket backlogs.
+- **Fresh-session context bar** — preserves the context status bar on fresh sessions and tolerates compact context status rendering.
+
+### 中文发布说明
+
+- **回复强调标签（Reply emphasis pills）** — F2 → Agent → Pi features → **Pi reply emphasis**（`[ui].pi_emphasis`，默认开启），支持在回复中将 `[[Done]]`、`[[Failed]]`、`[[Needs you]]` 等标记渲染为带颜色与图标的胶囊标签（仅展示层，复制与导出保留原 Markdown）。
+- **工具调用密度（Tool call density）** — F2 → Appearance → Tool calls → **Tool call density**（`[ui].tool_call_density`）与 `/density` 对齐原生五档密度（Detailed / Diff focus / Balanced / Grouped / Compact），切换后实时重绘当前对话，并自动迁移旧的 `collapsed_edit_blocks` 与 `group_tool_verbs` 配置。
+- **Beta 默认仅构建 Apple Silicon ARM64** — 新 beta tag、macOS 缓存预热及独立编译实验默认仅构建 ARM64；正式版仍构建全部六平台。
+- **修复 Herdr 生命周期权威接管** — 等 session 文件落盘后再上报绝对路径，并在延迟的 `agent_start` 与会话切换上报中保留合法的 `session_start_source`（`startup` / `new` / `resume` / `fork`），同时在有界队列下保留快速状态跃迁，避免 pane 永久回退到 `default_known_agent_idle_fallback`。
+- **修复新会话上下文状态栏** — 保留新会话的 context bar 显示并兼容紧凑上下文渲染。
+
+## [0.1.14-beta.4] - 2026-11-15
+
+### Added
+
+- **Timeline hover haptics strength setting** — F2 → Mouse → Scrolling → **Timeline hover haptics** (`[ui].timeline_haptics`) offers `off`, `light`, `medium` (default), and `strong`. macOS only. `Light` keeps AppKit's soft guide-snap pulse; `medium` and `strong` use `NSHapticFeedbackPatternLevelChange`, the only simulated detent the system provides, with `strong` repeating it.
+
+### Changed
+
+- **Herdr integration enabled by default** — the built-in Pi lifecycle bridge now starts automatically in Herdr (and is inert outside it), with an explicit `[ui].pi_herdr = false` opt-out in F2.
+- **macOS-only beta releases** — pushing a `-beta.N` tag now builds only macOS ARM64 and Intel archives by default. Stable tags still build all six platforms; manual dispatch can override the matrix explicitly.
+- **Timeline tick haptics are materially stronger** — the rate cap drops from 50 ms to 30 ms so a normal flick is not collapsed into a single pulse, and one pointer event that skips several ticks now pulses once per crossed tick (capped at four) instead of firing once. Default strength also moves from `alignment` to `levelChange`.
+
+### Fixed
+
+- **Herdr Header lifecycle delivery** — serializes session identity and state events, parses socket API replies and retries bounded failures with stderr diagnostics. Adds regression coverage for delayed replies, session replacement and errors; real Header authority still requires fresh-pane validation.
+- **Release notes listed archives the run never built** — the install footer now enumerates the assets resolved by `prepare-matrix` (passed to `extract-changelog-section.py` as repeated `--asset`), so a single-platform beta advertises only the one archive it publishes instead of the full six-platform list.
+- **Release CI pinned to `ubuntu-24.04`** — the `ubuntu-latest` label migrates to Ubuntu 26 (announced deadline 2026-10-19), so the three Ubuntu jobs and the `linux-x86_64` matrix runner are pinned to an explicit image.
+- **Actions runtime deprecations** — `checkout@v4` → `v7`, `upload-artifact@v4` → `v7`, `download-artifact@v4` → `v8`, `action-gh-release@v2` → `v3`; all four now run on Node 24 instead of the deprecated Node 20.
+
+### 中文发布说明
+
+- **Herdr 默认开启** — 内置 Pi 生命周期桥接在 Herdr 内自动工作，环境外静默不运行；仍可通过 F2 或 `[ui].pi_herdr = false` 显式关闭。
+- **beta 仅构建 macOS** — 推送 `-beta.N` tag 默认只构建 Apple Silicon 和 Intel 两个 macOS 归档，正式版仍构建六个平台；手动 Dispatch 可覆盖目标。
+- **Herdr Header 状态上报修复** — Session 和 State 使用同一有序队列，解析 Socket API 成功与错误响应，失败有有限重试与日志；实际 Header authority 尚待发行版独立验收。
+- **时间线 hover 触感强度可调** — F2 → Mouse → Scrolling → **Timeline hover haptics**（`[ui].timeline_haptics`）可选 `off`、`light`、`medium`（默认）、`strong`，仅 macOS 生效。`light` 保留 AppKit 的柔性对齐脉冲；`medium` 与 `strong` 使用 `NSHapticFeedbackPatternLevelChange`（系统唯一提供的模拟段落感），`strong` 会重复两次。
+- **时间线 tick 触感明显增强** — 节流上限从 50ms 降到 30ms，正常划动不再被压成单次脉冲；一次指针事件跨过多格时按跨过的格数各触发一次（上限四格）。默认强度也从 `alignment` 改为 `levelChange`。
+- **发布说明会列出本次并未构建的包** — 安装页脚改为按 `prepare-matrix` 解析出的实际 asset 列表生成（以重复的 `--asset` 传给 `extract-changelog-section.py`），单平台 beta 只会列出真正发布的那一个包，不再虚假宣传六个平台。
+- **发布 CI 固定到 `ubuntu-24.04`** — `ubuntu-latest` 标签将迁移到 Ubuntu 26（公告期限 2026-10-19），因此三个 Ubuntu job 与 `linux-x86_64` 矩阵 runner 改为显式镜像。
+- **Actions 运行时弃用** — `checkout@v4` → `v7`、`upload-artifact@v4` → `v7`、`download-artifact@v4` → `v8`、`action-gh-release@v2` → `v3`，均改用 Node 24。
+
+## [0.1.14-beta.3] - 2026-11-13
+
+### Added
+
+- **Pi working-message projection (F2, default off)** — Extensions that call `ctx.ui.setWorkingMessage()` now reach grok-pi's turn status row. Pi's RPC mode implements that call as a no-op, so a new always-on `pi-grok-working-message` extension mirrors it through `setStatus`; the adapter forwards it as `pi/ui/working_message` and the Pager may substitute it for `Thinking`, `ToolRunning`, `WritingToolCall`, and `Waiting` labels. Enable via F2 → Agent → Pi features → **Pi working message**. Permission prompts, plan approval, cancellation, `Responding`, `Compacting`, and retries always keep their native labels. Spinner cadence, phase timer, `[stop]`, turn timer, and token count are unchanged.
+- **Single-platform beta releases** — `workflow_dispatch` on the release workflow accepts a `targets` input (comma-separated keys). Pass `macos-arm64` to build only the macOS ARM64 asset for a local beta; leaving it empty builds all six as before. Tag pushes are unaffected. The platform catalog now lives in `scripts/release-targets.json`.
+
+### Changed
+
+- **Release matrix is resolved dynamically** — a `prepare-matrix` job reads `scripts/release-targets.json` and emits the build matrix, with validation of requested keys. The six platform definitions moved out of `release.yml` into that single source of truth.
+
+### Fixed
+
+- **`/whimsical` disappearing under grok-pi** — the extension no longer returns early in RPC mode, so its command registers while only the component panel stays TUI-only. Its quote/timer loop also stays active so the new working-message mirror can forward it to the Pager.
+
+### 中文发布说明
+
+- **Pi working message 投影（F2 开关，默认关闭）** — 扩展调用 `ctx.ui.setWorkingMessage()` 设置的文本现在能显示在 grok-pi 的 turn status 行。Pi 在 RPC 模式下把该调用实现为空操作，因此新增常驻扩展 `pi-grok-working-message` 把文本镜像到 `setStatus`，adapter 转发为 `pi/ui/working_message`，Pager 用它替换 `Thinking`、`ToolRunning`、`WritingToolCall`、`Waiting` 四种标签。开关位于 F2 → Agent → Pi features → **Pi working message**。权限提示、计划审批、取消、`Responding`、`Compacting`、重试始终保持原生标签；spinner、相位计时、`[stop]`、轮次计时和 token 计数不变。
+- **Beta 版可只构建单平台** — 发布工作流的 `workflow_dispatch` 新增 `targets` 输入（逗号分隔的 key）。填 `macos-arm64` 即只构建 macOS ARM64 一个包，适合本地单人测试；留空仍构建全部六个平台，tag push 行为不变。平台清单统一放在 `scripts/release-targets.json`。
+- **发布矩阵改为动态生成** — 新增 `prepare-matrix` job 读取平台清单并输出 matrix，同时校验输入的 key；六个平台定义从 `release.yml` 移到该单一数据源。
+- **修复 grok-pi 下 `/whimsical` 命令消失** — 扩展不再在 RPC 模式下整体提前返回，命令照常注册，仅组件面板限 TUI；语录与计时循环保持运行，以便新镜像扩展把文本转发给 Pager。
+
+## [0.1.14-beta.2] - 2026-11-12
+
+### Added
+
+- **Status tool call visibility** — F2 → Appearance → Tool output → Show status tool calls now defaults on for calls also represented by task, todo, goal, scheduler, or workflow status. Turn it off to restore compact suppression for subsequent calls and history replay; task status and waits remain active. A call's visibility stays fixed while it is running.
+- **Timeline tick haptics on macOS** — moving the pointer across timeline ticks requests native alignment feedback, throttled to at most one pulse per 50 ms. Other platforms perform no haptic action.
+
+### Changed
+
+- **Release build toolchain** — release CI reads the Rust channel from `rust-toolchain.toml` and verifies that the matrix target is installed, instead of using a separately pinned toolchain.
+
+### 中文发布说明
+
+- **状态工具调用显示** — F2 → Appearance → Tool output → Show status tool calls 默认开启，显示同时由 task、todo、goal、scheduler 或 workflow 状态界面表示的工具调用。关闭后，后续调用和历史回放恢复精简隐藏；任务状态和等待机制仍然有效。运行中的调用保持开始时的显示状态。
+- **macOS 时间线刻度触觉反馈** — 指针经过时间线刻度时请求系统对齐触觉反馈，最多每 50 毫秒触发一次；其他平台不执行触觉操作。
+- **发布构建工具链** — 发布 CI 从 `rust-toolchain.toml` 读取 Rust 版本，并检查矩阵目标是否已安装，不再单独固定工具链版本。
+
+## [0.1.14-beta.1] - 2026-11-12
+
+### Added
+
+- **Incremental tree projection for plain-text histories** — text-only Pi tree navigation outside minimal mode reuses unchanged conversation prefixes via `text_tree_projection`; stateful, custom or tool entries keep the existing full replay. Tree navigation gets an in-progress guard and projection fallback is covered by dispatch tests.
+- **`/fork-to-dashboard` message fork command** — fork a selected message and land on the Agent Dashboard. The fork picker carries a dashboard target and routes through the new `Action::ForkToDashboard`; the command registers next to `/fork`.
+- **Native Goal workspace** — Goal detail becomes a full workspace overlay with Overview / Timeline / Diagnostics tabs (keyboard `1`/`2`/`3`, Tab/hjkl navigation and mouse tab clicks). Goal state is tagged per session: a late clear cannot drop a newer goal, GoalUpdated is suppressed before the TUI attach, and bootstrap session switches reset stale host state.
+- **Ondine Mermaid rendering with Open SVG action** — pinned Ondine compiles Mermaid to PNG with vendored RobotoMono; Open Image produces a PNG and Open SVG opens the separately cached vector version through the same isolated render worker. Terminal ASCII diagrams remain independent.
+- **`bash_env_tool` environment tool** — manage project and session env layers with set/delete/list; .env entries stay read-only as `$ENV_FOO` while tool-set keys are injected verbatim (`$FOO`).
+- **Extension dev folder loading** — bundled Pi extensions can load from a dev folder, swapping the source origin without changing the enabled set.
+
+### Changed
+
+- **Team V2 message delivery and model-error terminal status** — team messages merge into 25 ms batches with automatic flush and duplicate coalescing; FINAL_ANSWER steers an active parent instead of waiting out its tool loop; per-target delivery failures are isolated. Capability modes collapse to read-only and all. 98/98 extension tests pass against installed Pi 1.5.0.
+- **Subagent config UI rewritten as full-screen pi-tui** — runtime settings and UI primitives split into dedicated modules with keyboard and mouse interaction; the embedded subagent extension bundles the new files.
+- **Rust toolchain bumped to 1.97.0** — required by the pinned Ondine compiler.
+
+### Fixed
+
+- **iTerm2 Read image viewer** — OSC 1337 image dimensions use bare cell counts; the Read viewer hides during resize, overlay-owned cells repaint on updates, and the block viewer loads Read images for iTerm2 with a text fallback when no graphics protocol exists.
+- **Goal lifecycle races** — a late old-session bridge notification cannot enter the new session's Pager state (including a stale `goal_cleared` tombstone), and an in-flight clear from an older execution generation cannot remove a newer goal created or restored with a different ID.
+
+### Dependencies
+
+- **pi-main submodule** advances to upstream v1.5.2+100 (`a40abecaa`), 834 upstream commits across v1.4.0-v1.5.2.
+
+
+## [0.1.13] - 2026-11-06
+
+### Added
+
+- **Subagents V2 team surface replaces V1 single-agent tools** — under team mode only the team tools register: `spawn_team` gains call-level members/model/thinking_level/max_turns/capability_mode/instructions/timeout_ms overrides, `spawn_team_agent` gains description and capability mode, and the five V1 single-agent tools stay unregistered while V1 commands and Rust bridge commands remain. New `team_report` routes ready/blocked/failed/dropped results (blocked maps to `WAITING_DECISION`); consecutive `team_send_message` calls merge per sender/target with a flush before the next team action or turn end; `team_list` shows quiet gaps and pending questions; queued recipients get priority on `team_followup_task`.
+- **Single-click folding for tool/summary cards** — foldable tool and summary cards toggle on the first click in every selection mode regardless of `keep_text_selection`; conversation messages keep their double-click fold/word-select behavior, and viewer, inline-edit, and plan-preview double-click actions stay intact. Clearing a pending click after drag-end stops stale clicks from re-folding.
+
+### Changed
+
+- **Process-level slash catalog seeding** — deferred fresh-start attach publishes the bootstrap model catalog, then a host-level `x.ai/commands/update`, before routing queued `session/new` requests, so Welcome autocomplete no longer waits for a session-scoped `AvailableCommandsUpdate`. Welcome, dashboard, and the active pre-session agent are seeded while inactive sessions keep their own catalogs; a serialization or acknowledgement failure now fails the attach.
+- **Live native diffs from streamed tool-call arguments** — `toolcall_start/delta/end` project independently of execution: Bash arguments stay hidden until canonical execution start, while file arguments render provisional native diffs (oldText before newText) with path-only prefixes that do not reflow cards; Edit blocks carry a content generation so the open viewer rebuilds in place with live +/- counts. Fold/Enter state survives argument streaming.
+
+## [0.1.12-beta.1] - 2026-10-30
+
+### Added
+
+- **Goal mode: the agent can set its own goal** — the injected goal extension now registers `create_goal({ objective, token_budget? })` alongside `update_goal`, mirroring codex's `create_goal`/`get_goal`/`update_goal` tool family. The tool only fires on an explicit user request, rejects empty or >4000-character objectives and non-positive budgets, and refuses to shadow an already-active goal so `/goal` stays the replace path. Adapter and Pager treat both goal tools as goal-surface tools, so a model-created goal refreshes the native `GoalUpdated` status bar without adding a second UI.
+- **Remote TUI mouse input** — inline and overlay components now receive normalized Pi mouse events, including pointer capture, drag/release, click counts, modifier keys and accelerated wheel scrolling. Events outside the component continue through Pager's normal input path.
+- **Pi background Bash context injection** — completed background tasks are appended as native `custom_message` entries at Pi turn boundaries, so the next model request sees their result without waiting behind the follow-up queue. Pager task status remains on its immediate out-of-band channel.
+- **Per-agent subagent model settings** — configure each Pi subagent's model and thinking level independently, with an explicit Bash capability floor for the explore profile.
+
+### Changed
+
+- **Live Pi tool arguments** — partial JSON arguments stream into the existing tool card and update in place when the final call arrives.
+- **Pager session replay** — rebuild the Pi session tree from the flat append log, preserving the active parent chain and replayed tool-call updates.
+- **Plan mode exit** — the running turn now receives an explicit reminder when Plan mode is switched off.
+- **Faster first paint** — render the native Pager before attaching the Pi RPC backend, reducing the startup black screen.
+- **Code review and settings** — side-by-side edit diffs support word-level highlights; F2 search remains visible even before a query is entered.
+- **Codemode cards open with the script and results** — a new Codemode card now shows the script, the nested-call list and the output preview by default instead of the title alone, and the blank line between the title and the script is gone. Left-arrow folding still returns to the title-only row.
+- **Pi fake-cursor rendering** — Remote TUI frame projection converts Pi's fake-cursor APC markers to ANSI reverse-video spans and removes hardware-cursor markers before Pager renders the frame.
+
+### Verification
+
+- Remote TUI host, transport and Rust bridge: `bun test extensions/pi-grok-remote-tui/index.test.ts extensions/pi-grok-remote-tui/transport.test.ts extensions/pi-grok-rust-tui-bridge/index.test.ts` — 15 passed.
+- Background Bash / Eval v2 production regression: `node extensions/pi-grok-bash/test-v2.1.mjs` — PASS.
+- Pi adapter: `./scripts/cargo-shared.sh test -p pi-grok-adapter` — 198 passed.
+- grok-pi binary: `./scripts/cargo-shared.sh test -p xai-grok-pager-bin --bin grok-pi` — 96 passed.
+- Focused Pager tests: Remote TUI 23, Codemode 17, always-active search 4, feedback search bar 1, side-by-side diff 7 — 52 passed.
+- Rust formatting for every modified Rust source and `git diff --check` — PASS.
+
+## [0.1.11] - 2026-10-21
+
+### Changed
+
+- Promote the tested 0.1.11 beta series to the new **0.1.11 stable release**, with six freshly built platform binaries and installers. The shipped `grok-pi --version` is stamped `0.1.11` (without `-beta`).
+- Carry forward the beta.2 theme and session code-review improvements, including current Pi maximum-reasoning colors and dark/light language icons.
+- Preserve the beta.3 release-build optimizations: faster cross-platform Rust code generation, smaller stripped Linux archives, removal of wasteful per-tag target-cache uploads, and separate CI timing diagnostics.
+
+### Verification
+
+- The immediately preceding `v0.1.11-beta.3` release passed all six GitHub Actions builds and completed release publication; measured end-to-end release time dropped from about 64 to 42 minutes and six downloadable archives from about 337 MB to 155 MB.
+- Stable `v0.1.11` will be built and published exclusively by GitHub Actions. No local Rust build is run; any uncommitted development features remain excluded.
+
+## [0.1.11-beta.3] - 2026-10-21
+
+### Changed
+
+- Speed up six-platform GitHub release builds: use 16 Rust codegen units, disable Thin LTO and emitted DWARF, and keep Cargo incremental compilation off in CI. Retain existing panic, linker hardening, sandbox and product features.
+- Strip symbols from Linux distribution binaries to shrink the unusually large Linux download archives. macOS and Windows retain their previous symbol-stripping behavior.
+- Stop uploading multi-gigabyte Rust build caches from tag releases: a new release tag cannot reuse caches scoped to a different release tag, so the old uploads added substantial churn without cross-release reuse.
+- Collect per-platform Cargo timing reports, elapsed build times and post-build disk usage in GitHub Actions. Keep diagnostic artifacts separate from downloadable release binaries.
+
+### Verification
+
+- Static GitHub Actions configuration and changelog checks only on the development machine. No local Rust build, check, or tests; the six-platform beta build is delegated exclusively to GitHub Actions.
+- Release performance and artifact-size outcomes are pending actual CI measurements against the 0.1.11-beta.2 baseline.
+
+## [0.1.11-beta.2] - 2026-10-20
+
+### Changed
+
+- Align the max-reasoning prompt border with Pi's current built-in palette: dark `#FE5462`, light `#FE7479`.
+- Update the optional `pi-main` source submodule to upstream commit `26293e74f`.
+- Include colored language icons with dark/light theme support in session code review.
+
+### Verification
+
+- Compared max colors with Pi's own color parser; checked the prompt mapping, change scope, Rust formatting, and diff whitespace. No local Cargo build or Rust test suite was run; platform builds are delegated to release CI.
+
+## [0.1.11-beta.1] - 2026-10-14
+
+### Added
+
+- **Resident mcpeval daemon** — the Eval MCP bridge now runs as a resident daemon (`mcpeval-mcp-facade`, OAuth, protocol, registry, and web modules) with daemon/OAuth regression coverage, instead of spawning per-request handlers.
+- **Provider-qualified model labels** — the adapter includes the provider in Pi model labels so same-named models from different providers are distinguishable in the picker.
+
+### Changed
+
+- Statically integrated upstream Grok `2bdd1d6a` (seven monorepo syncs: daemon/Remote Control runtime, structured MCP, permission-rule extraction, memory/workflow APIs, plan/queue/subagent UX), replaying fork seams and upstream API moves across the fused Pager layer and restoring the `xai-grok-shell` workspace dependency dropped by the upstream merge.
+- Windows builds bump `find-msvc-tools` to 0.14 for the `FILE_ATTRIBUTE_TEMPORARY` type.
+
+### Fixed
+
+- Restored the subagent-catalog pane chain and `ActivePane::Catalog` arms lost in the upstream merge.
+
+### Verification
+
+- Test build only: no six-platform release publication; mcpeval daemon/OAuth suites and adapter model-label tests were added alongside. Platform binaries are delegated to later beta tags.
+
+### Grok Build fork integration, 2026-10-13
 
 Beta test build of the static upstream integration (`37949780..2bdd1d6a`, 7 upstream commits; see [`docs/upstream/UPSTREAM_CHANGELOG.md`](docs/upstream/UPSTREAM_CHANGELOG.md)). The grok-pi/frok seams survive the merge: Pi remains the only agent core, `pi-grok-adapter` stays headless, Grok Pager stays the only terminal UI, and grok-pi keeps its isolated `~/.grok-pi` / `<repo>/.grok-pi` state trees.
 
-### Added
+#### Added
 
 - **Upstream feature intake** — Claude settings import, typed `requirements.toml` sections, per-model `max_request_bytes`, images in `/btw` and interjections, project-hook discovery, opt-in `read_file max_output_bytes` with continuation markers, typed `PlanKept`/`PlanCleared` plan notifications with post-turn plan review, and `auth.refresh` protocol method/frames.
 - **Upstream MCP and permissions** — `structuredContent` delivery with image-preserving content blocks, merged multi-source server config with per-request bearer-file reload, `rmcp` 3.4, a dedicated permission-rules crate, and physical as well as lexical relative-path permission matching.
 
-### Changed
+#### Changed
 
 - **Remote, daemon, and subagent behavior** — held-prompt cancellation when a tab closes, clearer remote refusal/tunnel claim text, durable remote titles and checkpoints with remote fork/resume routes, catalog-latched subagent model selection with automatic inheritance, and background-task rows with stop controls.
 - **Session lifecycle** — persistent agent profile, cwd-local sessions, recorded unfinished turns and crash evidence, duplicate cross-machine ownership rejection, and session-folder TTL cleanup disabled by default.
 
-### Verification
+#### Verification
 
 - First full build of the statically merged tree: GitHub Actions `release.yml` compiles all six platform targets from the tagged commit (`--locked`, `release-dist` profile). grok-pi architecture assertions (single Pager TUI, headless adapter, product-state isolation, Pi session/tree seams) passed static review before tagging; no local Cargo run was used.
+
 
 ## [0.1.10] - 2026-10-06
 

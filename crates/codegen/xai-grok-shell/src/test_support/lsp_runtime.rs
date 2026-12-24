@@ -22,7 +22,7 @@ pub(crate) fn ctx_with_toggle(toggle: HashMap<String, bool>) -> SubagentSpawnCon
         process_scope: None,
         parent_max_turns: None,
         client_hooks: Default::default(),
-        sampling_config: xai_grok_sampler::SamplerConfig {
+        sampling_config: xai_grok_sampling_types::SamplerConfig {
             context_window: 256_000,
             ..Default::default()
         },
@@ -110,6 +110,7 @@ pub(crate) fn ctx_with_toggle(toggle: HashMap<String, bool>) -> SubagentSpawnCon
         parent_mcp_configs: vec![],
         managed_mcp_state: crate::session::managed_mcp::ManagedMcpStateHandle::default(),
         managed_mcp_proxy_base_url: String::new(),
+        #[cfg(feature = "stock-mcp")]
         parent_mcp_pool: None,
         parent_tool_definitions: None,
         parent_skills: None,

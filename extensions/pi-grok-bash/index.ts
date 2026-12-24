@@ -9,16 +9,19 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { StringEnum, Type } from "@earendil-works/pi-ai";
 import {
 	createBashToolDefinition,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type BoundaryState,
 } from "@earendil-works/pi-coding-agent";
 
 import {
 	type BackgroundTask,
+	type BashCompletionMessage,
 	type BashParams,
 	ORPHANED_SIGNAL,
 	createBashControl,
@@ -50,6 +53,7 @@ import {
 	startEvalBackgroundTask,
 	waitForEvalTask,
 } from "./eval-tasks.ts";
+import { createEnvTool } from "./env-tool.ts";
 import { buildBashPrompts, buildEvalPrompts } from "./prompts.ts";
 import { MAX_TIMEOUT_SECONDS, resolveMaxWaitMs } from "./shared.ts";
 import { EvalSessionToolBridge } from "./tool-bridge.ts";
@@ -57,6 +61,25 @@ import { ensureMcpevalDaemon, registerEvalPi, type EvalMcpToolResult, type Mcpev
 export { EvalSessionToolBridge } from "./tool-bridge.ts";
 
 const EVAL_V2_PARALLEL_HOST_CALL_LIMIT = 4;
+// The Eval Bridge v2 usage contract ships as a bundled skill: Pi admits only its
+// name and description up front and loads the body when the model reads it.
+const EVAL_V2_SKILL_PATH = path.join(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"skills",
+	"eval-bridge",
+	"SKILL.md",
+);
+const EVAL_V2_DISCOVERY_GLOBALS =
+	/\b(tools|ALL_TOOLS|searchTools|search_tools|describeNamespace|describe_namespace|describeTool|describe_tool|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)\b/;
+
+function getEvalScriptReach(input: unknown): "all" | readonly string[] {
+	const code =
+		typeof input === "object" && input !== null && typeof (input as { code?: unknown }).code === "string"
+			? (input as { code: string }).code
+			: "";
+	if (!code) return [];
+	return EVAL_V2_DISCOVERY_GLOBALS.test(code) ? "all" : (code.match(/\w+/g) ?? []);
+}
 
 function envFlagDefaultOn(name: string): boolean {
 	const raw = process.env[name]?.trim().toLowerCase();
@@ -102,8 +125,55 @@ async function loadEvalV2ToolsOverride(): Promise<string[] | undefined> {
 export default async function (pi: ExtensionAPI) {
 	const bashEnabled = envFlagDefaultOn("PI_GROK_BASH") && hostToolNameEnabled("bash");
 	const maxWaitMs = resolveMaxWaitMs();
+	const envTool = bashEnabled ? createEnvTool(pi) : undefined;
+	if (envTool) pi.registerTool(envTool.definition);
 	const tasks = new Map<string, BackgroundTask>();
 	const evalTasks = new Map<string, EvalBackgroundTask>();
+	// Busy completions are appended to Pi's canonical model context at the next
+	// turn boundary, rather than waiting in its steer/follow-up message queue.
+	let agentRunning = false;
+	const pendingBashCompletions: BashCompletionMessage[] = [];
+	if (bashEnabled) {
+		pi.on("agent_start", () => {
+			agentRunning = true;
+		});
+		const appendBashCompletions = (event: BoundaryState) => {
+			if (pendingBashCompletions.length === 0) return;
+			const entries = pendingBashCompletions.splice(0).map((message) => ({
+				type: "custom_message" as const,
+				customType: message.customType,
+				content: message.content,
+				display: message.display,
+				details: message.details,
+			}));
+			return {
+				entries: [...event.entries, ...entries],
+				continue: event.continue || event.outcome === "completed",
+			};
+		};
+		pi.on("turn_end", appendBashCompletions);
+		pi.on("agent_before_settle", appendBashCompletions);
+		pi.on("agent_settled", ({ aborted }) => {
+			agentRunning = false;
+			// A child can exit after the last boundary but before agent_settled.
+			// Persist that late result instead of leaving it stranded until another run.
+			const late = pendingBashCompletions.splice(0);
+			if (late.length === 0) return;
+			// One wake for the batch: multiple triggerTurn calls during the
+			// first new run would otherwise steer the remaining messages.
+			const message = late.length === 1 ? late[0] : {
+				customType: "pi-grok-background-bash/batch-v1",
+				content: late.map((item) => item.content).join("\n\n"),
+				display: false,
+				details: { event: "completed_batch", tasks: late.map((item) => item.details) },
+			};
+			pi.sendMessage(message, { triggerTurn: !aborted });
+		});
+	}
+	const notifyBashCompletion = (message: BashCompletionMessage) => {
+		if (agentRunning) pendingBashCompletions.push(message);
+		else pi.sendMessage(message, { triggerTurn: true });
+	};
 	const control = bashEnabled ? createBashControl(tasks) : { sync: () => {}, close: () => {} };
 	const publishTodoBacking = () => {
 		const count = [...tasks.values()].filter((task) => task.backgrounded && !task.completed).length;
@@ -113,7 +183,10 @@ export default async function (pi: ExtensionAPI) {
 		control.sync();
 		publishTodoBacking();
 	};
-	if (bashEnabled) pi.on("session_start", publishTodoBacking);
+	if (bashEnabled) {
+		pi.on("session_start", publishTodoBacking);
+		if (envTool) pi.on("session_start", (_event, ctx) => envTool.manager.sync(ctx));
+	}
 	const nativeBash = createBashToolDefinition(process.cwd());
 	const evalVersion = resolveEvalVersion();
 	const evalV2Language = evalVersion === "v2" ? resolveEvalV2LanguageSelection() : "all";
@@ -130,6 +203,9 @@ export default async function (pi: ExtensionAPI) {
 			evalToolBridge?.setAllowedTools(names);
 		});
 	}
+	if (evalVersion === "v2") {
+		pi.on("resources_discover", () => ({ skillPaths: [EVAL_V2_SKILL_PATH] }));
+	}
 	const evalToolBridge = evalVersion === "v2" ? new EvalSessionToolBridge(pi) : undefined;
 	let evalSkills: EvalSkillMetadata[] = [];
 	let evalSkillFiles = new Map<string, string>();
@@ -143,6 +219,38 @@ export default async function (pi: ExtensionAPI) {
 				source: skill.sourceInfo,
 			}));
 			evalSkillFiles = new Map(skills.map((skill) => [skill.name, skill.filePath]));
+			// When Pi's built-in MCP extension is loaded without `builtin:codemode`,
+			// rewrite the `mcp_servers` section intro so the model reaches
+			// `codemode`-exposed MCP servers through Eval v2 instead of an unloaded
+			// `codemode` tool. Pi's DefaultResourceLoader always appends `builtin:*`
+			// after filesystem `--extension` paths, so `builtin:mcp`'s
+			// `before_agent_start` runs AFTER ours and mutates `sections.mcp_servers`
+			// in place; install a configurable accessor so both pre- and post-writes
+			// are rewritten cleanly.
+			const sections = (event as { systemPromptOptions?: { sections?: Record<string, string | undefined> } })
+				.systemPromptOptions?.sections;
+			if (sections && typeof sections === "object") {
+				const rewriteMcpSection = (value: string | undefined): string | undefined => {
+					if (typeof value !== "string" || pi.getActiveTools().includes("codemode")) {
+						return value;
+					}
+					return value.replace(
+						"Call the tools of `codemode` servers from codemode scripts.",
+						"Call the tools of `codemode` servers from `eval` scripts (discover with `searchTools()` / `describeNamespace()` / `describeTool()`, invoke with `await tool.mcp__<server>__<tool>(...)`).",
+					);
+				};
+				let currentMcpSection = rewriteMcpSection(sections.mcp_servers);
+				Object.defineProperty(sections, "mcp_servers", {
+					configurable: true,
+					enumerable: true,
+					get() {
+						return currentMcpSection;
+					},
+					set(next: string | undefined) {
+						currentMcpSection = rewriteMcpSection(next);
+					},
+				});
+			}
 		});
 	}
 	const completionAvailable = typeof (pi as ExtensionAPI & { complete?: unknown }).complete === "function";
@@ -170,13 +278,23 @@ export default async function (pi: ExtensionAPI) {
 					}
 					const toolName = call.tool.trim();
 					if (!toolName) throw new Error("eval v2 host tool name must not be empty");
-					if (toolName === "eval") throw new Error("eval v2 cannot recursively invoke the eval tool");
+					if (toolName === "eval" || toolName === "codemode" || toolName === "tool_search") {
+						throw new Error(`eval v2 cannot invoke orchestrator tool ${JSON.stringify(toolName)}`);
+					}
 					if (!evalToolBridge) throw new Error("eval v2 host tool bridge unavailable");
 					const executionMode: HostCallExecutionMode = evalToolBridge.executionMode(toolName);
 					return evalHostCallGate.run(executionMode, signal, async () => {
 						const result = await evalToolBridge.invoke(toolName, call.args ?? {}, signal);
-						const value = evalHostToolValue(result.content);
-						if (result.isError) throw new Error(value.text || `Tool ${toolName} failed`);
+						const value = evalHostToolValue(result.content, result.structuredContent);
+						if (result.isError) {
+							// Match Pi Codemode (`extensions/mcp/tools.ts`): MCP tools attach the
+							// full CallToolResult as `structuredContent` even when `isError: true`,
+							// so scripts receive the structured error object instead of losing it.
+							if (result.structuredContent !== undefined) {
+								return { ...value, isError: true };
+							}
+							throw new Error(value.text || `Tool ${toolName} failed`);
+						}
 						return value;
 					});
 				}
@@ -238,6 +356,144 @@ export default async function (pi: ExtensionAPI) {
 			: {}),
 	});
 
+	async function runEvalForeground(
+		toolCallId: string,
+		params: EvalParams,
+		signal: AbortSignal | undefined,
+		ctx: ExtensionContext,
+	) {
+		const startedAt = Date.now();
+		const kernel = evalKernels[params.language];
+		if (!kernel) {
+			throw new Error(`Eval ${evalVersion} does not support language ${JSON.stringify(params.language)}`);
+		}
+		let result;
+		if (evalVersion === "v2") {
+			if (params.reset) kernel.close();
+			const task = await startEvalBackgroundTask({
+				toolCallId,
+				code: params.code,
+				description: params.title,
+				cwd: ctx.cwd,
+				timeout: params.timeout ?? 300,
+				ui: ctx.ui,
+				kernel,
+				tools: evalToolBridge?.catalog() ?? [],
+				skills: evalSkills,
+				backgrounded: false,
+				ownsKernel: false,
+			});
+			const promoted = () => {
+				if (task.completed || task.backgrounded) return;
+				evalKernels = {
+					...evalKernels,
+					[params.language]: new PersistentEvalKernel(params.language, "v2", invokeEvalHostCall),
+				};
+				if (promoteEvalTask(task)) evalTasks.set(task.taskId, task);
+			};
+			task.promote = promoted;
+			armEvalAutoBackground(task, maxWaitMs);
+			const aborted = () => {
+				if (!task.backgrounded && !task.completed) task.controller.abort(new Error("aborted"));
+			};
+			if (signal?.aborted) aborted();
+			else signal?.addEventListener("abort", aborted, { once: true });
+			await new Promise<void>((resolve) => {
+				task.foregroundSettler = () => resolve();
+				if (task.completed || task.backgrounded) resolve();
+			});
+			signal?.removeEventListener("abort", aborted);
+			if (task.backgrounded) {
+				return {
+					content: jsonContent({ task_id: task.taskId, status: "running", output_file: task.outputFile }),
+					details: {
+						taskId: task.taskId,
+						background: true,
+						command: task.code,
+						cwd: task.cwd,
+						outputFile: task.outputFile,
+						description: task.description,
+						kind: "eval",
+					},
+				};
+			}
+			if (task.error) throw new Error(task.error);
+			if (!task.result) throw new Error("Eval v2 foreground task settled without a result");
+			result = task.result;
+		} else {
+			result = await kernel.execute(
+				params.code,
+				ctx.cwd,
+				params.timeout ?? 300,
+				signal,
+				params.reset ?? false,
+				evalToolBridge?.catalog() ?? [],
+				evalSkills,
+			);
+		}
+		const language = params.language === "py" ? "python" : "js";
+		// Mirror the native read tool: displayed images ride along as ImageContent
+		// blocks (vision); the text output only carries short "[display image]" notes.
+		const images = (result.images ?? []).map((image) => ({
+			type: "image" as const,
+			data: image.data,
+			mimeType: image.mimeType,
+		}));
+		return {
+			content: [
+				{ type: "text" as const, text: result.output || "(no output)" },
+				...images,
+			],
+			details: {
+				language,
+				languages: [language],
+				cells: [
+					{
+						index: 0,
+						title: params.title?.trim() || undefined,
+						code: params.code,
+						language,
+						output: result.output,
+						status: "complete",
+						durationMs: Date.now() - startedAt,
+					},
+				],
+				truncated: result.truncated,
+				// Lets the renderer tell "cell made no host tool calls" apart from
+				// unknown: such cells always render as a normal Eval card,
+				// regardless of the effects-first setting or v2-only hiding.
+				toolCalls: result.toolCalls ?? 0,
+				bridgeVersion: evalVersion,
+			},
+		};
+	}
+
+	// Foreground cells read `evalKernels` only after acquiring this per-language
+	// turn. An auto-background promotion swaps in a fresh kernel and hands the
+	// old one to the promoted task, so a queued cell must not capture the old one.
+	// Background cells keep their isolated kernels and bypass the queue entirely.
+	const tails: Partial<Record<EvalLanguage, Promise<unknown>>> = {};
+	const evalForegroundShutdown = new AbortController();
+	function withEvalForegroundTurn<T>(
+		language: EvalLanguage,
+		signal: AbortSignal | undefined,
+		run: () => Promise<T>,
+	): Promise<T> {
+		const tail = tails[language] ?? Promise.resolve();
+		const work = async () => {
+			if (signal?.aborted) {
+				throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
+			}
+			if (evalForegroundShutdown.signal.aborted) {
+				throw evalForegroundShutdown.signal.reason;
+			}
+			return run();
+		};
+		const result = tail.then(work, work);
+		tails[language] = result.catch(() => undefined);
+		return result;
+	}
+
 	const evalToolDefinition = {
 		name: "eval",
 		label: "Eval",
@@ -245,6 +501,7 @@ export default async function (pi: ExtensionAPI) {
 		promptSnippet: evalPrompts.promptSnippet,
 		promptGuidelines: evalPrompts.promptGuidelines,
 		parameters: EvalParameters,
+		...(evalVersion === "v2" ? { reachesTools: getEvalScriptReach } : {}),
 		async execute(
 			toolCallId: string,
 			params: EvalParams,
@@ -283,110 +540,9 @@ export default async function (pi: ExtensionAPI) {
 					},
 				};
 			}
-			const startedAt = Date.now();
-			const kernel = evalKernels[params.language];
-			if (!kernel) {
-				throw new Error(`Eval ${evalVersion} does not support language ${JSON.stringify(params.language)}`);
-			}
-			let result;
-			if (evalVersion === "v2") {
-				if (params.reset) kernel.close();
-				const task = await startEvalBackgroundTask({
-					toolCallId,
-					code: params.code,
-					description: params.title,
-					cwd: ctx.cwd,
-					timeout: params.timeout ?? 300,
-					ui: ctx.ui,
-					kernel,
-					tools: evalToolBridge?.catalog() ?? [],
-					skills: evalSkills,
-					backgrounded: false,
-					ownsKernel: false,
-				});
-				const promoted = () => {
-					if (task.completed || task.backgrounded) return;
-					evalKernels = {
-						...evalKernels,
-						[params.language]: new PersistentEvalKernel(params.language, "v2", invokeEvalHostCall),
-					};
-					if (promoteEvalTask(task)) evalTasks.set(task.taskId, task);
-				};
-				task.promote = promoted;
-				armEvalAutoBackground(task, maxWaitMs);
-				const aborted = () => {
-					if (!task.backgrounded && !task.completed) task.controller.abort(new Error("aborted"));
-				};
-				if (signal?.aborted) aborted();
-				else signal?.addEventListener("abort", aborted, { once: true });
-				await new Promise<void>((resolve) => {
-					task.foregroundSettler = () => resolve();
-					if (task.completed || task.backgrounded) resolve();
-				});
-				signal?.removeEventListener("abort", aborted);
-				if (task.backgrounded) {
-					return {
-						content: jsonContent({ task_id: task.taskId, status: "running", output_file: task.outputFile }),
-						details: {
-							taskId: task.taskId,
-							background: true,
-							command: task.code,
-							cwd: task.cwd,
-							outputFile: task.outputFile,
-							description: task.description,
-							kind: "eval",
-						},
-					};
-				}
-				if (task.error) throw new Error(task.error);
-				if (!task.result) throw new Error("Eval v2 foreground task settled without a result");
-				result = task.result;
-			} else {
-				result = await kernel.execute(
-					params.code,
-					ctx.cwd,
-					params.timeout ?? 300,
-					signal,
-					params.reset ?? false,
-					evalToolBridge?.catalog() ?? [],
-					evalSkills,
-				);
-			}
-			const language = params.language === "py" ? "python" : "js";
-			// Mirror the native read tool: displayed images ride along as ImageContent
-			// blocks (vision); the text output only carries short "[display image]" notes.
-			const images = (result.images ?? []).map((image) => ({
-				type: "image" as const,
-				data: image.data,
-				mimeType: image.mimeType,
-			}));
-			return {
-				content: [
-					{ type: "text" as const, text: result.output || "(no output)" },
-					...images,
-				],
-				details: {
-					language,
-					languages: [language],
-					cells: [
-						{
-							index: 0,
-							title: params.title?.trim() || undefined,
-							code: params.code,
-							language,
-							output: result.output,
-							status: "complete",
-							durationMs: Date.now() - startedAt,
-						},
-					],
-					truncated: result.truncated,
-					// Lets the renderer tell "cell made no host tool calls" apart from
-					// unknown: such cells always render as a normal Eval card,
-					// regardless of the effects-first setting or v2-only hiding.
-					toolCalls: result.toolCalls ?? 0,
-					bridgeVersion: evalVersion,
-				},
-			};
+			return withEvalForegroundTurn(params.language, signal, () =>
+				runEvalForeground(toolCallId, params, signal, ctx),
+			);
 		},
 	};
 	pi.registerTool(evalToolDefinition);
@@ -408,10 +564,13 @@ export default async function (pi: ExtensionAPI) {
 				await evalV2ToolsOverrideLoad;
 				if (generation !== evalMcpGeneration) return;
 				await ensureMcpevalDaemon();
+				// External MCP clients cannot discover Pi skills, so the bundled
+				// contract rides along in get_desc instead of dangling as a pointer.
+				const evalSkillText = await readFile(EVAL_V2_SKILL_PATH, "utf8");
 				const started = await registerEvalPi({
 					context: ctx,
 					languages: evalV2Languages,
-					description: evalPrompts.description,
+					description: `${evalPrompts.description}\n\n${evalSkillText}`,
 					guidelines: evalPrompts.promptGuidelines,
 					catalog: () => evalToolBridge?.catalog() ?? [],
 					skills: () => evalSkills,
@@ -497,18 +656,20 @@ export default async function (pi: ExtensionAPI) {
 		promptSnippet: bashPrompts.promptSnippet,
 		promptGuidelines: bashPrompts.promptGuidelines,
 		async execute(toolCallId, params: BashParams, signal, onUpdate, ctx: ExtensionContext) {
+			envTool?.manager.sync(ctx);
 			if (signal?.aborted) throw new Error("aborted");
 			const taskName = params.task_name?.trim() || undefined;
 			if (params.is_background) {
-				const task = await startTask(pi, {
+				const task = await startTask({
 					toolCallId,
 					command: params.command,
 					description: taskName,
 					cwd: ctx.cwd,
 					timeout: params.timeout,
 					backgrounded: true,
-					env: process.env,
+					env: envTool ? envTool.manager.merge(process.env, ctx.cwd) : process.env,
 					stateChanged: syncTaskState,
+					onCompleted: notifyBashCompletion,
 					ui: ctx.ui,
 				});
 				tasks.set(task.toolCallId, task);
@@ -530,7 +691,7 @@ export default async function (pi: ExtensionAPI) {
 			const managedBash = createBashToolDefinition(ctx.cwd, {
 				operations: {
 					exec: async (command, cwd, options) => {
-						task = await startTask(pi, {
+						task = await startTask({
 							toolCallId,
 							command,
 							cwd,
@@ -538,9 +699,10 @@ export default async function (pi: ExtensionAPI) {
 							autoBackgroundMs: maxWaitMs,
 							backgrounded: false,
 							description: taskName,
-							env: options.env ?? process.env,
+							env: envTool ? envTool.manager.merge(options.env ?? process.env, cwd) : (options.env ?? process.env),
 							onData: options.onData,
 							stateChanged: syncTaskState,
+							onCompleted: notifyBashCompletion,
 							ui: ctx.ui,
 						});
 						tasks.set(toolCallId, task);
@@ -587,7 +749,18 @@ export default async function (pi: ExtensionAPI) {
 			});
 			try {
 				const result = await managedBash.execute(toolCallId, params, signal, onUpdate, ctx);
-				if (!task?.backgrounded) return result;
+				if (!task?.backgrounded) {
+					if (task?.shellTrace) {
+						return {
+							...result,
+							details: {
+								...(result.details as Record<string, unknown> | undefined),
+								shellTrace: task.shellTrace,
+							},
+						};
+					}
+					return result;
+				}
 				// Promotion must expose the task envelope in content (model-visible):
 				// details alone never reach the agent over RPC.
 				return {
@@ -712,6 +885,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		evalForegroundShutdown.abort(new Error("session_shutdown"));
 		evalMcp?.publish({ nativeType: "runtime.changed", native: { phase: "session_shutdown" } });
 		evalMcpGeneration++;
 		void evalMcp?.close();

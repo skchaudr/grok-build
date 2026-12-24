@@ -3,7 +3,7 @@
 //! `pi/ui/remote_tui` ops); while it is open, this session's keys go back to Pi instead of the prompt.
 //! Ported from Dwsy's grok-pi pager (719ba57f `app_view.rs`, `render.rs`, `agent_status.rs`), held per session.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use ratatui::text::Line;
@@ -26,6 +26,9 @@ pub struct PiRemoteTui {
     /// `pi/ui/remote_tui` overlay stack; the top one is shown and gets keys.
     overlays: Vec<Overlay>,
     pub layout: Option<Layout>,
+    pub(super) viewport: Option<(u16, u16)>,
+    pub(super) image: Option<super::app_view::RemoteTuiImageOverlay>,
+    gesture: Option<MouseButton>,
     /// The frame on screen.
     pub lines: Vec<String>,
 }
@@ -56,8 +59,14 @@ impl PiRemoteTui {
             return;
         };
         match message.get("op").and_then(serde_json::Value::as_str) {
-            Some("open") => self.id = Some(id.to_owned()),
-            Some("close") if self.id.as_deref() == Some(id) => self.id = None,
+            Some("open") => {
+                if self.id.as_deref() != Some(id) {
+                    self.viewport = None;
+                    self.gesture = None;
+                }
+                self.id = Some(id.to_owned());
+            }
+            Some("close") if self.id.as_deref() == Some(id) => self.clear(),
             _ => {}
         }
         self.session_managed = true;
@@ -137,91 +146,73 @@ impl PiRemoteTui {
         true
     }
 
+    /// Translate only input owned by this session's painted component.
+    pub(super) fn mouse_payload(&mut self, rect: Rect, event: &MouseEvent) -> Option<serde_json::Value> {
+        let inside = rect.contains((event.column, event.row).into());
+        let (kind, button, wheel) = match event.kind {
+            MouseEventKind::Down(button) if inside => {
+                self.gesture = Some(button);
+                ("press", Some(button), None)
+            }
+            MouseEventKind::Down(_) => {
+                self.gesture = None;
+                return None;
+            }
+            MouseEventKind::Up(button) if inside || self.gesture.is_some() => {
+                self.gesture = None;
+                ("release", Some(button), None)
+            }
+            MouseEventKind::Drag(button) if inside || self.gesture.is_some() => {
+                ("drag", self.gesture.or(Some(button)), None)
+            }
+            MouseEventKind::Moved if inside || self.gesture.is_some() => {
+                (if self.gesture.is_some() { "drag" } else { "move" }, self.gesture, None)
+            }
+            MouseEventKind::ScrollUp if inside => ("wheel", None, Some(-1)),
+            MouseEventKind::ScrollDown if inside => ("wheel", None, Some(1)),
+            _ => return None,
+        };
+        let button = match button {
+            Some(MouseButton::Left) => "left",
+            Some(MouseButton::Middle) => "middle",
+            Some(MouseButton::Right) => "right",
+            None => "none",
+        };
+        let mut payload = serde_json::json!({
+            "type": kind, "button": button,
+            "x": i32::from(event.column) - i32::from(rect.x),
+            "y": i32::from(event.row) - i32::from(rect.y),
+            "screenX": event.column,
+            "screenY": event.row,
+            "width": self.layout.as_ref().map_or(rect.width, |layout| layout.width),
+            "height": rect.height,
+            "shift": event.modifiers.contains(KeyModifiers::SHIFT),
+            "alt": event.modifiers.contains(KeyModifiers::ALT),
+            "ctrl": event.modifiers.contains(KeyModifiers::CONTROL),
+        });
+        if let Some(delta) = wheel {
+            payload["wheelDelta"] = delta.into();
+        }
+        Some(payload)
+    }
+
     /// Pi reload (`resetExtensionUI`) or the Ctrl+Shift+Esc escape hatch: drop the component.
     pub fn clear(&mut self) {
         self.id = None;
         self.overlays.clear();
+        self.viewport = None;
+        self.gesture = None;
+        self.image = None;
         self.layout = None;
         self.lines.clear();
     }
 }
 
-/// Pi `TUI.showOverlay()` anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Anchor {
-    Center,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    TopCenter,
-    BottomCenter,
-    LeftCenter,
-    RightCenter,
-}
+pub use super::app_view::RemoteTuiLayout as Layout;
+#[cfg(test)]
+use super::app_view::{RemoteTuiAnchor as Anchor, RemoteTuiPosition as Position};
 
-/// Absolute cells or a percentage of the available terminal dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Position {
-    Cells(i32),
-    Percent(u16),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Layout {
-    pub overlay: bool,
-    /// Width the component rendered its latest frame at.
-    pub width: u16,
-    pub max_height: Option<Position>,
-    pub anchor: Anchor,
-    pub row: Option<Position>,
-    pub col: Option<Position>,
-    pub offset_x: i32,
-    pub offset_y: i32,
-}
-
-impl Layout {
-    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
-        let width = value
-            .get("width")
-            .and_then(serde_json::Value::as_u64)
-            .filter(|width| *width > 0)
-            .map(|width| width.min(u64::from(u16::MAX)) as u16)?;
-        let anchor = match value.get("anchor").and_then(serde_json::Value::as_str) {
-            Some("top-left") => Anchor::TopLeft,
-            Some("top-right") => Anchor::TopRight,
-            Some("bottom-left") => Anchor::BottomLeft,
-            Some("bottom-right") => Anchor::BottomRight,
-            Some("top-center") => Anchor::TopCenter,
-            Some("bottom-center") => Anchor::BottomCenter,
-            Some("left-center") => Anchor::LeftCenter,
-            Some("right-center") => Anchor::RightCenter,
-            Some("center") | None => Anchor::Center,
-            Some(_) => return None,
-        };
-        let clamp = |n: i64| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-        let position = |key: &str| {
-            let value = value.get(key)?;
-            if let Some(cells) = value.as_i64() {
-                return Some(Position::Cells(clamp(cells)));
-            }
-            let percent = value.as_str()?.strip_suffix('%')?.parse::<u16>().ok()?;
-            Some(Position::Percent(percent.min(100)))
-        };
-        let offset = |key: &str| value.get(key).and_then(serde_json::Value::as_i64).map_or(0, clamp);
-        Some(Self {
-            overlay: value.get("overlay").and_then(serde_json::Value::as_bool).unwrap_or(false),
-            width,
-            max_height: position("maxHeight"),
-            anchor,
-            row: position("row"),
-            col: position("col"),
-            offset_x: offset("offsetX"),
-            offset_y: offset("offsetY"),
-        })
-    }
-}
-
+#[cfg(test)]
 fn axis(position: Option<Position>, available: u16, span: u16, fallback: u16) -> i32 {
     match position {
         Some(Position::Cells(value)) => value,
@@ -231,7 +222,8 @@ fn axis(position: Option<Position>, available: u16, span: u16, fallback: u16) ->
 }
 
 /// Where an overlay frame of `line_count` rows lands inside `area`.
-pub fn overlay_rect(area: Rect, layout: &Layout, line_count: usize) -> Option<Rect> {
+#[cfg(test)]
+fn overlay_rect(area: Rect, layout: &Layout, line_count: usize) -> Option<Rect> {
     if !layout.overlay || area.width == 0 || area.height == 0 || line_count == 0 {
         return None;
     }

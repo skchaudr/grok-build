@@ -3,6 +3,7 @@
 
 #![deny(clippy::indexing_slicing)]
 
+pub mod auth_config;
 pub mod cpu_profile;
 pub mod env;
 pub mod util;

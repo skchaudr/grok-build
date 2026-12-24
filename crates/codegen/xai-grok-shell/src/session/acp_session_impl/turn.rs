@@ -314,10 +314,10 @@ const LAST_SAMPLE_STOP_REASON_ERROR: &str = "error";
 /// A resubmit's next response overwrites these fields.
 pub(super) fn record_failed_sample_on_turn_span(
     span: &tracing::Span,
-    kind: xai_grok_sampler::SamplingErrorKind,
+    kind: xai_grok_sampling_types::SamplingErrorKind,
 ) {
     let stop_reason = match kind {
-        xai_grok_sampler::SamplingErrorKind::MaxTokensTruncation => {
+        xai_grok_sampling_types::SamplingErrorKind::MaxTokensTruncation => {
             xai_grok_sampling_types::StopReason::Length.as_ref()
         }
         _ => LAST_SAMPLE_STOP_REASON_ERROR,
@@ -505,7 +505,7 @@ impl SessionActor {
         request: TurnInputRequest,
     ) -> PromptTurnResult {
         let _active = TURNS_ACTIVE.enter();
-        let _work = crate::session::handle::WorkGuard::new(self.active_work.clone());
+        let _work = crate::session::work_guard::WorkGuard::new(self.active_work.clone());
         let TurnInputRequest {
             prompt_id,
             input_origin,
@@ -1121,7 +1121,10 @@ impl SessionActor {
                 };
                 xai_grok_telemetry::session_ctx::log_event_dual(self.telemetry_enabled, ev);
             }
+            #[cfg(feature = "stock-mcp")]
             self.maybe_inject_mcp_reminder().await;
+            #[cfg(feature = "stock-mcp")]
+            self.maybe_inject_mcp_connecting_reminder().await;
             self.maybe_inject_date_rollover_reminder().await;
             self.inject_plan_mode_reminders().await;
             self.inject_fork_reminder().await;
@@ -2842,6 +2845,7 @@ impl SessionActor {
                 );
             }
             if !salvage.awaiting_continuation() {
+                #[cfg(feature = "stock-mcp")]
                 self.maybe_inject_mcp_reminder().await;
             }
             let turn_parked = if self.uncharged_401_park_enabled && auth_retry_schedule.is_parked()
@@ -3121,7 +3125,7 @@ impl SessionActor {
                     return Err(error);
                 }
                 Ok(SamplerTurnOutcome::RetryTransient { kind, status_code }) => {
-                    if matches!(kind, xai_grok_sampler::SamplingErrorKind::Api) {
+                    if matches!(kind, xai_grok_sampling_types::SamplingErrorKind::Api) {
                         auth_retry_schedule.reset_incident_keeping_park();
                     }
                     let delay = xai_grok_sampler::jitter_backoff(transient_backoff_delay(
@@ -3149,8 +3153,10 @@ impl SessionActor {
                         })),
                     );
                     let cause = match kind {
-                        xai_grok_sampler::SamplingErrorKind::IdleTimeout => "Response stalled",
-                        xai_grok_sampler::SamplingErrorKind::Http => "Connection problem",
+                        xai_grok_sampling_types::SamplingErrorKind::IdleTimeout => {
+                            "Response stalled"
+                        }
+                        xai_grok_sampling_types::SamplingErrorKind::Http => "Connection problem",
                         _ => "Server error",
                     };
                     self.send_xai_notification(XaiSessionUpdate::RetryState(
@@ -3400,7 +3406,11 @@ impl SessionActor {
                     latency.attempts,
                     response.usage.as_ref().map(|u| u.completion_tokens),
                 );
+                #[cfg(feature = "stock-mcp")]
                 let mcp_count = self.mcp_state.lock().await.configs.len() as u32;
+                #[cfg(not(feature = "stock-mcp"))]
+                let mcp_count = 0u32;
+                #[cfg(feature = "stock-mcp")]
                 let mcp_tools = self
                     .agent
                     .borrow()
@@ -3410,6 +3420,8 @@ impl SessionActor {
                     .iter()
                     .filter(|t| t.function.name.contains("__"))
                     .count() as u32;
+                #[cfg(not(feature = "stock-mcp"))]
+                let mcp_tools = 0u32;
                 let turn_index = self
                     .chat_state_handle
                     .get_prompt_index()
@@ -3760,7 +3772,7 @@ impl SessionActor {
             }
             for tc in &tool_calls {
                 if let Some((server, tool)) =
-                    crate::session::mcp_servers::parse_mcp_tool_name(&tc.name)
+                    xai_grok_workspace_types::mcp_names::parse_mcp_tool_name(&tc.name)
                 {
                     let span = tracing::Span::current();
                     span.record("mcp_server.name", server.as_str());
@@ -4432,7 +4444,7 @@ mod last_sample_span_tests {
         totals.record(&span, &sample(Some(StopReason::ToolCalls), true, 40));
         record_failed_sample_on_turn_span(
             &span,
-            xai_grok_sampler::SamplingErrorKind::MaxTokensTruncation,
+            xai_grok_sampling_types::SamplingErrorKind::MaxTokensTruncation,
         );
         let f = fields.lock().unwrap();
         assert_eq!(
@@ -4455,7 +4467,7 @@ mod last_sample_span_tests {
         let span = turn_span();
         let mut totals = TurnSpanTotals::default();
         totals.record(&span, &sample(Some(StopReason::ToolCalls), true, 40));
-        record_failed_sample_on_turn_span(&span, xai_grok_sampler::SamplingErrorKind::Api);
+        record_failed_sample_on_turn_span(&span, xai_grok_sampling_types::SamplingErrorKind::Api);
         assert_eq!(
             fields
                 .lock()

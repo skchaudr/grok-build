@@ -63,7 +63,7 @@ impl WorkflowHost {
             backend,
             notify,
             store,
-            session_cmd_tx: mpsc::unbounded_channel().0,
+            completion_hook: None,
             templates: HashMap::new(),
         });
         Self {
@@ -80,18 +80,6 @@ impl WorkflowHost {
     ) -> Result<(String, tokio::sync::oneshot::Receiver<WorkflowOutcome>)> {
         self.runtime
             .launch_named(name, objective, args, None)
-            .await
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
-    }
-
-    pub async fn launch_inline(
-        &self,
-        script: String,
-        objective: String,
-        args: Value,
-    ) -> Result<(String, tokio::sync::oneshot::Receiver<WorkflowOutcome>)> {
-        self.runtime
-            .launch_inline(script, objective, args, None)
             .await
             .map_err(|e| anyhow::anyhow!(e.to_string()))
     }

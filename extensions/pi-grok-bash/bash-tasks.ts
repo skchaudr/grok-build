@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	closeSync,
@@ -16,8 +16,13 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 
+import {
+	type BashBackendKind,
+	type ShellTraceSummary,
+	launchBackendProcess,
+} from "./shell-backend.ts";
 import {
 	MAX_OUTPUT_BYTES,
 	MAX_TIMEOUT_SECONDS,
@@ -27,6 +32,12 @@ import {
 } from "./shared.ts";
 
 const BRIDGE_TYPE = "pi-grok-background-bash/v1";
+export type BashCompletionMessage = {
+	customType: string;
+	content: string;
+	display: boolean;
+	details: unknown;
+};
 /**
  * Out-of-band terminal-state channel. `ui.setStatus` is a synchronous
  * fire-and-forget `extension_ui_request` in RPC mode, so it reaches the adapter
@@ -59,6 +70,7 @@ export type BashParams = {
 export type BackgroundTask = {
 	taskId: string;
 	toolCallId: string;
+	backend: BashBackendKind;
 	command: string;
 	description?: string;
 	cwd: string;
@@ -72,6 +84,7 @@ export type BackgroundTask = {
 	truncated: boolean;
 	exitCode?: number;
 	signal?: string;
+	shellTrace?: ShellTraceSummary;
 	completed: boolean;
 	backgrounded: boolean;
 	explicitlyKilled: boolean;
@@ -82,6 +95,7 @@ export type BackgroundTask = {
 	foregroundSettler?: (outcome: "completed" | "backgrounded") => void;
 	promote?: () => void;
 	stateChanged?: () => void;
+	onCompleted: (message: BashCompletionMessage) => void;
 	/**
 	 * UI context captured at launch. The context object itself is held (not the
 	 * surrounding `ctx`) so publishing after a session replacement cannot hit
@@ -126,6 +140,7 @@ function taskSnapshot(task: BackgroundTask) {
 		block_waited: false,
 		explicitly_killed: task.explicitlyKilled,
 		owner_session_id: undefined,
+		...(task.shellTrace ? { shell_trace: task.shellTrace } : {}),
 	};
 }
 
@@ -194,40 +209,34 @@ export function waitForCompletion(task: BackgroundTask, timeoutMs: number | unde
 	});
 }
 
-function emitCompleted(pi: ExtensionAPI, task: BackgroundTask) {
+function completedMessage(task: BackgroundTask): BashCompletionMessage {
 	const snapshot = taskSnapshot(task);
 	const failed = !snapshot.explicitly_killed && (snapshot.exit_code !== 0 || Boolean(snapshot.signal));
-	const shouldWake = !snapshot.explicitly_killed;
 	const modelOutput = formatTaskOutput(snapshot.output, snapshot.truncated, snapshot.output_file);
 	const content = snapshot.explicitly_killed
 		? `Background Bash task cancelled: ${task.command}`
 		: failed
 			? `Background Bash task failed: ${task.command}\n\n${modelOutput || "(no output)"}\n\nExit code: ${snapshot.exit_code ?? "none"}${snapshot.signal ? `; signal: ${snapshot.signal}` : ""}`
 			: `Background Bash task completed: ${task.command}\n\n${modelOutput || "(no output)"}\n\nExit code: ${snapshot.exit_code ?? "none"}`;
-	pi.sendMessage(
-		{
-			customType: BRIDGE_TYPE,
-			content,
-			display: false,
-			details: {
-				version: 1,
-				event: "completed",
-				taskId: task.taskId,
-				toolCallId: task.toolCallId,
-				taskSnapshot: snapshot,
-			},
+	return {
+		customType: BRIDGE_TYPE,
+		content,
+		display: false,
+		details: {
+			version: 1,
+			event: "completed",
+			taskId: task.taskId,
+			toolCallId: task.toolCallId,
+			taskSnapshot: snapshot,
 		},
-		shouldWake ? { triggerTurn: true, deliverAs: "followUp" } : { triggerTurn: false },
-	);
+	};
 }
 
 /**
  * Publish the task's terminal state on the private status channel.
  *
- * This is what the native task UI converges on. It is deliberately independent
- * of `emitCompleted`: the bridge message is a conversation message and shares
- * the agent's queue lifetime, so it can be delayed for a whole turn or dropped
- * outright when the user aborts.
+ * This is what the native task UI converges on. It is independent of the
+ * model-context completion drafted by the extension at Pi's turn boundary.
  */
 function publishTerminalState(task: BackgroundTask) {
 	try {
@@ -247,7 +256,7 @@ function publishTerminalState(task: BackgroundTask) {
 	}
 }
 
-function finishTask(pi: ExtensionAPI, task: BackgroundTask, code: number | null, signal: NodeJS.Signals | null) {
+function finishTask(task: BackgroundTask, code: number | null, signal: NodeJS.Signals | null) {
 	if (task.completed) return;
 	task.completed = true;
 	task.endedAt = Date.now();
@@ -261,11 +270,13 @@ function finishTask(pi: ExtensionAPI, task: BackgroundTask, code: number | null,
 			try {
 				// kill_task already returns the cancellation result; do not inject a
 				// user message between the kill call and its tool result.
-				if (!task.explicitlyKilled) emitCompleted(pi, task);
+				if (!task.explicitlyKilled) {
+					const message = completedMessage(task);
+					task.onCompleted(message);
+				}
 			} catch {
-				// `pi.sendMessage` throws on a stale extension instance (session
-				// replacement / reload). Waking the model is best effort; the
-				// bookkeeping below must still run or the task never settles.
+				// Context injection can fail after session replacement / reload.
+				// Finalizing the task and its waiters must still succeed.
 			}
 		}
 		const settleForeground = task.foregroundSettler;
@@ -277,17 +288,6 @@ function finishTask(pi: ExtensionAPI, task: BackgroundTask, code: number | null,
 	});
 }
 
-function launchShell(command: string, cwd: string, env: NodeJS.ProcessEnv) {
-	const shell = process.platform === "win32" ? "bash" : "/bin/bash";
-	return spawn(shell, ["-c", command], {
-		cwd,
-		env,
-		detached: process.platform !== "win32",
-		stdio: ["ignore", "pipe", "pipe"],
-		windowsHide: true,
-	});
-}
-
 function validateTimeout(timeout: number | undefined) {
 	if (timeout === undefined) return;
 	if (!Number.isFinite(timeout) || timeout < 0 || timeout > MAX_TIMEOUT_SECONDS) {
@@ -296,7 +296,6 @@ function validateTimeout(timeout: number | undefined) {
 }
 
 export async function startTask(
-	pi: ExtensionAPI,
 	params: {
 		toolCallId: string;
 		command: string;
@@ -308,20 +307,52 @@ export async function startTask(
 		env: NodeJS.ProcessEnv;
 		onData?: (chunk: Buffer) => void;
 		stateChanged?: () => void;
+		onCompleted: (message: BashCompletionMessage) => void;
 		ui?: TaskStatusChannel;
 	},
 ): Promise<BackgroundTask> {
 	validateTimeout(params.timeout);
 	const directory = await mkdtemp(join(tmpdir(), "pi-grok-bash-"));
-	const task: BackgroundTask = {
+	let task!: BackgroundTask;
+	const { backend, child } = launchBackendProcess({
+		command: params.command,
+		cwd: params.cwd,
+		env: params.env,
+		timeoutSeconds: params.timeout,
+		trace: true,
+		onOutput: (chunk) => {
+			appendOutput(task, chunk);
+			task.log.write(chunk);
+			if (!task.backgrounded) params.onData?.(chunk);
+		},
+		onCompletedEvent: (event) => {
+			if (event.trace) task.shellTrace = event.trace;
+			if (event.timedOut) {
+				task.timedOut = true;
+				task.signal = "timeout";
+			}
+			if (event.cancelled && !task.explicitlyKilled) {
+				task.signal ??= "cancelled";
+			}
+		},
+		onError: (error) => {
+			task.signal = error.message;
+			finishTask(task, null, null);
+		},
+		onExit: (code, childSignal) => {
+			finishTask(task, code, childSignal);
+		},
+	});
+	task = {
 		taskId: `bash-${nextTaskOrdinal++}`,
 		toolCallId: params.toolCallId,
+		backend,
 		command: params.command,
 		description: params.description?.trim() || undefined,
 		cwd: params.cwd,
 		outputFile: join(directory, "output.log"),
 		startedAt: Date.now(),
-		child: launchShell(params.command, params.cwd, params.env),
+		child,
 		log: createWriteStream(join(directory, "output.log"), { flags: "a" }),
 		output: Buffer.alloc(0),
 		outputBytes: 0,
@@ -332,23 +363,12 @@ export async function startTask(
 		timedOut: false,
 		waiters: new Set(),
 		stateChanged: params.stateChanged,
+		onCompleted: params.onCompleted,
 		ui: params.ui,
 	};
-	const recordOutput = (chunk: Buffer) => {
-		appendOutput(task, chunk);
-		task.log.write(chunk);
-		if (!task.backgrounded) params.onData?.(chunk);
-	};
-	task.child.stdout?.on("data", recordOutput);
-	task.child.stderr?.on("data", recordOutput);
 	task.log.on("error", (error) => {
 		task.signal ??= `output_log_error:${error.message}`;
 	});
-	task.child.once("error", (error) => {
-		task.signal = error.message;
-		finishTask(pi, task, null, null);
-	});
-	task.child.once("close", (code, childSignal) => finishTask(pi, task, code, childSignal));
 	if (params.timeout) {
 		task.timeoutHandle = setTimeout(() => {
 			task.timedOut = true;

@@ -1,5 +1,7 @@
 /** Shared Pi child-session runtime used by the V1 and optional V2 tool surfaces. */
 
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   createAgentSession,
@@ -10,19 +12,43 @@ import {
   type AgentSessionEvent,
   type ExtensionAPI,
   type ExtensionContext,
+  type ModelRuntime,
+  type NormalizedBuildSystemPromptOptions,
+  type Skill,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
+  BUILTIN_TOOL_NAMES,
   CAPABILITY_TOOLS,
-  MAX_BACKGROUND_CONCURRENCY,
   MAX_WAIT_MS,
   SHORT_SUBAGENT_ID_LENGTH,
+  composeSubagentSystemPrompt,
   extractUsage,
   newSubagentId,
   requireText,
+  resolveSubagentBusinessTools,
   textFromContent,
 } from "./shared.ts";
+import {
+  HOST_ROOT_ONLY_TOOLS,
+  capturePromptSnapshot,
+  composeForkedContextDirective,
+  createForkContextExtensionFactory,
+  createForkedChildSessionManager,
+  createPromptCaptureExtensionFactory,
+  discoverLoadedExtensionPaths,
+  extractTranscriptPromptFallback,
+  hasHostSingletonConflict,
+  isHostSingletonBridgeExtension,
+  parseProcessExtensionArgs,
+  resolveBuiltinExtensionFactories,
+  resolveForkActiveTools,
+  type ForkPromptSnapshot,
+  type ForkResourceProfile,
+} from "./fork.ts";
+import { backgroundConcurrency } from "./runtime-settings.ts";
 import { profileFor, selectedDefinition } from "./definitions.ts";
+import { clampThinkingLevel, isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 import {
   appendPersistedRecord,
   createBridgeEmitter,
@@ -44,9 +70,45 @@ export type SpawnParams = {
   capability_mode?: string;
   model?: string;
   max_turns?: number;
+  /** Requested Pi thinking level. Undefined inherits the agent definition, then Pi settings. */
+  thinking_level?: string;
+  /** Inherit the initiating parent's live conversation branch, skills, context, and plugins. */
+  fork?: boolean;
 };
 
 export type MessageDelivery = "steer" | "follow_up";
+
+/**
+ * Explicit spawn parameter wins over the agent definition default. Both are
+ * optional: undefined keeps Pi's own settings-derived thinking level.
+ */
+function resolveThinkingLevel(
+  requested: string | undefined,
+  definitionDefault: ThinkingLevel | undefined,
+): ThinkingLevel | undefined {
+  const explicit = requested?.trim();
+  if (!explicit) return definitionDefault;
+  if (!isThinkingLevel(explicit.toLowerCase())) {
+    throw new Error(
+      `thinking_level must be one of off, minimal, low, medium, high, xhigh, max (got "${explicit}").`,
+    );
+  }
+  return explicit.toLowerCase() as ThinkingLevel;
+}
+
+/**
+ * Extensions every child session gets by default. A child loads no
+ * auto-discovered extensions, so a workspace search extension the operator
+ * installed for the root session would otherwise be missing in every subagent.
+ * Only paths that exist are added, so an uninstalled extension is not an error.
+ */
+const DEFAULT_SUBAGENT_EXTENSIONS = [
+  join(homedir(), ".pi", "agent", "npm", "node_modules", "@ff-labs", "pi-fff"),
+];
+
+export function defaultSubagentExtensions(): string[] {
+  return DEFAULT_SUBAGENT_EXTENSIONS.filter((path) => existsSync(path));
+}
 
 export type RecordFinishHandler = (
   record: SubagentRecord,
@@ -58,6 +120,16 @@ export type RecordCreateOptions = {
   customTools?: ToolDefinition[];
   systemPromptSuffix?: string;
   onFinished?: RecordFinishHandler;
+  /**
+   * Parent tool-call id for Pager's Task metadata. Defaults to the spawning
+   * tool call. Pass an empty string for a one-to-many spawner that has no
+   * single parent task id.
+   */
+  parentToolCallId?: string;
+  /** Live parent SubagentRecord when a child session spawns or forks a descendant. */
+  parentRecord?: SubagentRecord;
+  /** Live bridge parent session id when a V1 or V2 child spawns a nested descendant. */
+  bridgeParentSessionId?: string;
   /** Stable Subagents V2 identity persisted alongside the Pi child JSONL path. */
   teamIdentity?: {
     agentPath: string;
@@ -67,17 +139,20 @@ export type RecordCreateOptions = {
   };
 };
 
-function lastAssistantText(session: SubagentRecord["session"]): string {
+function lastAssistantMessage(session: SubagentRecord["session"]) {
   for (let index = session.messages.length - 1; index >= 0; index -= 1) {
     const message = session.messages[index];
-    if (message.role !== "assistant") continue;
-    return message.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join("")
-      .trim();
+    if (message.role === "assistant") return message;
   }
-  return "";
+  return undefined;
+}
+
+function lastAssistantText(session: SubagentRecord["session"]): string {
+  return lastAssistantMessage(session)?.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim() ?? "";
 }
 
 function childUpdate(
@@ -121,6 +196,7 @@ export class SubagentRuntime {
   private readonly pi: ExtensionAPI;
   private readonly persistRecord: typeof persist;
   private runningBackground = 0;
+  private rootPromptSnapshot?: ForkPromptSnapshot;
 
   constructor(
     pi: ExtensionAPI,
@@ -130,6 +206,18 @@ export class SubagentRuntime {
     this.pi = pi;
     this.emit = emit;
     this.persistRecord = persistRecord;
+  }
+
+  captureRootPromptOptions(options: NormalizedBuildSystemPromptOptions): void {
+    this.rootPromptSnapshot = capturePromptSnapshot(options);
+  }
+
+  findRecordByAgentSessionId(agentSessionId: string): SubagentRecord | undefined {
+    let matched: SubagentRecord | undefined;
+    for (const record of this.records.values()) {
+      if (record.agentSessionId === agentSessionId) matched = record;
+    }
+    return matched;
   }
 
   onSessionStart(_ctx: ExtensionContext): void {
@@ -157,7 +245,9 @@ export class SubagentRuntime {
           background: snapshot.background,
           capabilityMode: snapshot.capabilityMode,
           model: snapshot.modelId,
+          thinkingLevel: snapshot.thinkingLevel,
           prompt: snapshot.prompt,
+          ...(snapshot.forked ? { forked: true } : {}),
           reconcile: mode === "recovery",
         }, replay);
         if (mode === "recovery") {
@@ -361,7 +451,11 @@ export class SubagentRuntime {
     if (!definition.enabled) {
       throw new Error(`Subagent type \"${definition.name}\" is disabled by its ${definition.scope} Markdown definition.`);
     }
-    const profile = profileFor(definition.name, params.capability_mode);
+    const parentRecord = options.parentRecord ?? this.findRecordByAgentSessionId(ctx.sessionManager.getSessionId());
+    const forkMode = params.fork === true;
+    const effectiveRequestedCapability =
+      params.capability_mode ?? (forkMode && parentRecord?.capabilityMode === "read-only" ? "read-only" : undefined);
+    const profile = profileFor(definition.name, effectiveRequestedCapability);
     const configuredModels = definition?.models ?? [];
     const requestedModel = params.model?.trim();
     if (requestedModel && configuredModels.length > 0 && !configuredModels.includes(requestedModel)) {
@@ -370,7 +464,7 @@ export class SubagentRuntime {
           `Choose one of: ${configuredModels.join(", ")}.`,
       );
     }
-    const modelKey = requestedModel ?? configuredModels[0];
+    const modelKey = requestedModel ?? (forkMode ? undefined : configuredModels[0]);
     const availableModels = ctx.modelRegistry.getAvailable?.() ?? ctx.modelRegistry.getAll();
     const selectedModel = modelKey
       ? availableModels.find((candidate) => `${candidate.provider}/${candidate.id}` === modelKey)
@@ -380,56 +474,342 @@ export class SubagentRuntime {
     }
     const model = selectedModel
       ? ctx.modelRegistry.find(selectedModel.provider, selectedModel.id)
-      : ctx.model;
+      : (parentRecord?.session.model ?? ctx.model);
     if (!model) throw new Error("no Pi model is selected");
+
+    const parentThinkingRaw = parentRecord?.session.thinkingLevel ?? ctx.thinkingLevel;
+    const parentThinkingLevel =
+      typeof parentThinkingRaw === "string" && isThinkingLevel(parentThinkingRaw.toLowerCase())
+        ? (parentThinkingRaw.toLowerCase() as ThinkingLevel)
+        : undefined;
+    // A preset is a shareable file, so an unsupported level degrades to the
+    // closest level this model accepts instead of failing the whole spawn.
+    const requestedThinkingLevel = resolveThinkingLevel(
+      params.thinking_level,
+      forkMode ? (parentThinkingLevel ?? definition?.thinkingLevel) : definition?.thinkingLevel,
+    );
+    const thinkingLevel: ThinkingLevel | undefined = requestedThinkingLevel
+      ? clampThinkingLevel(model, requestedThinkingLevel)
+      : undefined;
 
     const parentSessionFile = ctx.sessionManager.getSessionFile();
     if (!parentSessionFile) throw new Error("parent session persistence is unavailable");
 
     const agentDir = getAgentDir();
     const settingsManager = SettingsManager.create(ctx.cwd, agentDir);
-    const baseSystemPrompt = definition?.systemPrompt || profile.systemPrompt;
-    const systemPrompt = options.systemPromptSuffix?.trim()
-      ? `${baseSystemPrompt}\n\n${options.systemPromptSuffix.trim()}`
-      : baseSystemPrompt;
-    // Parent resources, including the built-in multi-agent-proactive skill, do not
-    // flow into children. Only an agent definition can explicitly opt a child into
-    // extension/skill paths; V1 and V2 both pass through this loader.
-    const resourceLoader = new DefaultResourceLoader({
-      cwd: ctx.cwd,
-      agentDir,
-      noExtensions: true,
-      noSkills: true,
-      additionalExtensionPaths: definition?.extensions ?? [],
-      additionalSkillPaths: definition?.skills ?? [],
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
-      systemPromptOverride: () => systemPrompt,
-      appendSystemPromptOverride: () => [],
-    });
-    await resourceLoader.reload();
+    const projectTrusted = parentRecord?.forkProfile?.projectTrusted ?? ctx.isProjectTrusted?.() ?? false;
+    if (forkMode) settingsManager.setProjectTrusted(projectTrusted);
 
+    const parentRuntimeCandidate =
+      parentRecord?.session.modelRuntime ??
+      (ctx.modelRegistry as { runtime?: ModelRuntime } | undefined)?.runtime;
+    const modelRuntime =
+      parentRuntimeCandidate && typeof (parentRuntimeCandidate as { streamSimple?: unknown }).streamSimple === "function"
+        ? parentRuntimeCandidate
+        : undefined;
+
+    const baseSystemPrompt = definition?.systemPrompt || profile.systemPrompt;
+    const configuredTools = definition?.tools ?? [...CAPABILITY_TOOLS[profile.capabilityMode]];
+    const { tools: businessTools, readOnly } = resolveSubagentBusinessTools(
+      configuredTools,
+      profile.capabilityMode,
+      definition?.tools !== undefined,
+    );
+    const systemPrompt = composeSubagentSystemPrompt(baseSystemPrompt, readOnly, options.systemPromptSuffix);
+    const subagentDir = join(dirname(parentSessionFile), "subagent");
     const customTools = options.customTools ?? [];
-    const businessTools = definition?.tools ?? [...CAPABILITY_TOOLS[profile.capabilityMode]];
-    const activeTools = [...new Set([...businessTools, ...customTools.map((tool) => tool.name)])];
-    const { session } = await createAgentSession({
-      cwd: ctx.cwd,
-      agentDir,
-      sessionManager: SessionManager.create(ctx.cwd, join(dirname(parentSessionFile), "subagent")),
-      settingsManager,
-      model,
-      tools: activeTools,
-      customTools,
-      resourceLoader,
+
+    const childForkProfile: ForkResourceProfile = {
+      extensionPaths: [],
+      inlineExtensions: [],
+      projectTrusted,
+    };
+    const captureFactory = createPromptCaptureExtensionFactory((snapshot) => {
+      childForkProfile.promptSnapshot = snapshot;
     });
-    await session.bindExtensions({});
-    session.setActiveToolsByName(activeTools);
+
+    let session!: SubagentRecord["session"];
+    let capturedPromptsForProfile: typeof childForkProfile.prompts;
+    let resolvedExtPathsForProfile: string[] = [];
+    let resolvedNoExt = true;
+    let resolvedNoMcp = false;
+
+    if (forkMode) {
+      const cliExt = parseProcessExtensionArgs();
+      const liveParentLoader = parentRecord?.session.resourceLoader;
+      const capturedSnapshot = parentRecord ? parentRecord.forkProfile?.promptSnapshot : this.rootPromptSnapshot;
+      const transcriptProjection = ctx.sessionManager.buildSessionProjection();
+      const transcriptFallback = extractTranscriptPromptFallback(transcriptProjection.messages);
+
+      const mergedSectionMap = new Map<string, string>();
+      for (const entry of transcriptFallback.customSections) {
+        mergedSectionMap.set(entry.tag, entry.content);
+      }
+      for (const entry of capturedSnapshot?.sections ?? []) {
+        mergedSectionMap.set(entry.tag, entry.content);
+      }
+
+      const liveSkills = liveParentLoader?.getSkills().skills;
+      const parentSkills = capturedSnapshot?.skills ?? liveSkills;
+      const liveContextFiles = liveParentLoader?.getAgentsFiles().agentsFiles;
+      const parentContextFiles = capturedSnapshot?.contextFiles ?? liveContextFiles;
+      const parentCustomPrompt =
+        capturedSnapshot !== undefined ? capturedSnapshot.customPrompt : liveParentLoader?.getSystemPrompt();
+      const parentAppendSystemPrompt =
+        capturedSnapshot?.appendSystemPrompt !== undefined
+          ? capturedSnapshot.appendSystemPrompt
+          : liveParentLoader?.getAppendSystemPrompt();
+      const parentPrompts = parentRecord?.forkProfile?.prompts ?? liveParentLoader?.getPrompts().prompts;
+
+      const parentSnapshotForChild: ForkPromptSnapshot | undefined =
+        capturedSnapshot || mergedSectionMap.size > 0 || parentSkills || parentContextFiles || liveParentLoader
+          ? {
+              ...(parentCustomPrompt !== undefined ? { customPrompt: parentCustomPrompt } : {}),
+              ...(capturedSnapshot?.forceSystemPrompt !== undefined
+                ? { forceSystemPrompt: capturedSnapshot.forceSystemPrompt }
+                : {}),
+              ...(parentAppendSystemPrompt !== undefined ? { appendSystemPrompt: [...parentAppendSystemPrompt] } : {}),
+              sections: [...mergedSectionMap.entries()].map(([tag, content]) => ({ tag, content })),
+              promptGuidelines: [...(capturedSnapshot?.promptGuidelines ?? [])],
+              ...(parentSkills ? { skills: parentSkills.map((skill) => ({ ...skill })) } : {}),
+              ...(parentContextFiles
+                ? { contextFiles: parentContextFiles.map((file) => ({ path: file.path, content: file.content })) }
+                : {}),
+              ...(capturedSnapshot?.selectedTools ? { selectedTools: [...capturedSnapshot.selectedTools] } : {}),
+            }
+          : undefined;
+
+      const discovered = parentRecord
+        ? { extensionPaths: [] as string[], promptPaths: [] as string[] }
+        : discoverLoadedExtensionPaths(this.pi);
+      const liveExtPaths = (liveParentLoader?.getExtensions().extensions ?? [])
+        .map((ext) => ext.resolvedPath)
+        .filter((extPath) => !extPath.startsWith("<") && !isHostSingletonBridgeExtension(extPath));
+      const rawExtensionPaths = [
+        ...defaultSubagentExtensions(),
+        ...cliExt.cliExtensionPaths,
+        ...discovered.extensionPaths,
+        ...(parentRecord?.forkProfile?.extensionPaths ?? []),
+        ...liveExtPaths,
+        ...(definition?.extensions ?? []),
+      ].filter((extPath) => !isHostSingletonBridgeExtension(extPath));
+
+      const parentActiveTools =
+        parentRecord?.session.getActiveToolNames?.() ??
+        (typeof this.pi.getActiveTools === "function" ? this.pi.getActiveTools() : undefined) ??
+        capturedSnapshot?.selectedTools ??
+        transcriptFallback.activeTools ??
+        [...BUILTIN_TOOL_NAMES];
+
+      resolvedNoExt = parentRecord?.forkProfile?.noExtensions ?? cliExt.noExtensions;
+      resolvedNoMcp = parentRecord?.forkProfile?.noMcp ?? cliExt.noMcp;
+      const builtin = resolveBuiltinExtensionFactories(rawExtensionPaths, parentActiveTools, resolvedNoMcp);
+      const forkExtensionPaths = [...new Set([...rawExtensionPaths, ...builtin.extraPaths])];
+
+      const explicitRole = params.subagent_type?.trim();
+      const hasCustomRole = Boolean(
+        explicitRole && (explicitRole.toLowerCase() !== "general-purpose" || definition.scope !== "builtin"),
+      );
+      const forkDirective = composeForkedContextDirective({
+        roleName: hasCustomRole ? definition.name : undefined,
+        rolePrompt: hasCustomRole ? baseSystemPrompt : undefined,
+        systemPromptSuffix: options.systemPromptSuffix,
+        readOnly,
+      });
+      const forkExtensionFactory = createForkContextExtensionFactory(parentSnapshotForChild, forkDirective);
+
+      const extraSkillPaths = [...new Set([...cliExt.cliSkillPaths, ...(definition?.skills ?? [])])];
+      const extraPromptPaths = [...new Set([...cliExt.cliPromptPaths, ...discovered.promptPaths])];
+      const mergeSkills = (inherited: readonly Skill[], discoveredSkills: readonly Skill[]): Skill[] => {
+        if (extraSkillPaths.length === 0) return inherited.map((skill) => ({ ...skill }));
+        const seen = new Set(inherited.map((skill) => skill.filePath || skill.name));
+        const extra = discoveredSkills.filter((skill) => !seen.has(skill.filePath || skill.name));
+        return [...inherited, ...extra].map((skill) => ({ ...skill }));
+      };
+
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: ctx.cwd,
+        agentDir,
+        settingsManager,
+        noExtensions: resolvedNoExt,
+        ...(resolvedNoMcp ? { disabledBuiltinExtensions: ["mcp"] } : {}),
+        additionalExtensionPaths: forkExtensionPaths,
+        extensionsOverride: (base) => ({
+          ...base,
+          extensions: base.extensions.filter((ext) => !hasHostSingletonConflict(ext)),
+        }),
+        extensionFactories: [
+          ...builtin.builtinFactories,
+          ...(parentRecord?.forkProfile?.inlineExtensions ?? []),
+          forkExtensionFactory,
+          captureFactory,
+        ],
+        noSkills: false,
+        additionalSkillPaths: extraSkillPaths,
+        ...(parentSkills
+          ? {
+              skillsOverride: (base) => ({
+                skills: mergeSkills(parentSkills, base.skills),
+                diagnostics: [],
+              }),
+            }
+          : {}),
+        noPromptTemplates: false,
+        additionalPromptTemplatePaths: extraPromptPaths,
+        ...(parentPrompts
+          ? {
+              promptsOverride: () => ({
+                prompts: parentPrompts.map((promptItem) => ({ ...promptItem })),
+                diagnostics: [],
+              }),
+            }
+          : {}),
+        noThemes: true,
+        noContextFiles: false,
+        ...(parentContextFiles
+          ? {
+              agentsFilesOverride: () => ({
+                agentsFiles: parentContextFiles.map((file) => ({ path: file.path, content: file.content })),
+              }),
+            }
+          : {}),
+        ...(parentSnapshotForChild !== undefined
+          ? { systemPromptOverride: () => parentCustomPrompt }
+          : {}),
+        ...(parentAppendSystemPrompt !== undefined
+          ? { appendSystemPromptOverride: () => [...parentAppendSystemPrompt] }
+          : {}),
+      });
+      await resourceLoader.reload();
+
+      const customToolSet = new Set(customTools.map((tool) => tool.name));
+      const excluded = [...HOST_ROOT_ONLY_TOOLS, ...(readOnly ? ["edit", "write"] : [])].filter(
+        (name) => !customToolSet.has(name),
+      );
+      const forkedSessionManager = createForkedChildSessionManager({
+        parentSessionManager: ctx.sessionManager,
+        parentSessionFile,
+        subagentDir,
+        cwd: ctx.cwd,
+        spawningToolCallId: toolCallId,
+        description,
+        agentPath: options.teamIdentity?.agentPath,
+      });
+
+      const created = await createAgentSession({
+        cwd: ctx.cwd,
+        agentDir,
+        sessionManager: forkedSessionManager,
+        settingsManager,
+        model,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(modelRuntime ? { modelRuntime } : {}),
+        excludeTools: excluded,
+        customTools,
+        resourceLoader,
+      });
+      session = created.session;
+
+      const declaredBeforeBind = new Set(session.getAllTools().map((tool) => tool.name));
+      await session.bindExtensions({});
+      const addedByExtensions = session.getAllTools()
+        .map((tool) => tool.name)
+        .filter((name) => !declaredBeforeBind.has(name));
+      const forkActiveTools = resolveForkActiveTools({
+        parentActiveTools,
+        availableTools: session.getAllTools().map((tool) => tool.name),
+        customToolNames: customTools.map((tool) => tool.name),
+        addedExtensionTools: addedByExtensions,
+        readOnly,
+      });
+      session.setActiveToolsByName(forkActiveTools);
+
+      const branchContext = session.sessionManager.buildSessionContext();
+      if (
+        branchContext.model &&
+        (branchContext.model.provider !== model.provider || branchContext.model.modelId !== model.id)
+      ) {
+        session.sessionManager.appendModelChange(model.provider, model.id);
+      }
+      if (thinkingLevel && branchContext.thinkingLevel !== thinkingLevel) {
+        session.sessionManager.appendThinkingLevelChange(thinkingLevel);
+      }
+
+      capturedPromptsForProfile = [...session.promptTemplates];
+      const loadedExtPaths = session.resourceLoader
+        .getExtensions()
+        .extensions.map((ext) => ext.resolvedPath)
+        .filter((extPath) => !extPath.startsWith("<") && !isHostSingletonBridgeExtension(extPath));
+      resolvedExtPathsForProfile = [...new Set([...forkExtensionPaths, ...loadedExtPaths])];
+      if (parentSnapshotForChild) childForkProfile.promptSnapshot = parentSnapshotForChild;
+    } else {
+      // Skills and AGENTS.md context inherit the root session by default:
+      // `noSkills: false` merges Pi global/project `enabledSkills` with the
+      // definition's explicit `skills`; `noContextFiles: false` restores
+      // AGENTS.md/CLAUDE.md discovery. A definition opts back into isolation
+      // with `inherit_skills: false` / `inherit_context: false`.
+      // Extensions stay isolated (only explicit `extensions` load): inheriting
+      // every root extension would re-introduce host-bridge conflicts in children.
+      // The built-in multi-agent-proactive skill still does not flow implicitly;
+      // V2 hands its compact contract explicitly in each handoff.
+      const isolatedExtensionPaths = [...defaultSubagentExtensions(), ...(definition?.extensions ?? [])];
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: ctx.cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: definition?.inheritSkills === false,
+        additionalExtensionPaths: [...defaultSubagentExtensions(), ...(definition?.extensions ?? [])],
+        extensionFactories: [captureFactory],
+        additionalSkillPaths: definition?.skills ?? [],
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: definition?.inheritContext === false,
+        systemPromptOverride: () => systemPrompt,
+        appendSystemPromptOverride: () => [],
+      });
+      await resourceLoader.reload();
+
+      const activeTools = [...new Set([...businessTools, ...customTools.map((tool) => tool.name)])];
+      const created = await createAgentSession({
+        cwd: ctx.cwd,
+        agentDir,
+        sessionManager: SessionManager.create(ctx.cwd, subagentDir),
+        settingsManager,
+        model,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(modelRuntime ? { modelRuntime } : {}),
+        tools: activeTools,
+        customTools,
+        resourceLoader,
+      });
+      session = created.session;
+      // An extension may append its own tools while binding (the default search
+      // extension does). Set this session's loadout first, then keep exactly the
+      // tools the extension added on top, so a capability limit still holds.
+      const declaredBeforeBind = new Set(session.getAllTools().map((tool) => tool.name));
+      session.setActiveToolsByName(activeTools);
+      await session.bindExtensions({});
+      const addedByExtensions = session.getAllTools()
+        .map((tool) => tool.name)
+        .filter((name) => !declaredBeforeBind.has(name));
+      if (addedByExtensions.length > 0) {
+        session.setActiveToolsByName([...new Set([...activeTools, ...addedByExtensions])]);
+      }
+      resolvedExtPathsForProfile = isolatedExtensionPaths.filter((extPath) => !isHostSingletonBridgeExtension(extPath));
+    }
+
+    childForkProfile.extensionPaths = resolvedExtPathsForProfile;
+    childForkProfile.noExtensions = resolvedNoExt;
+    childForkProfile.noMcp = resolvedNoMcp;
+    if (capturedPromptsForProfile) childForkProfile.prompts = capturedPromptsForProfile;
 
     const childSessionFile = session.sessionFile;
     if (!childSessionFile) throw new Error("child session persistence is unavailable");
     const parentSessionId = ctx.sessionManager.getSessionId();
     const id = this.allocateRecordId();
+    const parentToolCallId = options.parentToolCallId ?? toolCallId;
+    const bridgeParentSessionId =
+      options.bridgeParentSessionId ?? options.teamIdentity?.bridgeParentSessionId ?? parentRecord?.childSessionId;
     let doneResolve!: () => void;
     const donePromise = new Promise<void>((resolve) => { doneResolve = resolve; });
     const completeRecord: SubagentRecord = {
@@ -441,12 +821,13 @@ export class SubagentRuntime {
       endLeafId: null,
       stateFile: subagentStateFile(parentSessionFile),
       parentSessionId,
-      parentToolCallId: toolCallId,
+      parentToolCallId,
       prompt,
       description,
       type: profile.type,
       capabilityMode: profile.capabilityMode,
       modelId: model.id,
+      thinkingLevel: session.thinkingLevel,
       background: params.background === true,
       startedAt: Date.now(),
       session,
@@ -458,7 +839,9 @@ export class SubagentRuntime {
       agentPath: options.teamIdentity?.agentPath,
       parentAgentPath: options.teamIdentity?.parentAgentPath,
       team: options.teamIdentity?.team,
-      bridgeParentSessionId: options.teamIdentity?.bridgeParentSessionId,
+      forked: forkMode,
+      forkProfile: childForkProfile,
+      bridgeParentSessionId,
       finished: false,
       terminalStatus: null,
       finalOutputText: undefined,
@@ -477,16 +860,18 @@ export class SubagentRuntime {
     if (completeRecord.background) this.publishTodoBacking();
     this.persistRecord(completeRecord, "running");
     this.emit(completeRecord, "spawned", {
-      parentToolCallId: toolCallId,
+      parentToolCallId,
       description,
       subagentType: completeRecord.type,
       background: completeRecord.background,
       capabilityMode: profile.capabilityMode,
       model: model.id,
+      thinkingLevel: completeRecord.thinkingLevel,
       prompt,
       agentPath: completeRecord.agentPath,
       parentAgentPath: completeRecord.parentAgentPath,
       team: completeRecord.team,
+      ...(completeRecord.forked ? { forked: true } : {}),
     });
     completeRecord.removeAbortListener = this.bindAbort(completeRecord, signal);
     return completeRecord;
@@ -519,6 +904,9 @@ export class SubagentRuntime {
       type: previous.type,
       capabilityMode: previous.capabilityMode,
       modelId: previous.modelId,
+      // The child AgentSession is reused, so its live thinking level already
+      // carries any earlier override; re-record it instead of re-resolving.
+      thinkingLevel: previous.session.thinkingLevel,
       background: previous.background,
       startedAt: Date.now(),
       session: previous.session,
@@ -530,6 +918,8 @@ export class SubagentRuntime {
       agentPath: previous.agentPath,
       parentAgentPath: previous.parentAgentPath,
       team: previous.team,
+      forked: previous.forked,
+      forkProfile: previous.forkProfile,
       bridgeParentSessionId: previous.bridgeParentSessionId,
       finished: false,
       terminalStatus: null,
@@ -554,12 +944,14 @@ export class SubagentRuntime {
       background: record.background,
       capabilityMode: record.capabilityMode,
       model: record.modelId,
+      thinkingLevel: record.thinkingLevel,
       prompt,
       resumed: true,
       resumedFromSubagentId: previous.id,
       agentPath: record.agentPath,
       parentAgentPath: record.parentAgentPath,
       team: record.team,
+      ...(record.forked ? { forked: true } : {}),
     });
     record.removeAbortListener = this.bindAbort(record, signal);
     return record;
@@ -568,13 +960,7 @@ export class SubagentRuntime {
   async run(record: SubagentRecord, prompt: string): Promise<string> {
     try {
       await record.session.prompt(prompt);
-      if (record.cancelRequested) {
-        this.finish(record, "cancelled", "Subagent was cancelled.");
-        throw new Error("Subagent was cancelled.");
-      }
-      const output = lastAssistantText(record.session);
-      this.finish(record, "completed");
-      return output;
+      return this.completeRun(record);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.finish(record, record.cancelRequested ? "cancelled" : "failed", message);
@@ -589,18 +975,29 @@ export class SubagentRuntime {
   ): Promise<string> {
     try {
       await record.session.sendCustomMessage(message, options);
-      if (record.cancelRequested) {
-        this.finish(record, "cancelled", "Subagent was cancelled.");
-        throw new Error("Subagent was cancelled.");
-      }
-      const output = lastAssistantText(record.session);
-      this.finish(record, "completed");
-      return output;
+      return this.completeRun(record);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.finish(record, record.cancelRequested ? "cancelled" : "failed", detail);
       throw error;
     }
+  }
+
+  private completeRun(record: SubagentRecord): string {
+    if (record.cancelRequested) throw new Error("Subagent was cancelled.");
+    // Pi encodes provider/stream failures in the assistant message; its prompt
+    // Promise may still resolve normally after retries are exhausted.
+    const response = lastAssistantMessage(record.session);
+    if (response?.stopReason === "aborted") {
+      record.cancelRequested = true;
+      throw new Error(response.errorMessage || "Subagent was aborted.");
+    }
+    if (response?.stopReason === "error") {
+      throw new Error(response.errorMessage || "Subagent model response failed.");
+    }
+    const output = lastAssistantText(record.session);
+    this.finish(record, "completed");
+    return output;
   }
 
   scheduleBackgroundTask(record: SubagentRecord, run: () => Promise<void>): "running" | "queued" | "skipped" {
@@ -609,7 +1006,7 @@ export class SubagentRuntime {
       this.finish(record, "cancelled", "Cancelled before background execution started.");
       return "skipped";
     }
-    if (this.runningBackground >= MAX_BACKGROUND_CONCURRENCY) {
+    if (this.runningBackground >= backgroundConcurrency()) {
       this.queuedBackground.push({ record, run });
       return "queued";
     }
@@ -631,6 +1028,21 @@ export class SubagentRuntime {
     if (this.runningBackgroundIds.has(record.id)) return "running";
     if (this.queuedBackground.some((entry) => entry.record.id === record.id)) return "queued";
     return "idle";
+  }
+
+  /**
+   * Moves a queued background run to the front of the shared concurrency queue.
+   * A parent that explicitly asks a queued agent for new work should not wait
+   * behind unrelated launches. Returns false when the record is not queued.
+   */
+  prioritizeBackground(record: SubagentRecord): boolean {
+    const index = this.queuedBackground.findIndex((entry) => entry.record.id === record.id);
+    if (index < 0) return false;
+    if (index > 0) {
+      const [entry] = this.queuedBackground.splice(index, 1);
+      this.queuedBackground.unshift(entry);
+    }
+    return true;
   }
 
   scheduleBackground(record: SubagentRecord, prompt: string): void {

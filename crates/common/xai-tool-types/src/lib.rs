@@ -1,15 +1,25 @@
 //! Canonical, extensible tool types.
+pub mod api_key;
+pub mod claude_alias;
 pub mod definition;
+pub mod edit;
 mod ext;
 mod glob;
 mod grep;
+pub mod memory_backend;
+pub mod memory_v2;
 mod read;
 mod schema_utils;
 pub mod serde_lenient;
 mod task;
+pub mod terminal;
+pub mod text;
+pub mod tool_kind;
 mod types;
 mod web_search;
 
+pub use api_key::{ApiKeyProvider, SharedApiKeyProvider, SideCallBearerError};
+pub use edit::{SearchReplaceEditContextInformation, SearchReplaceEditDetail};
 pub use ext::Extensions;
 pub use glob::GlobToolInput;
 pub use grep::{
@@ -40,6 +50,8 @@ pub use task::{
     render_tool_access_fragment, resolve_task_ids, sanitize_optional_arg,
     should_continue_parent_work, task_output_waits, task_output_waits_from_json,
 };
+pub use terminal::TaskKind;
+pub use tool_kind::ToolKind;
 pub use types::{
     ArgumentType, SchemaType, ToolArgument, ToolDescription, ValidationError, ValidationErrors,
 };

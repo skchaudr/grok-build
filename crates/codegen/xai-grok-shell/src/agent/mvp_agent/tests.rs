@@ -690,6 +690,7 @@ fn resolve_agent_definition_defaults_to_grok_build() {
     }
 }
 /// When model_agent_type = Some("codex"), the codex agent is selected even though the default chain would return grok-build.
+#[cfg(all(test, feature = "stock-tool-dialects"))]
 #[test]
 #[serial_test::serial]
 fn resolve_agent_definition_model_agent_type_overrides_default() {
@@ -1088,6 +1089,7 @@ fn harnesses_are_compatible_for_stock_family_pairs() {
         "grok-build-plan"
     ));
 }
+#[cfg(all(test, feature = "stock-tool-dialects"))]
 #[test]
 fn harnesses_are_compatible_rejects_strict_mismatches() {
     assert!(harnesses_are_compatible("codex", "codex"));
@@ -1132,6 +1134,7 @@ fn agent_name_unchanged_without_harness_rebuild() {
 }
 /// End-to-end test: config through resolve, override, and finalize to tool_definitions.
 /// The hashline tools must appear in the actual tool definitions that would be sent to the model.
+#[cfg(all(test, feature = "stock-tool-dialects"))]
 #[tokio::test]
 async fn file_toolset_override_e2e_to_finalized_toolset() {
     use crate::tools::{FileToolset, ShellToolsetConfig};
@@ -1837,6 +1840,11 @@ async fn session_config_options_resolves_routing_slug_to_catalog_model() {
         modes.iter().any(|o| o.id == "high" && o.selected),
         "catalog default effort should be selected"
     );
+    assert_eq!(
+        modes.first().map(|o| o.id.as_str()),
+        Some("xhigh"),
+        "effort rows must read strongest-first"
+    );
     assert!(
         opts.iter()
             .any(|o| o.category == "model" && o.id == "catalog-key-model" && o.selected),
@@ -2059,6 +2067,7 @@ async fn test_per_session_code_nav_isolation() {
     );
 }
 #[tokio::test(flavor = "current_thread")]
+#[cfg(feature = "stock-mcp")]
 async fn ext_method_routes_auth_cleared_and_refreshes_resident_sessions() {
     let local = tokio::task::LocalSet::new();
     local
@@ -2098,6 +2107,7 @@ fn empty_gateway_catalog() -> crate::session::managed_mcp::GatewayToolCatalog {
         reauth_connectors: vec![],
     }
 }
+#[cfg(feature = "stock-mcp")]
 fn assert_no_update_mcp_servers(cmds: &[SessionCommand]) {
     assert!(
         !cmds
@@ -2109,6 +2119,7 @@ fn assert_no_update_mcp_servers(cmds: &[SessionCommand]) {
 /// `mcp/list` refresh with two resident sessions: cache=false with a committed catalog fans `RefreshMcpSearchIndex`.
 /// A failed catalog and cache=true do not.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(feature = "stock-mcp")]
 async fn mcp_list_gateway_refresh_fans_only_on_committed_uncached_catalog() {
     let local = tokio::task::LocalSet::new();
     local
@@ -2227,6 +2238,7 @@ async fn mcp_list_gateway_refresh_fans_only_on_committed_uncached_catalog() {
 }
 /// mcp/list with gateway off must disable the cache, same as initialize.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(feature = "stock-mcp")]
 async fn mcp_list_gateway_off_disables_cached_catalog() {
     let local = tokio::task::LocalSet::new();
     local
@@ -2308,6 +2320,7 @@ async fn skills_list_refreshes_session_skill_baseline() {
 }
 /// Gateway tools live on the agent catalog, so sessions only rebuild `search_tool`.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(feature = "stock-mcp")]
 async fn refresh_mcp_search_index_broadcasts_to_sessions() {
     let agent = build_minimal_agent_for_tests();
     let sid = acp::SessionId::new("sess-search-index");
@@ -6841,7 +6854,7 @@ fn disconnect_keeps_the_workflow_session_and_evicts_the_idle_one() {
         let active_work = wf_handle.active_work.clone();
         agent.insert_resident(&workflow_sid, wf_handle);
         spawn_active_work_actor(wf_rx, active_work.clone());
-        let _workflow = crate::session::handle::WorkGuard::new(active_work.clone());
+        let _workflow = crate::session::work_guard::WorkGuard::new(active_work.clone());
         let idle_sid = acp::SessionId::new("sess-idle");
         let (idle_handle, _idle_tx, idle_rx) = make_live_session_handle(&idle_sid, None);
         let idle_work = idle_handle.active_work.clone();
@@ -8108,6 +8121,7 @@ async fn answer_folder_trust_request(
 }
 #[test]
 #[serial_test::serial]
+#[cfg(feature = "stock-mcp")]
 fn interactive_trust_prompt_grant_reloads_project_mcp() {
     use xai_grok_test_support::EnvGuard;
     use xai_grok_workspace::trust::{TrustStore, workspace_key};
@@ -8359,6 +8373,7 @@ fn interactive_trust_prompt_dedups_same_workspace() {
     });
 }
 /// Which reload commands a session received after a grant.
+#[cfg(feature = "stock-mcp")]
 struct ReloadCmds {
     update_mcp: bool,
     reload_plugins: bool,
@@ -8367,6 +8382,7 @@ struct ReloadCmds {
 }
 /// Drain a session's command channel for the post-grant reload trio (`UpdateMcpServers`, `ReloadPlugins`, `ReloadHooks`).
 /// Captures the merged MCP server names so a test can assert per-cwd reload.
+#[cfg(feature = "stock-mcp")]
 async fn drain_reload_commands(
     cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<TestSessionCommand>,
 ) -> ReloadCmds {
@@ -8400,6 +8416,7 @@ async fn drain_reload_commands(
 }
 #[test]
 #[serial_test::serial]
+#[cfg(feature = "stock-mcp")]
 fn interactive_trust_prompt_reloads_all_same_workspace_sessions() {
     use xai_grok_test_support::EnvGuard;
     let home = tempfile::tempdir().unwrap();

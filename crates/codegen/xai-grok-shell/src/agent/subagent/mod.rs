@@ -58,16 +58,16 @@ mod handle_request;
 mod prompt_turn_receipt;
 mod prompt_turn_result;
 mod resume_window;
+/// Clamp for a resolved sampling-limit override; `Semaphore::new` panics past `Semaphore::MAX_PERMITS`.
+/// See [`SubagentsConfig::resolve_sampling_limit`].
+/// [`SubagentsConfig::resolve_sampling_limit`]: crate::config::SubagentsConfig::resolve_sampling_limit
+pub(crate) use crate::config::MAX_SUBAGENT_SAMPLING_LIMIT;
 pub(crate) use child_runtime::{
     ChildRuntime, ShellChildRuntime, UNPROMOTED_SESSION_THREAD_EXIT_TIMEOUT, UnpromotedResourceFate,
     await_session_thread_exit,
 };
 pub(crate) use handle_request::run_shell_child;
 pub(crate) use prompt_turn_receipt::PromptTurnReceipt;
-/// Clamp for a resolved sampling-limit override; `Semaphore::new` panics past `Semaphore::MAX_PERMITS`.
-/// See [`SubagentsConfig::resolve_sampling_limit`].
-/// [`SubagentsConfig::resolve_sampling_limit`]: crate::config::SubagentsConfig::resolve_sampling_limit
-pub(crate) const MAX_SUBAGENT_SAMPLING_LIMIT: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InitialContextSource {
     /// Fresh session: no inherited history.
@@ -190,7 +190,7 @@ pub(crate) struct SubagentSpawnContext {
     /// Parent's client-registered hooks, inherited so the subagent's tool calls hit the same PreToolUse gate. Its events fire the same observe hooks over the parent's connection. Empty when the parent has none.
     /// Filled by the coordinator after the context is built (an async snapshot from the parent session actor).
     pub client_hooks: crate::extensions::hooks::ClientHooks,
-    pub sampling_config: xai_grok_sampler::SamplerConfig,
+    pub sampling_config: xai_grok_sampling_types::SamplerConfig,
     #[cfg(test)]
     pub setup_failure: Option<SubagentSetupFailure>,
     #[cfg(test)]
@@ -248,7 +248,7 @@ pub(crate) struct SubagentSpawnContext {
     pub memory_config: Option<crate::config::MemoryConfig>,
     /// Parent's selected memory implementation, retained even when memory is disabled.
     pub memory_mode: crate::config::MemoryMode,
-    pub web_search_sampling_config: Option<xai_grok_sampler::SamplerConfig>,
+    pub web_search_sampling_config: Option<xai_grok_sampling_types::SamplerConfig>,
     pub web_fetch_config: xai_grok_tools::implementations::grok_build::web_fetch::WebFetchConfig,
     pub image_gen_config: xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig,
     pub video_gen_config: xai_grok_tools::implementations::grok_build::video_gen::VideoGenConfig,
@@ -340,7 +340,7 @@ pub(crate) struct SubagentSpawnContext {
     /// The parent SessionActor's live `Auth401AttributionCallback`, captured at spawn time. Subagents inherit this so the child's `OaiCompatClient` 401 sites emit attribution under the parent's session id.
     /// It is joined with the parent's live `AuthManager`. Reading from `ctx.sampling_config.attribution_callback` would not work.
     /// The baseline `MvpAgent.sampling_config` goes through `agent/config.rs::sampling_config_for_model`, which always sets that field to `None`.
-    pub attribution_callback: Option<xai_grok_sampler::SharedAttributionCallback>,
+    pub attribution_callback: Option<xai_grok_sampling_types::SharedAttributionCallback>,
     /// Parent session's agent name (e.g. "grok-build").
     pub parent_agent_name: Option<String>,
     /// `agent_type` of the parent's current model: the harness-flavor fallback when `parent_agent_name` is not a recognized harness.
@@ -354,6 +354,7 @@ pub(crate) struct SubagentSpawnContext {
     /// Parent's managed MCP state handle (Arc-shared, no re-fetch).
     pub managed_mcp_state: crate::session::managed_mcp::ManagedMcpStateHandle,
     /// Snapshot of the parent session's MCP client pool at spawn time.
+    #[cfg(feature = "stock-mcp")]
     pub parent_mcp_pool: Option<crate::session::mcp_servers::SharedMcpPool>,
     /// Exact parent tool schema, paired with its selection mode, for verbatim non-workflow forks.
     pub parent_tool_definitions: Option<crate::session::commands::ForkedToolSnapshot>,
@@ -620,7 +621,7 @@ async fn resolve_subagent_sampling_config(
     agent_name: &str,
     agent_model: &xai_grok_agent::config::ModelOverride,
     ctx: &SubagentSpawnContext,
-) -> (xai_grok_sampler::SamplerConfig, acp::ModelId) {
+) -> (xai_grok_sampling_types::SamplerConfig, acp::ModelId) {
     let (parent_config, parent_mid) = read_parent_sampling_config(ctx).await;
     let try_pin = |model_id: &str, source: &'static str, unknown_msg: &'static str| {
         match resolve_model_override_to_config(model_id, ctx) {
@@ -676,7 +677,7 @@ async fn resolve_effective_model_config(
     subagent_type: &str,
     definition_model: &xai_grok_agent::config::ModelOverride,
     ctx: &SubagentSpawnContext,
-) -> (xai_grok_sampler::SamplerConfig, acp::ModelId) {
+) -> (xai_grok_sampling_types::SamplerConfig, acp::ModelId) {
     if let Some(model_id) = runtime_override_model {
         if let Some(resolved) = resolve_model_override_to_config(model_id, ctx) {
             return resolved;
@@ -700,9 +701,9 @@ fn key_prefix(key: &Option<String>) -> String {
 fn log_subagent_model_resolution(
     agent_name: &str,
     priority: &str,
-    resolved: &xai_grok_sampler::SamplerConfig,
+    resolved: &xai_grok_sampling_types::SamplerConfig,
     resolved_id: &acp::ModelId,
-    parent: &xai_grok_sampler::SamplerConfig,
+    parent: &xai_grok_sampling_types::SamplerConfig,
 ) {
     let child_key = key_prefix(&resolved.api_key);
     let parent_key = key_prefix(&parent.api_key);
@@ -730,7 +731,7 @@ fn session_bearer_resolver(
     ctx: &SubagentSpawnContext,
     byok: crate::agent::auth_method::ModelByok,
     base_url: &str,
-) -> Option<xai_grok_sampler::SharedBearerResolver> {
+) -> Option<xai_grok_sampling_types::SharedBearerResolver> {
     use crate::agent::auth_method;
     auth_method::session_token_auth_gate(
         auth_method::is_session_based_method(&ctx.auth_method_id),
@@ -748,7 +749,7 @@ fn inherited_bearer_resolver(
     ctx: &SubagentSpawnContext,
     model: &str,
     base_url: &str,
-) -> Option<xai_grok_sampler::SharedBearerResolver> {
+) -> Option<xai_grok_sampling_types::SharedBearerResolver> {
     let byok = crate::agent::config::resolve_model_auth_facts_and_provider(model)
         .0
         .byok;
@@ -765,7 +766,7 @@ fn parent_catalog_model_id(ctx: &SubagentSpawnContext, routing_model: &str) -> a
 #[tracing::instrument(level = "debug", skip_all)]
 async fn read_parent_sampling_config(
     ctx: &SubagentSpawnContext,
-) -> (xai_grok_sampler::SamplerConfig, acp::ModelId) {
+) -> (xai_grok_sampling_types::SamplerConfig, acp::ModelId) {
     if let Some(ref chat_state) = ctx.parent_chat_state {
         if let Some(cfg) = chat_state.get_sampling_config().await {
             let creds = chat_state.get_credentials().await;
@@ -789,7 +790,7 @@ async fn read_parent_sampling_config(
                 &cfg.api_backend,
                 &cfg.base_url,
             );
-            let inherited = xai_grok_sampler::SamplerConfig {
+            let inherited = xai_grok_sampling_types::SamplerConfig {
                 api_key: creds.api_key,
                 base_url: cfg.base_url,
                 mtls_cert_dir: cfg.mtls_cert_dir,
@@ -910,7 +911,7 @@ fn subagent_auth_type(
 fn resolve_model_override_to_config(
     model_id: &str,
     ctx: &SubagentSpawnContext,
-) -> Option<(xai_grok_sampler::SamplerConfig, acp::ModelId)> {
+) -> Option<(xai_grok_sampling_types::SamplerConfig, acp::ModelId)> {
     let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id).cloned()?;
     if !entry.info.user_selectable {
         let user_picker_only = ctx
@@ -1476,6 +1477,7 @@ fn durable_resume_source_from_meta(
 }
 /// Resolve the MCP pool a child subagent should import from its parent. Inheritance applies to **every** agent source (built-in, user, project, and plugin).
 /// Plugin agents are not excluded: the parent already connected these servers for the session. Agent-owned `mcpServers` (spawned by the child itself) are handled separately and remain blocked for plugins.
+#[cfg(feature = "stock-mcp")]
 fn resolve_inherited_mcp_pool(
     parent_pool: Option<crate::session::mcp_servers::SharedMcpPool>,
     inheritance: &xai_grok_agent::config::McpInheritance,
@@ -1485,6 +1487,7 @@ fn resolve_inherited_mcp_pool(
 /// Apply `McpInheritance` filtering to a parent MCP pool snapshot.
 /// Returns `None` for `McpInheritance::None` (no pool at all, which avoids an empty import call downstream).
 /// For `Named`/`Except`, retains or removes the matching server names in-place.
+#[cfg(feature = "stock-mcp")]
 fn filter_pool_by_inheritance(
     mut pool: crate::session::mcp_servers::SharedMcpPool,
     inheritance: &xai_grok_agent::config::McpInheritance,

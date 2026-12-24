@@ -6,6 +6,91 @@ fn expect_agent(app: &AppView, id: AgentId) -> &AgentView {
     };
     agent
 }
+
+#[test]
+fn tool_card_click_action_persists_and_rolls_back_live() {
+    use crate::appearance::cache::ToolCardClickAction;
+    use crate::settings::SettingValue;
+    with_theme_test_env(|| {
+        let previous = crate::appearance::cache::load_tool_card_click_action();
+        let mut app = test_app_with_agent();
+        crate::appearance::cache::set_tool_card_click_action(ToolCardClickAction::Select);
+        app.current_ui.tool_card_click_action = None;
+        assert!(dispatch(Action::SetToolCardClickAction("invalid".into()), &mut app).is_empty());
+        assert_eq!(app.current_ui.tool_card_click_action, None);
+        for canonical in ["toggle", "open_viewer"] {
+            let effects = dispatch(Action::SetToolCardClickAction(canonical.into()), &mut app);
+            assert_eq!(
+                app.current_ui.tool_card_click_action.as_deref(),
+                Some(canonical)
+            );
+            assert_eq!(
+                crate::appearance::cache::load_tool_card_click_action().as_canonical(),
+                canonical
+            );
+            assert!(matches!(effects.as_slice(), [Effect::PersistSetting {
+                key: "tool_card_click_action",
+                value: SettingValue::Enum(value),
+                rollback_value: SettingValue::Enum("select"),
+            }] if *value == canonical));
+            assert!(
+                dispatch(Action::SetToolCardClickAction(canonical.into()), &mut app).is_empty()
+            );
+            let _ = apply_setting_rollback(
+                &mut app,
+                "tool_card_click_action",
+                &SettingValue::Enum("select"),
+            );
+            assert_eq!(
+                app.current_ui.tool_card_click_action.as_deref(),
+                Some("select")
+            );
+            assert_eq!(
+                crate::appearance::cache::load_tool_card_click_action(),
+                ToolCardClickAction::Select
+            );
+        }
+        crate::appearance::cache::set_tool_card_click_action(previous);
+    });
+}
+
+#[test]
+fn timeline_haptics_persists_and_rolls_back_live() {
+    use crate::appearance::cache::TimelineHapticStrength;
+    use crate::settings::SettingValue;
+    with_theme_test_env(|| {
+        let previous = crate::appearance::cache::load_timeline_haptics();
+        let mut app = test_app_with_agent();
+        crate::appearance::cache::set_timeline_haptics(TimelineHapticStrength::Medium);
+        app.current_ui.timeline_haptics = None;
+        assert!(dispatch(Action::SetTimelineHaptics("invalid".into()), &mut app).is_empty());
+        assert_eq!(app.current_ui.timeline_haptics, None);
+        for canonical in ["light", "strong", "off"] {
+            let effects = dispatch(Action::SetTimelineHaptics(canonical.into()), &mut app);
+            assert_eq!(app.current_ui.timeline_haptics.as_deref(), Some(canonical));
+            assert_eq!(
+                crate::appearance::cache::load_timeline_haptics().as_canonical(),
+                canonical
+            );
+            assert!(matches!(effects.as_slice(), [Effect::PersistSetting {
+                key: "timeline_haptics",
+                value: SettingValue::Enum(value),
+                rollback_value: SettingValue::Enum("medium"),
+            }] if *value == canonical));
+            // Re-applying the same strength must not re-persist.
+            assert!(dispatch(Action::SetTimelineHaptics(canonical.into()), &mut app).is_empty());
+            let _ =
+                apply_setting_rollback(&mut app, "timeline_haptics", &SettingValue::Enum("medium"));
+            assert_eq!(app.current_ui.timeline_haptics.as_deref(), Some("medium"));
+            assert_eq!(
+                crate::appearance::cache::load_timeline_haptics(),
+                TimelineHapticStrength::Medium
+            );
+        }
+        crate::appearance::cache::set_timeline_haptics(previous);
+    });
+}
+
 /// `Action::ToggleVimMode` flips the active agent's `vim_mode` field and the in-process pager cache (`load_vim_mode`) that seeds future agents.
 /// It emits `Effect::PersistSetting` so the new value lands in `[ui].vim_mode` in config.toml, and a second toggle restores the original.
 #[test]
@@ -1440,6 +1525,152 @@ fn set_default_model_external_agent_does_not_persist() {
         "external agent switch must still emit SwitchModel",
     );
 }
+/// A model counts as used only once the switch is confirmed; passive state,
+/// a pending switch and a failed switch must not add usage.
+#[test]
+fn model_usage_counts_only_after_a_confirmed_switch() {
+    let mut app = test_app_with_agent();
+    let agent_id = AgentId(0);
+    let model_id = acp::ModelId::new(Arc::from("test::usage-model"));
+    let other_id = acp::ModelId::new(Arc::from("test::usage-other"));
+    let store = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::slash::mru::SlashMru::new_in_memory(),
+    ));
+    let agent = app.agents.get_mut(&agent_id).unwrap();
+    let cwd = agent.prompt.slash_controller.cwd().to_path_buf();
+    agent.prompt.adopt_slash_mru(store.clone());
+    for (id, name) in [(&model_id, "Usage model"), (&other_id, "Usage other")] {
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), name.to_string()),
+        );
+    }
+    agent.session.models.set_current(model_id.clone(), None);
+    // Passive state updates above do not constitute a user choice.
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(model_id.0.as_ref())
+            .count,
+        0
+    );
+
+    // A pending switch is not a choice yet.
+    dispatch(
+        Action::SwitchModel {
+            model_id: other_id.clone(),
+            effort: None,
+        },
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(other_id.0.as_ref())
+            .count,
+        0
+    );
+
+    // The confirmed switch counts once.
+    dispatch(
+        Action::TaskComplete(TaskResult::SwitchModelComplete {
+            agent_id,
+            model_id: other_id.clone(),
+            effort: None,
+            result: Ok(()),
+            prev_model_id: None,
+        }),
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(other_id.0.as_ref())
+            .count,
+        1
+    );
+
+    // A failed switch never counts.
+    dispatch(
+        Action::TaskComplete(TaskResult::SwitchModelComplete {
+            agent_id,
+            model_id: model_id.clone(),
+            effort: None,
+            result: Err(SwitchModelError::Other("nope".into())),
+            prev_model_id: None,
+        }),
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(model_id.0.as_ref())
+            .count,
+        0
+    );
+
+    // Changing only the reasoning effort keeps the same model: no extra use.
+    dispatch(
+        Action::TaskComplete(TaskResult::SwitchModelComplete {
+            agent_id,
+            model_id: other_id.clone(),
+            effort: Some(xai_grok_shell::sampling::types::ReasoningEffort::High),
+            result: Ok(()),
+            prev_model_id: None,
+        }),
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(other_id.0.as_ref())
+            .count,
+        1
+    );
+
+    // A switch dispatched before the session exists moves the model
+    // optimistically; the confirmation must still count the choice.
+    app.agents.get_mut(&agent_id).unwrap().session.session_id = None;
+    dispatch(
+        Action::SwitchModel {
+            model_id: model_id.clone(),
+            effort: None,
+        },
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(model_id.0.as_ref())
+            .count,
+        0
+    );
+    dispatch(
+        Action::TaskComplete(TaskResult::SwitchModelComplete {
+            agent_id,
+            model_id: model_id.clone(),
+            effort: None,
+            result: Ok(()),
+            prev_model_id: Some(other_id.clone()),
+        }),
+        &mut app,
+    );
+    assert_eq!(
+        store
+            .borrow_mut()
+            .project(&cwd)
+            .model_rank(model_id.0.as_ref())
+            .count,
+        1
+    );
+}
+
 /// Re-dispatching the same model id is idempotent: no PersistSetting, no SwitchModel, no reasoning_effort reset.
 #[test]
 fn set_default_model_idempotent_when_already_current() {
@@ -1697,11 +1928,33 @@ fn subagent_model_inheritance_writes_one_at_a_time_and_issues_the_newest_intent(
 /// Dispatches theme-mutating actions for the theme keys; callers must hold the theme test lock (wrap the test in [`with_theme_test_env`]).
 fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::SettingKey) {
     match key {
+        "timeline_haptics" => {
+            let default = crate::appearance::cache::TimelineHapticStrength::default();
+            let away = if crate::appearance::cache::load_timeline_haptics() == default {
+                "strong"
+            } else {
+                default.as_canonical()
+            };
+            let _ = dispatch(Action::SetTimelineHaptics(away.to_string()), app);
+        }
+        "tool_card_click_action" => {
+            let default = crate::appearance::cache::ToolCardClickAction::default();
+            let away = if crate::appearance::cache::load_tool_card_click_action() == default {
+                "toggle"
+            } else {
+                default.as_canonical()
+            };
+            let _ = dispatch(Action::SetToolCardClickAction(away.to_string()), app);
+        }
         "compact_mode" => {
             let _ = dispatch(Action::SetCompactMode(true), app);
         }
         "show_timestamps" => {
             let _ = dispatch(Action::SetTimestamps(false), app);
+        }
+        "show_status_tool_calls" => {
+            let away = !app.current_ui.show_status_tool_calls.unwrap_or(true);
+            let _ = dispatch(Action::SetShowStatusToolCalls(away), app);
         }
         "show_timeline" => {
             let away = !app.current_ui.show_timeline_enabled();
@@ -1860,11 +2113,23 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
         "show_thinking_blocks" => {
             let _ = dispatch(Action::SetShowThinkingBlocks(true), app);
         }
-        "group_tool_verbs" => {
-            let _ = dispatch(Action::SetGroupToolVerbs(false), app);
+        "collapse_thinking_blocks" => {
+            let _ = dispatch(Action::SetCollapseThinkingBlocks(true), app);
         }
-        "collapsed_edit_blocks" => {
-            let _ = dispatch(Action::SetCollapsedEditBlocks(true), app);
+        "thinking_stream_mode" => {
+            let default = crate::appearance::cache::ThinkingStreamMode::default();
+            let away = if crate::appearance::cache::load_thinking_stream_mode() == default {
+                "inline"
+            } else {
+                default.as_canonical()
+            };
+            let _ = dispatch(Action::SetThinkingStreamMode(away.to_string()), app);
+        }
+        "tool_call_density" => {
+            let _ = dispatch(Action::SetToolCallDensity("detailed".into()), app);
+        }
+        "codemode_expanded_by_default" => {
+            let _ = dispatch(Action::SetCodemodeExpandedByDefault(true), app);
         }
         "prompt_suggestions" => {
             let _ = dispatch(Action::SetPromptSuggestions(false), app);
@@ -1917,6 +2182,23 @@ fn move_setting_away_from_default(app: &mut AppView, key: crate::settings::Setti
         }
         "pi_bash" => {
             let _ = dispatch(Action::SetPiBash(false), app);
+        }
+        "pi_omp_shell" => {
+            let _ = dispatch(Action::SetPiOmpShell(true), app);
+            if !app.current_ui.pi_omp_shell {
+                let generation = app
+                    .omp_shell_install_modal
+                    .as_ref()
+                    .map(|m| m.generation)
+                    .unwrap_or(0);
+                let _ = dispatch(
+                    Action::TaskComplete(TaskResult::OmpShellInstallDone {
+                        generation,
+                        result: Ok(std::path::PathBuf::from("/tmp/grok-pi-shell-host")),
+                    }),
+                    app,
+                );
+            }
         }
         "pi_eval" => {
             let _ = dispatch(Action::SetPiEval("v2".to_string()), app);
@@ -2565,72 +2847,120 @@ fn set_show_thinking_blocks_applies_persists_and_rolls_back() {
     );
 }
 #[test]
-fn set_group_tool_verbs_applies_persists_and_rolls_back() {
-    crate::appearance::cache::set_group_tool_verbs(true);
+fn set_collapse_thinking_blocks_applies_persists_and_rolls_back() {
+    crate::appearance::cache::set_collapse_thinking_blocks(false);
     let mut app = test_app_with_agent();
-    let effects = dispatch(Action::SetGroupToolVerbs(false), &mut app);
+    let effects = dispatch(Action::SetCollapseThinkingBlocks(true), &mut app);
     assert!(
         matches!(
             effects.as_slice(),
             [Effect::PersistSetting {
-                key: "group_tool_verbs",
-                value: crate::settings::SettingValue::Bool(false),
-                rollback_value: crate::settings::SettingValue::Bool(true),
+                key: "collapse_thinking_blocks",
+                value: crate::settings::SettingValue::Bool(true),
+                rollback_value: crate::settings::SettingValue::Bool(false),
             }]
         ),
         "expected exactly one PersistSetting effect, got {effects:?}",
     );
-    assert!(!crate::appearance::cache::load_group_tool_verbs());
-    let effects = dispatch(Action::SetGroupToolVerbs(false), &mut app);
+    assert!(crate::appearance::cache::load_collapse_thinking_blocks());
+    let effects = dispatch(Action::SetCollapseThinkingBlocks(true), &mut app);
     assert!(effects.is_empty(), "redundant set must be a no-op");
     let _ = apply_setting_rollback(
         &mut app,
-        "group_tool_verbs",
-        &crate::settings::SettingValue::Bool(true),
+        "collapse_thinking_blocks",
+        &crate::settings::SettingValue::Bool(false),
     );
     assert!(
-        crate::appearance::cache::load_group_tool_verbs(),
+        !crate::appearance::cache::load_collapse_thinking_blocks(),
         "rollback must restore cache",
     );
 }
-/// Toggling the setting re-folds the existing transcript in place (no restart, no unrelated structural event needed).
 #[test]
-fn set_group_tool_verbs_refolds_live_transcript() {
+fn set_tool_call_density_applies_persists_and_rolls_back() {
+    use crate::appearance::cache::{
+        ToolCallDensity, load_tool_call_density, set_tool_call_density,
+    };
+    set_tool_call_density(ToolCallDensity::CompactAllGrouped);
+    let mut app = test_app_with_agent();
+    let effects = dispatch(Action::SetToolCallDensity("detailed".into()), &mut app);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::PersistSetting {
+                key: "tool_call_density",
+                value: crate::settings::SettingValue::Enum("detailed"),
+                rollback_value: crate::settings::SettingValue::Enum("compact-all-grouped"),
+            }]
+        ),
+        "expected exactly one PersistSetting effect, got {effects:?}",
+    );
+    assert_eq!(load_tool_call_density(), ToolCallDensity::Detailed);
+    let effects = dispatch(Action::SetToolCallDensity("detailed".into()), &mut app);
+    assert!(effects.is_empty(), "redundant set must be a no-op");
+    let _ = apply_setting_rollback(
+        &mut app,
+        "tool_call_density",
+        &crate::settings::SettingValue::Enum("compact-all-grouped"),
+    );
+    assert_eq!(
+        load_tool_call_density(),
+        ToolCallDensity::CompactAllGrouped,
+        "rollback must restore cache",
+    );
+}
+
+#[test]
+fn set_tool_call_density_rejects_unknown_level() {
+    use crate::appearance::cache::{
+        ToolCallDensity, load_tool_call_density, set_tool_call_density,
+    };
+    set_tool_call_density(ToolCallDensity::CompactAllGrouped);
+    let mut app = test_app_with_agent();
+    let effects = dispatch(Action::SetToolCallDensity("bogus".into()), &mut app);
+    assert!(effects.is_empty(), "unknown level must not persist");
+    assert_eq!(load_tool_call_density(), ToolCallDensity::CompactAllGrouped);
+}
+
+/// Raising the density folds action runs in place: two shell rows that each keep
+/// their own line at Diff focus fold behind one summary row at Compact.
+#[test]
+fn set_tool_call_density_refolds_action_runs_live() {
+    use crate::appearance::cache::{ToolCallDensity, set_tool_call_density};
     use crate::scrollback::block::RenderBlock;
-    crate::appearance::cache::set_group_tool_verbs(true);
+    set_tool_call_density(ToolCallDensity::CompactShells);
     let mut app = test_app_with_agent();
     {
         let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
-        sb.push_block(RenderBlock::read("a.rs", None));
-        sb.push_block(RenderBlock::read("b.rs", None));
+        sb.push_block(RenderBlock::execute("cargo test"));
+        sb.push_block(RenderBlock::execute("cargo fmt"));
+        sb.prepare_layout(80, 40);
+        assert!(
+            sb.get_cached_entry_height(1).unwrap_or(0) > 0,
+            "commands do not fold at Diff focus"
+        );
+    }
+    let _ = dispatch(
+        Action::SetToolCallDensity("compact-all-grouped".into()),
+        &mut app,
+    );
+    {
+        let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
         sb.prepare_layout(80, 40);
         assert_eq!(
             sb.get_cached_entry_height(1),
             Some(0),
-            "run folds while the setting is on"
+            "both commands fold behind the group header at Compact"
         );
     }
-    let _ = dispatch(Action::SetGroupToolVerbs(false), &mut app);
-    let sb = &expect_agent(&app, AgentId(0)).scrollback;
-    assert!(
-        sb.get_cached_entry_height(1).unwrap_or(0) > 0,
-        "toggle off must unfold the transcript immediately"
-    );
-    let _ = dispatch(Action::SetGroupToolVerbs(true), &mut app);
-    let sb = &expect_agent(&app, AgentId(0)).scrollback;
-    assert_eq!(
-        sb.get_cached_entry_height(1),
-        Some(0),
-        "toggle on must re-fold the transcript immediately"
-    );
-    crate::appearance::cache::set_group_tool_verbs(true);
+    crate::appearance::cache::set_tool_call_density(ToolCallDensity::CompactAllGrouped);
 }
-/// Flipping the setting drops manual group expansions: the id set is shared with N-more dense groups.
-/// A stale verb-slot id must neither mark the coincident dense run expanded after OFF nor reopen the verb slot expanded after ON.
+
+/// A density flip drops manual group expansions: the ids describe the old fold shape.
 #[test]
-fn set_group_tool_verbs_flip_resets_stale_group_expansion() {
+fn set_tool_call_density_flip_resets_stale_group_expansion() {
+    use crate::appearance::cache::{ToolCallDensity, set_tool_call_density};
     use crate::scrollback::block::RenderBlock;
-    crate::appearance::cache::set_group_tool_verbs(true);
+    set_tool_call_density(ToolCallDensity::CompactShells);
     let mut app = test_app_with_agent();
     {
         let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
@@ -2649,75 +2979,31 @@ fn set_group_tool_verbs_flip_resets_stale_group_expansion() {
         };
         assert!(info.group_collapse_header, "expanded verb slot armed");
     }
-    let _ = dispatch(Action::SetGroupToolVerbs(false), &mut app);
-    {
-        let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
-        sb.prepare_layout(80, 40);
-        let Some(info) = sb.get_cached_entry_layouts().and_then(|l| l.first()) else {
-            panic!("expected a cached layout");
-        };
-        assert!(
-            !info.group_collapse_header,
-            "stale expansion must not mark the dense run expanded after OFF"
-        );
-    }
-    let _ = dispatch(Action::SetGroupToolVerbs(true), &mut app);
-    {
-        let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
-        sb.prepare_layout(80, 40);
-        let Some(info) = sb.get_cached_entry_layouts().and_then(|l| l.first()) else {
-            panic!("expected a cached layout");
-        };
-        assert!(info.verb_group_header, "run refolds as a verb group");
-        assert!(
-            !info.group_collapse_header,
-            "refold must be collapsed, not a reopened expanded slot"
-        );
-        assert_eq!(
-            sb.get_cached_entry_height(1),
-            Some(0),
-            "members fold behind the collapsed header"
-        );
-    }
-    crate::appearance::cache::set_group_tool_verbs(true);
-}
-#[test]
-fn set_collapsed_edit_blocks_applies_persists_and_rolls_back() {
-    crate::appearance::cache::set_collapsed_edit_blocks(false);
-    let mut app = test_app_with_agent();
-    let effects = dispatch(Action::SetCollapsedEditBlocks(true), &mut app);
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::PersistSetting {
-                key: "collapsed_edit_blocks",
-                value: crate::settings::SettingValue::Bool(true),
-                rollback_value: crate::settings::SettingValue::Bool(false),
-            }]
-        ),
-        "expected exactly one PersistSetting effect, got {effects:?}",
-    );
-    assert!(crate::appearance::cache::load_collapsed_edit_blocks());
-    let effects = dispatch(Action::SetCollapsedEditBlocks(true), &mut app);
-    assert!(effects.is_empty(), "redundant set must be a no-op");
-    let _ = apply_setting_rollback(
+    let _ = dispatch(
+        Action::SetToolCallDensity("compact-all-grouped".into()),
         &mut app,
-        "collapsed_edit_blocks",
-        &crate::settings::SettingValue::Bool(false),
     );
-    assert!(
-        !crate::appearance::cache::load_collapsed_edit_blocks(),
-        "rollback must restore cache",
-    );
+    {
+        let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
+        sb.prepare_layout(80, 40);
+        let info = sb.get_cached_entry_layouts().unwrap()[0];
+        assert!(info.verb_group_header, "run refolds as a group");
+        assert!(
+            !info.group_collapse_header,
+            "stale expansion id must not reopen the new fold"
+        );
+    }
+    crate::appearance::cache::set_tool_call_density(ToolCallDensity::CompactAllGrouped);
 }
-/// Toggling the flag re-materializes on-default Edit rows in the live transcript (no restart).
-/// This is the dispatch-level pin of `apply_collapsed_edit_blocks_flip`'s agent walk.
+
+/// Switching between Detailed and Balanced re-materializes on-default Edit rows.
 #[test]
-fn set_collapsed_edit_blocks_refolds_live_edit_rows() {
+fn set_tool_call_density_refolds_live_edit_rows() {
+    use crate::appearance::cache::{ToolCallDensity, set_tool_call_density};
     use crate::scrollback::block::RenderBlock;
     use crate::scrollback::blocks::tool::{EditToolCallBlock, ToolCallBlock};
     use crate::scrollback::types::DisplayMode;
-    crate::appearance::cache::set_collapsed_edit_blocks(false);
+    set_tool_call_density(ToolCallDensity::Detailed);
     let mut app = test_app_with_agent();
     let id = {
         let sb = &mut app.agents.get_mut(&AgentId(0)).unwrap().scrollback;
@@ -2732,9 +3018,12 @@ fn set_collapsed_edit_blocks_refolds_live_edit_rows() {
             .unwrap()
             .display_mode,
         DisplayMode::Expanded,
-        "flag off materializes expanded"
+        "Detailed materializes the diff"
     );
-    let _ = dispatch(Action::SetCollapsedEditBlocks(true), &mut app);
+    let _ = dispatch(
+        Action::SetToolCallDensity("compact-ungrouped".into()),
+        &mut app,
+    );
     assert_eq!(
         expect_agent(&app, AgentId(0))
             .scrollback
@@ -2742,9 +3031,9 @@ fn set_collapsed_edit_blocks_refolds_live_edit_rows() {
             .unwrap()
             .display_mode,
         DisplayMode::Collapsed,
-        "toggle on must collapse the on-default Edit row immediately"
+        "Balanced collapses the on-default Edit row immediately"
     );
-    let _ = dispatch(Action::SetCollapsedEditBlocks(false), &mut app);
+    let _ = dispatch(Action::SetToolCallDensity("detailed".into()), &mut app);
     assert_eq!(
         expect_agent(&app, AgentId(0))
             .scrollback
@@ -2752,10 +3041,86 @@ fn set_collapsed_edit_blocks_refolds_live_edit_rows() {
             .unwrap()
             .display_mode,
         DisplayMode::Expanded,
-        "toggle off must restore the expanded default"
+        "back to Detailed restores the diff"
     );
-    crate::appearance::cache::set_collapsed_edit_blocks(false);
+    crate::appearance::cache::set_tool_call_density(ToolCallDensity::CompactAllGrouped);
 }
+
+#[test]
+fn set_codemode_expanded_by_default_applies_persists_and_rolls_back() {
+    crate::appearance::cache::set_codemode_expanded_by_default(false);
+    let mut app = test_app_with_agent();
+    let effects = dispatch(Action::SetCodemodeExpandedByDefault(true), &mut app);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::PersistSetting {
+                key: "codemode_expanded_by_default",
+                value: crate::settings::SettingValue::Bool(true),
+                rollback_value: crate::settings::SettingValue::Bool(false),
+            }]
+        ),
+        "expected exactly one PersistSetting effect, got {effects:?}",
+    );
+    assert!(crate::appearance::cache::load_codemode_expanded_by_default());
+    assert!(
+        dispatch(Action::SetCodemodeExpandedByDefault(true), &mut app).is_empty(),
+        "redundant set must be a no-op"
+    );
+    let _ = apply_setting_rollback(
+        &mut app,
+        "codemode_expanded_by_default",
+        &crate::settings::SettingValue::Bool(false),
+    );
+    assert!(!crate::appearance::cache::load_codemode_expanded_by_default());
+}
+
+#[test]
+fn set_codemode_expanded_by_default_updates_live_cards() {
+    use crate::scrollback::block::RenderBlock;
+    use crate::scrollback::blocks::tool::{CodemodeToolCallBlock, ToolCallBlock};
+    use crate::scrollback::types::DisplayMode;
+
+    crate::appearance::cache::set_codemode_expanded_by_default(false);
+    let mut app = test_app_with_agent();
+    let id = app
+        .agents
+        .get_mut(&AgentId(0))
+        .unwrap()
+        .scrollback
+        .push_block(RenderBlock::ToolCall(ToolCallBlock::Codemode(
+            CodemodeToolCallBlock::new("return 1;"),
+        )));
+    assert_eq!(
+        app.agents[&AgentId(0)]
+            .scrollback
+            .get_by_id(id)
+            .unwrap()
+            .display_mode,
+        DisplayMode::Truncated
+    );
+
+    let _ = dispatch(Action::SetCodemodeExpandedByDefault(true), &mut app);
+    assert_eq!(
+        app.agents[&AgentId(0)]
+            .scrollback
+            .get_by_id(id)
+            .unwrap()
+            .display_mode,
+        DisplayMode::Expanded
+    );
+    let _ = dispatch(Action::SetCodemodeExpandedByDefault(false), &mut app);
+    assert_eq!(
+        app.agents[&AgentId(0)]
+            .scrollback
+            .get_by_id(id)
+            .unwrap()
+            .display_mode,
+        DisplayMode::Truncated
+    );
+    crate::appearance::cache::set_codemode_expanded_by_default(false);
+}
+
 #[test]
 fn set_show_thinking_blocks_hides_and_restores_existing_thinking_height() {
     use crate::scrollback::block::RenderBlock;
@@ -2937,7 +3302,9 @@ fn set_show_thinking_blocks_off_truncates_across_interspersed_thinking() {
 fn set_show_thinking_blocks_flip_reshapes_verb_runs_and_resets_expansion() {
     use crate::scrollback::block::RenderBlock;
     use crate::scrollback::types::DisplayMode;
-    crate::appearance::cache::set_group_tool_verbs(true);
+    crate::appearance::cache::set_tool_call_density(
+        crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+    );
     crate::appearance::cache::set_show_thinking_blocks(true);
     let mut app = test_app_with_agent();
     {
@@ -2996,7 +3363,9 @@ fn set_show_thinking_blocks_flip_reshapes_verb_runs_and_resets_expansion() {
         );
         assert_eq!(layouts.get(1).map(|l| l.height), Some(0));
     }
-    crate::appearance::cache::set_group_tool_verbs(true);
+    crate::appearance::cache::set_tool_call_density(
+        crate::appearance::cache::ToolCallDensity::CompactAllGrouped,
+    );
     crate::appearance::cache::set_show_thinking_blocks(true);
 }
 /// `Action::SetRespectManualFolds` applies to `app.appearance` AND every agent's scrollback.

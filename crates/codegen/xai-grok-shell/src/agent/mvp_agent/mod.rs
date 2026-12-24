@@ -60,8 +60,8 @@ use xai_grok_workspace::file_system::{AcpSessionFs, CodebaseIndexManager, LocalF
 use xai_grok_workspace::permission::{ClientType, PermissionEvent};
 use crate::sampling::Client as OaiCompatClient;
 use crate::sampling::error::map_sampling_err_to_acp;
-use crate::session::mcp_servers::{McpMetaConfigMap, parse_mcp_meta_config};
-use xai_grok_sampler::SamplerConfig as SamplingConfig;
+use xai_grok_config_types::{McpMetaConfigMap, parse_mcp_meta_config};
+use xai_grok_sampling_types::SamplerConfig as SamplingConfig;
 use crate::session::persistence::PersistenceHandle;
 use crate::session::worktree::BackgroundCopyContext;
 use crate::session::{
@@ -624,6 +624,7 @@ const IDLE_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis
 #[derive(Default)]
 struct ResidentResources {
     /// Strong ref pinning the code-nav index; the manager holds only a `Weak`.
+    #[cfg(feature = "stock-codebase-graph")]
     codebase_index: Option<std::sync::Arc<xai_codebase_graph::IndexManagerHandle>>,
     is_headless: bool,
     require_gateway: bool,
@@ -761,6 +762,7 @@ pub struct MvpAgent {
     /// Managed MCP configs and gateway tool catalog; lazily fetched.
     managed_mcp_cache: crate::session::managed_mcp::ManagedMcpStateHandle,
     /// Agent-level MCP server state. LEADER-SAFE(shared): MCP servers are agent-scoped, not per-client.
+    #[cfg(feature = "stock-mcp")]
     agent_mcp_state: std::sync::Arc<
         tokio::sync::Mutex<crate::session::mcp_servers::McpState>,
     >,

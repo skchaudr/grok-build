@@ -133,6 +133,7 @@ fn configure_dashboard_state(app: &mut AppView) {
         d.location_picker = None;
         d.usage_modal = None;
         d.cwd = cwd.clone();
+        d.dispatch.slash_controller.set_cwd(&cwd);
         d.cwd_has_git_ancestor = cwd_has_git_ancestor;
         d.dispatch_worktree = false;
         d.worktree_dialog = None;
@@ -223,17 +224,19 @@ pub(super) fn dispatch_open_dashboard(app: &mut AppView) -> Vec<Effect> {
         return crate::app::workspace_sync::drain(app);
     }
     app.dashboard_sessions_loading = true;
-    if app.leader_mode {
-        return vec![Effect::FetchRoster];
-    }
     // External hosts own their session store. Pi projects its catalog through
     // the existing ACP extension seam rather than using Grok's local scanner.
+    // This check MUST precede the leader gate: a grok-pi launch can carry both
+    // flags, and Pi's catalog is the only truthful source for dormant rows.
     if app.external_agent && crate::slash::external_common::is_pi_label(app.agent_label(None)) {
         return vec![Effect::FetchExternalSessionCatalog {
             cwd: app.cwd.clone(),
             all: false,
             use_psm_index: app.current_ui.psm_resume_index,
         }];
+    }
+    if app.leader_mode {
+        return vec![Effect::FetchRoster];
     }
     vec![Effect::FetchDashboardSessions]
 }
@@ -381,14 +384,14 @@ fn dispatch_dashboard_load_session(
     {
         app.welcome_history_load_as_build = true;
     }
-    if let Some(existing_id) = focus_if_session_already_open(app, session_id.as_str(), false) {
+    if let Some((existing_id, rebind)) = focus_if_session_already_open(app, session_id.as_str(), false) {
         #[cfg(feature = "local-workspace")]
         {
             app.welcome_history_load_as_build = false;
         }
         crate::app::workspace_sync::allow_loaded_session(app, &session_id);
         log_dashboard_attached(&DashboardRowId::TopLevel(existing_id));
-        return vec![];
+        return rebind;
     }
     let effects = dispatch_load_session(app, session_id, session_cwd, false);
     if let Some(new_id) = effects.iter().find_map(|effect| match effect {
@@ -447,6 +450,9 @@ pub(super) fn dispatch_dashboard_attach(
             switch_to_agent(app, agent_id, SwitchCause::Picker);
             log_dashboard_attached(&DashboardRowId::TopLevel(agent_id));
             surface_yolo_launch_block_notice(app, agent_id);
+            // Rebind the single Pi RPC host to this session (idempotent)
+            // so prompts typed after the switch land in the right Pi session.
+            return super::ctx::rebind_pi_session_for(app, agent_id);
         }
         DashboardRowId::Roster { session_id } => {
             let (session_cwd, conversation_entry) = app
@@ -462,11 +468,13 @@ pub(super) fn dispatch_dashboard_attach(
                     )
                 })
                 .unwrap_or((None, false));
-            if let Some(existing_id) =
+
+            // Already local (e.g. double-click after the row converted): focus only.
+            if let Some((existing_id, rebind)) =
                 focus_if_session_already_open(app, session_id.as_str(), conversation_entry)
             {
                 log_dashboard_attached(&DashboardRowId::TopLevel(existing_id));
-                return vec![];
+                return rebind;
             }
             let effects = dispatch_load_session(app, session_id, session_cwd, conversation_entry);
             if let Some(new_id) = effects.iter().find_map(|e| match e {
@@ -902,6 +910,7 @@ pub(super) fn dispatch_dashboard_change_location(app: &mut AppView, input: Strin
     let has_git = app.cwd_has_git_ancestor;
     if let Some(d) = app.dashboard.as_mut() {
         d.cwd = path.clone();
+        d.dispatch.slash_controller.set_cwd(&path);
         d.cwd_has_git_ancestor = has_git;
         if let Some(wt) = d.location_picker.as_ref().map(|lp| lp.worktree_mode) {
             d.dispatch_worktree = wt && has_git;
@@ -1055,7 +1064,9 @@ pub(super) fn dispatch_dashboard_overlay_cycle(app: &mut AppView, delta: i32) ->
     }
     app.active_view = ActiveView::Agent(next_id);
     surface_yolo_launch_block_notice(app, next_id);
-    vec![]
+    // Rebind the single Pi RPC host to the newly active session so the
+    // next prompt lands in the right Pi session (idempotent on the adapter side).
+    super::ctx::rebind_pi_session_for(app, next_id)
 }
 pub(super) fn dispatch_dashboard_dispatch(
     app: &mut AppView,
@@ -1218,6 +1229,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
     let prompt_cursor_from_app = app.appearance.prompt.cursor.to_config_value();
     let auto_mode_gate_from_app = app.auto_mode_gate;
     let ask_user_question_timeout_enabled_from_app = app.ask_user_question_timeout_enabled;
+    let ask_user_question_timeout_secs_from_app = app.ask_user_question_timeout_secs;
     let voice_stt_language_from_app = app.voice_config.language.clone();
     let subagent_model_inheritance_from_app = app.subagent_model_inheritance;
     let result = {
@@ -1306,6 +1318,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
                 prompt_cursor: prompt_cursor_from_app.clone(),
                 auto_mode_gate: auto_mode_gate_from_app,
                 ask_user_question_timeout_enabled: ask_user_question_timeout_enabled_from_app,
+                ask_user_question_timeout_secs: ask_user_question_timeout_secs_from_app,
                 voice_stt_language: voice_stt_language_from_app,
                 subagent_model_inheritance: subagent_model_inheritance_from_app,
             },
@@ -1425,6 +1438,7 @@ fn stage_dashboard_model(
         .map(|info| info.name.clone())
         .unwrap_or_else(|| model_id.0.to_string());
     if let Some(d) = app.dashboard.as_mut() {
+        d.dispatch.slash_controller.record_model_use(&model_id);
         d.dispatch.set_text("");
         d.error_toast = None;
         d.models.set_current(model_id.clone(), effort);

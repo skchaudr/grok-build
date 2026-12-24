@@ -753,6 +753,7 @@ impl WorkspaceRpcHandler {
                 );
                 Ok(Value::Array(plugins))
             }
+            #[cfg(feature = "stock-mcp")]
             <ConfigureMcpReq as WorkspaceRpc>::METHOD => {
                 note_mutation::<ConfigureMcpReq>(&self.workspace);
                 let session_id = bound_session.ok_or_else(|| {
@@ -934,18 +935,23 @@ impl WorkspaceRpcHandler {
             <HunkGetFileSummariesReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<HunkGetFileSummariesReq>(params, &self.workspace, bound_session).await
             }
+            #[cfg(feature = "stock-codebase-graph")]
             <CodeGotoDefinitionReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<CodeGotoDefinitionReq>(params, &self.workspace, None).await
             }
+            #[cfg(feature = "stock-codebase-graph")]
             <CodeGotoReferencesReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<CodeGotoReferencesReq>(params, &self.workspace, None).await
             }
+            #[cfg(feature = "stock-codebase-graph")]
             <CodeFindDefinitionsReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<CodeFindDefinitionsReq>(params, &self.workspace, None).await
             }
+            #[cfg(feature = "stock-codebase-graph")]
             <CodeFindReferencesReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<CodeFindReferencesReq>(params, &self.workspace, None).await
             }
+            #[cfg(feature = "stock-codebase-graph")]
             <CodeIndexStatusReq as WorkspaceRpc>::METHOD => {
                 dispatch_op::<CodeIndexStatusReq>(params, &self.workspace, None).await
             }
@@ -1161,6 +1167,7 @@ impl ToolServerHandler for WorkspaceRpcHandler {
             }
             HookEvent::SessionEnded => {
                 tracing::info!(%session_id, "session_ended hook received");
+                #[cfg(feature = "stock-mcp")]
                 if let Some(session) = self.workspace.session(session_id.as_str()) {
                     let arrival_generation = session
                         .mcp_bind_generation
@@ -1276,6 +1283,7 @@ impl ToolServerHandler for WorkspaceRpcHandler {
             }
             (empty, start, removed)
         };
+        #[cfg(feature = "stock-mcp")]
         if let Some(session) = &removed {
             session.staged_uploads().abandon_all();
             self.workspace.teardown_session_mcp_arc(session, None).await;

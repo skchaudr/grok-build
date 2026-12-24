@@ -69,6 +69,7 @@ Eval v1 is deliberately compatibility-oriented. Eval v2 is the production bridge
 
 - `index.ts` — extension registration, tool schemas, v1/v2 feature gates, host-call dispatch, Bash/Eval task registry, session shutdown. Prompt prose is intentionally not stored inline here.
 - `prompts.ts` — centralized Eval/Bash prompt bundles (`description`, `promptSnippet`, `promptGuidelines`, and Eval code-parameter description), with explicit v1/v2 builders rather than nested registration-time ternaries.
+- `skills/eval-bridge/SKILL.md` — the Eval Bridge v2 usage contract, shipped through `resources_discover` as a bundled skill so Pi keeps the cell-level detail out of the always-on tool prompt.
 - `eval.ts` — Eval workers, `PersistentEvalKernel`, v2 worker protocol, per-cell scope reset, `store/load`, output capture, timeout/abort handling, `HostCallGate`.
 - `tool-bridge.ts` — observes Pi's registered/active tools, captures metadata and wrapped extension tools, and invokes active tools from Eval v2.
 - `eval-tasks.ts` — isolated background Eval v2 tasks and task snapshots/output files.
@@ -85,7 +86,7 @@ Eval v1 is deliberately compatibility-oriented. Eval v2 is the production bridge
 
 Model-facing prose is centralized in `prompts.ts` instead of being interleaved with execution code in `index.ts`.
 
-`buildEvalPrompts(evalVersion, completionAvailable)` returns one Eval prompt bundle containing the tool description, code-parameter description, snippet, and guidelines. v1 is a stable compatibility bundle; v2 is assembled explicitly and conditionally appends only the completion-related text when the host actually exposes `pi.complete`.
+`buildEvalPrompts(evalVersion, completionAvailable)` returns one Eval prompt bundle containing the tool description, code-parameter description, snippet, and guidelines. v1 is a stable compatibility bundle; v2 is assembled explicitly and conditionally appends only the completion-related text when the host actually exposes `pi.complete`. The v2 contract itself (host calls, `store/load`, `parallel`/`pipeline`, `agent`, `completion`, background tasks, `display`) lives in `skills/eval-bridge/SKILL.md`, so the always-on v2 bundle only routes the model to that skill; the eval-v2-only MCP facade inlines the same skill body because external MCP clients cannot discover Pi skills.
 
 `buildBashPrompts(evalVersion, nativeDescription, nativeGuidelines)` composes Pi's native Bash prompt metadata with this extension's Eval/Bash routing guidance and `task_name` requirement. The v1/v2 language is selected inside the builder with ordinary control flow, so `registerTool()` does not contain long conditional strings.
 
@@ -337,7 +338,7 @@ Each foreground cell owns a run-scoped `AbortController`. When a cell settles, i
 
 Timeout or outer abort is stronger: `PersistentEvalKernel` destroys the worker process and rejects the active cell. The next call starts a clean worker.
 
-Only one cell may execute in a given foreground kernel at a time.
+Only one cell may execute in a given foreground kernel at a time. Concurrent foreground cells of the same language queue FIFO by arrival order in the host layer rather than failing.
 
 ## `agent()` and `completion()`
 
@@ -407,8 +408,24 @@ Important behavior:
 - output is retained in memory up to `MAX_OUTPUT_BYTES` and also written to a task output file;
 - process groups are killed when possible so cancellation terminates the command tree rather than only the direct child;
 - terminal task state is published through an out-of-band `ui.setStatus` channel so Pager can converge even when conversation follow-up delivery is aborted or detached.
+- model-facing Bash completion is **not** queued as `followUp` during an active agent run. At `turn_end` (or `agent_before_settle` for a late completion), the extension appends `custom_message` drafts to Pi's canonical session context and requests the next model call; a completion while idle starts a new turn normally. Abort persists completion context without restarting the aborted run. This is distinct from `pi.appendEntry`, which never enters LLM context.
 
 `task_name` is required for Bash calls and is the short human-readable label displayed by the terminal UI.
+
+## Environment variables (`bash_env_tool`)
+
+When enhanced Bash is enabled, `bash_env_tool` lets the agent add, delete, and list environment variables that survive across Bash calls. One tool covers two scopes:
+
+| Scope | Storage | Lifetime |
+| --- | --- | --- |
+| `project` | `<cwd>/.pi/env.json` (gitignored) | Local project; agent-managed |
+| `session` (default) | `pi.appendEntry("pi-grok-session-env/v1", ...)` | Current Pi session; replayed from the active branch on `/resume` and session-tree navigation |
+
+Sources merge into every Bash child in this order: Pi's base env < `<cwd>/.env` < project < session. `.env` is read-only and parsed with Node's built-in `util.parseEnv` (no third-party dependency); its `k=v` keys are exposed as `ENV_<KEY>` (a key already starting with `ENV_` is kept). `bash_env_tool` writes only the project and session layers, and those keys are injected verbatim (`set FOO` → `$FOO`, no prefix); it cannot change `.env` entries.
+
+Each Bash spawn takes a snapshot, so later changes do not affect already-running tasks, and the command text is never rewritten. Keys with `PI_`/`GROK_` prefixes and `PATH`, `HOME`, `SHELL`, `PWD`, `TMPDIR`, `USER`, `LOGNAME`, `SystemRoot`, `COMSPEC`, `PATHEXT`, `WINDIR` are rejected. `list` and `set` results never echo values.
+
+Values are stored in plain text (project file and session JSONL); do not use this tool for long-lived credentials. Only enhanced Bash receives these variables — Eval, stock Pi Bash, and subagents do not. Disabling enhanced Bash (`PI_GROK_BASH=0` / `[ui].pi_bash=false`) also unregisters `bash_env_tool`.
 
 ## Unified task API
 

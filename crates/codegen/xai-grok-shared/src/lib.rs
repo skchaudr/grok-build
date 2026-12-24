@@ -3,6 +3,7 @@
 
 #![deny(clippy::indexing_slicing)]
 
+pub mod auth_types;
 pub mod clipboard;
 pub mod placeholder_images;
 pub mod session;

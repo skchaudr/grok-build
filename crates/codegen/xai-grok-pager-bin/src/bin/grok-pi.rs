@@ -20,8 +20,12 @@ mod cli;
 mod config_skill;
 #[path = "grok_pi/context_extension.rs"]
 mod context_extension;
+#[path = "grok_pi/emphasis_extension.rs"]
+mod emphasis_extension;
 #[path = "grok_pi/export_extension.rs"]
 mod export_extension;
+#[path = "grok_pi/ext_dev.rs"]
+mod ext_dev;
 #[path = "grok_pi/extension_self_heal.rs"]
 mod extension_self_heal;
 #[path = "grok_pi/goal_extension.rs"]
@@ -73,10 +77,22 @@ mod tree_bridge;
 mod tutorial_profile;
 #[path = "grok_pi/web_config_extension.rs"]
 mod web_config_extension;
+#[path = "grok_pi/working_message_extension.rs"]
+mod working_message_extension;
+#[path = "grok_pi/mentions_extension.rs"]
+mod mentions_extension;
+#[path = "grok_pi/review_extension.rs"]
+mod review_extension;
+#[path = "grok_pi/tree_extension.rs"]
+mod tree_extension;
+#[path = "grok_pi/config_extension.rs"]
+mod config_extension;
+#[path = "grok_pi/tui_kit.rs"]
+mod tui_kit;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use pi_grok_adapter::{PiAgent, SubagentEventTransport};
+use pi_grok_adapter::{PiAgent, PiBootstrap, SubagentEventTransport};
 use std::rc::Rc;
 use tokio::task::LocalSet;
 use tokio_util::sync::CancellationToken;
@@ -88,7 +104,8 @@ use xai_grok_pager::{
     pi_resource_policy::ResourcePolicy,
 };
 use xai_grok_shell::host_features::{
-    HostFeatureKey, HostFeatureManifest, PI_ASK_USER_QUESTION, PI_BTW, PI_GOAL, PI_HERDR, PI_LOOP,
+    HostFeatureKey, HostFeatureManifest, PI_ASK_USER_QUESTION, PI_BTW, PI_EMPHASIS, PI_GOAL,
+    PI_HERDR, PI_LOOP,
     PI_SUBAGENTS, PI_TODO, PI_WORKFLOWS,
 };
 
@@ -104,10 +121,12 @@ use btw_extension::write_btw_extension;
 use cli::{Args, Command, normalize_compound_short_flags, pi_args_with_startup_flags};
 use config_skill::{config_skill_enabled, sync_config_skill_cache};
 use context_extension::write_context_extension;
+use emphasis_extension::write_emphasis_extension;
 use export_extension::write_export_extension;
-use extension_self_heal::spawn_with_extension_self_heal;
+use ext_dev::ExtensionDev;
 #[cfg(test)]
 use extension_self_heal::{bootstrap_with_deadline, disable_all_extensions};
+use extension_self_heal::{extract_extension_paths, spawn_with_extension_self_heal};
 use goal_extension::write_goal_extension;
 use herdr_extension::{is_managed_pi_integration, write_herdr_extension};
 use host_feature_extension::write_host_feature_extension;
@@ -122,6 +141,7 @@ use runtime_config::{
     bash_bridge_enabled, bash_control_meta_for_adapter, env_flag_default_off, env_flag_default_on,
     eval_mcp_enabled, eval_v2_language, eval_v2_only_enabled, eval_v2_only_tool_policy_applies,
     eval_version, host_terminal_size, normal_f2_tool_policy_applies, resolve_bash_max_wait_mins,
+    omp_shell_enabled,
 };
 use rust_tui_bridge_extension::write_rust_tui_bridge_extension;
 use session_paths::pi_session_dir;
@@ -130,11 +150,16 @@ use subagent_extension::write_subagent_extension;
 use todo_extension::write_todo_extension;
 use tools_extension::{
     cli_tool_exclusions, codemode_requested, configured_builtin_tools,
-    disabled_builtin_tools_from_selected, has_no_tools_arg, merge_tool_exclusions,
+    disabled_builtin_tools_from_selected, has_no_mcp_arg, has_no_tools_arg, merge_tool_exclusions,
     tool_name_allowed_by_cli, write_tools_extension,
 };
 use tree_bridge::write_navigate_tree_extension;
 use web_config_extension::write_web_config_extension;
+use working_message_extension::write_working_message_extension;
+use mentions_extension::write_mentions_extension;
+use review_extension::write_review_extension;
+use tree_extension::write_tree_extension;
+use config_extension::write_config_extension;
 
 /// Grok pager commands that are meaningful when Pi is the ACP backend.
 ///
@@ -164,6 +189,7 @@ const PI_GROK_NATIVE_COMMANDS: &[&str] = &[
     "tree-map",
     // Pi message-level session fork (RPC get_fork_messages + fork).
     "fork",
+    "fork-to-dashboard",
     // Pi session clone at current leaf (RPC clone).
     "clone",
     // Pi resource reload (settings/extensions/skills/prompts/themes/context).
@@ -304,6 +330,24 @@ fn main() -> Result<()> {
     {
         return migrate_home::run_cli(from, into, dry_run, force, include_auth, status);
     }
+    if let Some(Command::Mcp { args: mcp_args }) = args.command {
+        return run_pi_subcommand_cli(
+            "mcp",
+            &args.pi_bin,
+            &args.pi_prefix_args,
+            args.pi_cwd.as_deref(),
+            &mcp_args,
+        );
+    }
+    if let Some(Command::Auth { args: auth_args }) = args.command {
+        return run_pi_subcommand_cli(
+            "auth",
+            &args.pi_bin,
+            &args.pi_prefix_args,
+            args.pi_cwd.as_deref(),
+            &auth_args,
+        );
+    }
     // One-shot safe copy when `~/.grok-pi` is empty and legacy `~/.grok` has data.
     match migrate_home::maybe_auto_migrate() {
         Ok(Some(report)) => {
@@ -322,6 +366,36 @@ fn main() -> Result<()> {
         }
     }
     runtime.block_on(LocalSet::new().run_until(run(args)))
+}
+
+/// Forward `grok-pi <subcommand> <args...>` (e.g. `mcp`, `auth`) directly to
+/// Pi's native CLI without reimplementing credential or MCP CLI logic.
+fn run_pi_subcommand_cli(
+    subcommand: &str,
+    pi_bin: &str,
+    pi_prefix_args: &[String],
+    pi_cwd: Option<&std::path::Path>,
+    subcommand_args: &[String],
+) -> Result<()> {
+    let (_pi_version, resolved_pi_bin) =
+        ensure_compatible_pi_host(pi_bin).context("Pi host version check failed")?;
+    let mut cmd = std::process::Command::new(&resolved_pi_bin);
+    cmd.args(pi_prefix_args);
+    cmd.arg(subcommand);
+    cmd.args(subcommand_args);
+    if let Some(cwd) = pi_cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit());
+    let status = cmd
+        .status()
+        .with_context(|| format!("failed to launch `{resolved_pi_bin} {subcommand}`"))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
 }
 
 async fn run(mut args: Args) -> Result<()> {
@@ -349,6 +423,13 @@ async fn run(mut args: Args) -> Result<()> {
     // Pi's --no-extensions controls auto-discovery only. Bundled host bridges
     // have a separate kill switch because they are passed as explicit paths.
     let bridge_extensions_enabled = !args.no_bridge_extensions;
+    // Dev mode swaps the source origin of those same bridges (on-disk folder
+    // instead of the bundles compiled into this binary); feature gates still apply.
+    let extension_dev = if bridge_extensions_enabled {
+        ExtensionDev::from_arg(args.extensions_dev.as_deref())?
+    } else {
+        None
+    };
     let navigate_tree_extension = bridge_extensions_enabled
         .then(|| write_navigate_tree_extension())
         .transpose()
@@ -369,7 +450,7 @@ async fn run(mut args: Args) -> Result<()> {
         .collect::<Vec<_>>();
     let host_feature_enabled =
         |key: HostFeatureKey| enabled_host_features.iter().any(|spec| spec.key == key);
-    // F2 `[ui].pi_herdr` (default off). Outside Herdr the extension is a silent no-op.
+    // F2 `[ui].pi_herdr` (default on). Outside Herdr the extension is a silent no-op.
     let herdr_extension = if host_feature_enabled(PI_HERDR) {
         Some(write_herdr_extension().context("failed to create Pi Herdr extension")?)
     } else {
@@ -474,6 +555,33 @@ async fn run(mut args: Args) -> Result<()> {
     } else {
         None
     };
+    // Always-on RPC shim: `setWorkingMessage` is a no-op in Pi's RPC mode, so
+    // the mirror republishes it for the Pager. Rendering stays gated by the F2
+    // `pi_working_message` toggle (default off).
+    let working_message_extension = bridge_extensions_enabled
+        .then(|| write_working_message_extension())
+        .transpose()
+        .context("failed to create Pi working-message extension")?;
+    // Built-in extensible `@` object mentions (`@skill`, `@thread`, `@mcp`, `@file`).
+    let mentions_extension = bridge_extensions_enabled
+        .then(|| write_mentions_extension())
+        .transpose()
+        .context("failed to create Pi mentions extension")?;
+    // Lightweight TS `/review-session` & `/review-message` extension sharing file-data.
+    let review_extension = bridge_extensions_enabled
+        .then(|| write_review_extension())
+        .transpose()
+        .context("failed to create Pi review extension")?;
+    // Bordered TS `/tree` session branch explorer extension sharing pi-grok-tui-kit.
+    let tree_extension = bridge_extensions_enabled
+        .then(|| write_tree_extension())
+        .transpose()
+        .context("failed to create Pi tree extension")?;
+    // Bordered TS `/pi-config` resource manager renderer backed by Rust PiResourceCatalog API.
+    let config_extension = bridge_extensions_enabled
+        .then(|| write_config_extension())
+        .transpose()
+        .context("failed to create Pi config extension")?;
     // RPC-compat is always injected with bridge extensions: argument-completion
     // enrichment for get_commands does not depend on Remote TUI. TUI mode rewrite
     // remains gated by PI_GROK_EXTENSION_TUI_COMPAT (set only when remote-tui on).
@@ -481,6 +589,12 @@ async fn run(mut args: Args) -> Result<()> {
         .then(|| write_rpc_compat_extension())
         .transpose()
         .context("failed to create Pi RPC compatibility extension")?;
+    // Reply emphasis: teaches the agent to write `[[Done]]` pills, which the Pager's own markdown
+    // renderer draws. It is a host bridge extension because Pi never leaves `rpc` mode here.
+    let emphasis_extension = (bridge_extensions_enabled && host_feature_enabled(PI_EMPHASIS))
+        .then(|| write_emphasis_extension())
+        .transpose()
+        .context("failed to create Pi emphasis extension")?;
     let shortcut_manager_extension = if remote_tui_enabled {
         Some(
             write_shortcut_manager_extension()
@@ -592,24 +706,80 @@ async fn run(mut args: Args) -> Result<()> {
     // and its Remote TUI host before any third-party resource is loaded. They
     // bypass the user-resource policy just like the other host bridge files.
     let mut startup_extensions = Vec::new();
-    for path in [
-        rpc_compat_extension
-            .as_ref()
-            .map(|extension| extension.path()),
-        herdr_extension.as_ref().map(|extension| extension.path()),
-        remote_tui_extension
-            .as_ref()
-            .map(|extension| extension.source_path()),
-        shortcut_manager_extension
-            .as_ref()
-            .map(|extension| extension.source_path()),
-        rust_tui_bridge_extension
-            .as_ref()
-            .map(|extension| extension.path()),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    // Dev mode re-points each embedded bundle at `<dev root>/<folder>/index.ts`;
+    // the swap is recorded so the child-extension catalog stays consistent.
+    let mut dev_extension_paths: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for (folder, embedded) in [
+        (
+            "pi-grok-rpc-compat",
+            rpc_compat_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-working-message",
+            working_message_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-mentions",
+            mentions_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-review",
+            review_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-tree",
+            tree_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-config",
+            config_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-emphasis",
+            emphasis_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-herdr",
+            herdr_extension.as_ref().map(|extension| extension.path()),
+        ),
+        (
+            "pi-grok-remote-tui",
+            remote_tui_extension
+                .as_ref()
+                .map(|extension| extension.source_path()),
+        ),
+        (
+            "pi-grok-shortcut-manager",
+            shortcut_manager_extension
+                .as_ref()
+                .map(|extension| extension.source_path()),
+        ),
+        (
+            "pi-grok-rust-tui-bridge",
+            rust_tui_bridge_extension
+                .as_ref()
+                .map(|extension| extension.path()),
+        ),
+    ] {
+        let Some(embedded) = embedded else { continue };
+        let path = ext_dev::source_path(extension_dev.as_ref(), Some(folder), embedded)?;
+        if path.as_path() != embedded {
+            dev_extension_paths.push((embedded.to_path_buf(), path.clone()));
+        }
         startup_extensions.extend([
             "--extension".to_string(),
             path.to_string_lossy().into_owned(),
@@ -693,6 +863,12 @@ async fn run(mut args: Args) -> Result<()> {
     // user selected it, which keeps the extension out of every default startup.
     let codemode_extension_requested =
         codemode_requested(&pi_args, selected_builtin_tools.as_deref());
+    // Bridge Pi's native `builtin:mcp` extension (for `mcp.json`, OAuth, `/mcp`
+    // interactive manager, and `mcp__*` tool registration) WITHOUT loading
+    // `builtin:codemode`. Loaded before `pi-grok-bash` so Eval v2's
+    // `before_agent_start` hook sees `sections.mcp_servers` and rewrites it for
+    // `eval` scripts when codemode is not active.
+    let mcp_extension_requested = bridge_extensions_enabled && !has_no_mcp_arg(&pi_args);
     let bash_bridge_runtime_enabled =
         bash_bridge_enabled && tool_name_allowed_by_cli(&pi_args, "bash");
     // Tree file rollback checkpoint extension: injected last so it can verify
@@ -866,64 +1042,101 @@ async fn run(mut args: Args) -> Result<()> {
         add_subagent_extension(&label, Some(path.to_path_buf()));
     }
     // remote_tui before auth/native-commands so custom() host exists first.
-    for path in [
+    for entry in [
         subagent_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
-        todo_extension.as_ref().map(|extension| extension.path()),
+            .map(|extension| (Some("pi-grok-subagents"), extension.source_path())),
+        todo_extension
+            .as_ref()
+            .map(|extension| (Some("pi-grok-todo"), extension.path())),
         workflow_extension
             .as_ref()
-            .map(|extension| extension.path()),
+            .map(|extension| (Some("pi-grok-workflows"), extension.path())),
         goal_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-goal"), extension.source_path())),
         loop_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-loop"), extension.source_path())),
         ask_user_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-ask-user-question"), extension.source_path())),
         btw_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-btw"), extension.source_path())),
         recap_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-recap"), extension.source_path())),
         context_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-context"), extension.source_path())),
         auth_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
-        export_extension.as_ref().map(|extension| extension.path()),
+            .map(|extension| (Some("pi-grok-auth"), extension.source_path())),
+        export_extension
+            .as_ref()
+            .map(|extension| (Some("pi-grok-export"), extension.path())),
         native_commands_extension
             .as_ref()
-            .map(|extension| extension.path()),
+            .map(|extension| (Some("pi-grok-native-commands"), extension.path())),
         web_config_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-web-config"), extension.source_path())),
+        // Pi's built-in MCP extension (loaded before pi-grok-bash so Eval v2's
+        // before_agent_start hook can rewrite `sections.mcp_servers`, and
+        // independently of `builtin:codemode`).
+        mcp_extension_requested.then(|| (None, std::path::Path::new("builtin:mcp"))),
         bash_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
-        // Pi's built-in codemode extension; `builtin:` is a Pi resource id, not a filesystem path.
-        codemode_extension_requested.then(|| std::path::Path::new("builtin:codemode")),
-        tools_extension.as_ref().map(|extension| extension.path()),
+            .map(|extension| (Some("pi-grok-bash"), extension.source_path())),
+        // Pi's built-in codemode extension; `builtin:` is a Pi resource id, not a
+        // filesystem path, so it has no grok-pi dev folder to swap in.
+        codemode_extension_requested.then(|| (None, std::path::Path::new("builtin:codemode"))),
+        tools_extension
+            .as_ref()
+            .map(|extension| (Some("pi-grok-tools"), extension.path())),
         // Rollback extension observes the final built-in registrations.
         rollback_ext
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-rollback"), extension.source_path())),
         // Plan gate runs after all tool registrations and owns no renderer/UI.
         plan_mode_extension
             .as_ref()
-            .map(|extension| extension.source_path()),
+            .map(|extension| (Some("pi-grok-plan-mode"), extension.source_path())),
     ]
     .into_iter()
-    .flatten()
     {
+        let Some((folder, embedded)) = entry else {
+            continue;
+        };
+        let path = ext_dev::source_path(extension_dev.as_ref(), folder, embedded)?;
+        if path.as_path() != embedded {
+            dev_extension_paths.push((embedded.to_path_buf(), path.clone()));
+        }
         pi_args.extend([
             "--extension".to_string(),
             path.to_string_lossy().into_owned(),
         ]);
+    }
+    // Dev mode: children must load the same on-disk copies Pi loads, so re-point
+    // the catalog entries that name an embedded bundle at their dev source.
+    if !dev_extension_paths.is_empty() {
+        for entry in &mut subagent_extension_catalog {
+            let Some(catalogued) = entry
+                .get("path")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some((_, dev_path)) = dev_extension_paths
+                .iter()
+                .find(|(embedded, _)| embedded.as_path() == std::path::Path::new(&catalogued))
+            else {
+                continue;
+            };
+            entry["path"] = serde_json::Value::String(dev_path.to_string_lossy().into_owned());
+        }
     }
     // Identifies this Pi child as running under the grok-pi host for user extensions.
     let mut env = vec![("PI_GROK".to_string(), "1".to_string())];
@@ -1085,6 +1298,26 @@ async fn run(mut args: Args) -> Result<()> {
             eval_v2_language.to_string(),
         ));
         env.push(("PI_GROK_BASH_MAX_WAIT_MINS".to_string(), bash_max_wait_mins));
+        if std::env::var_os("PI_GROK_BASH_BACKEND").is_none() && omp_shell_enabled() {
+            env.push(("PI_GROK_BASH_BACKEND".to_string(), "omp".to_string()));
+        }
+        if std::env::var_os("PI_GROK_OMP_SHELL_HOST").is_none() {
+            let host_name = if cfg!(windows) {
+                "grok-pi-shell-host.exe"
+            } else {
+                "grok-pi-shell-host"
+            };
+            if let Some(sibling_host) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join(host_name)))
+                .filter(|candidate| candidate.is_file())
+            {
+                env.push((
+                    "PI_GROK_OMP_SHELL_HOST".to_string(),
+                    sibling_host.to_string_lossy().into_owned(),
+                ));
+            }
+        }
         env.push((
             "PI_GROK_BASH_CONTROL_META".to_string(),
             if bash_bridge_runtime_enabled {
@@ -1094,20 +1327,14 @@ async fn run(mut args: Args) -> Result<()> {
             },
         ));
     }
-    if remote_tui_enabled {
+    if let Some(extension) = &remote_tui_extension {
         // The compatibility facade is safe only while this host can service
         // custom component requests.
         env.push(("PI_GROK_REMOTE_TUI".to_string(), "1".to_string()));
         env.push(("PI_GROK_EXTENSION_TUI_COMPAT".to_string(), "1".to_string()));
-        let remote_meta = remote_tui_extension
-            .as_ref()
-            .expect("remote TUI enabled")
-            .source_path()
-            .with_file_name("active.json")
-            .to_string_lossy()
-            .into_owned();
+        let remote_meta = extension.meta_path().to_string_lossy().into_owned();
         env.push(("PI_GROK_REMOTE_TUI_META".to_string(), remote_meta.clone()));
-        // Same instance-specific transport for the adapter and its Pi child.
+        // The cached source is shared. Each Pager and Pi child share their own transport.
         unsafe { std::env::set_var("PI_GROK_REMOTE_TUI_META", remote_meta) };
         // Pi RPC child has no real TTY; pass host size so Remote TUI is full-width
         // like interactive Pi (not a fixed 72-col probe box).
@@ -1133,6 +1360,9 @@ async fn run(mut args: Args) -> Result<()> {
                 std::env::set_var("PI_GROK_SHORTCUT_KEYS", &keys);
             }
         }
+    } else {
+        // A nested grok-pi invocation can inherit its parent's transport path.
+        unsafe { std::env::remove_var("PI_GROK_REMOTE_TUI_META") };
     }
     // Tree file rollback checkpoint extension env.
     if let Some(extension) = plan_mode_extension.as_ref() {
@@ -1175,7 +1405,13 @@ async fn run(mut args: Args) -> Result<()> {
     let _native_commands_extension = native_commands_extension;
     let _remote_tui_extension = remote_tui_extension;
     let _rpc_compat_extension = rpc_compat_extension;
+    let _working_message_extension = working_message_extension;
+    let _mentions_extension = mentions_extension;
+    let _review_extension = review_extension;
+    let _tree_extension = tree_extension;
+    let _config_extension = config_extension;
     let _shortcut_manager_extension = shortcut_manager_extension;
+    let _emphasis_extension = emphasis_extension;
     let _rust_tui_bridge_extension = rust_tui_bridge_extension;
     let _plan_mode_extension = plan_mode_extension;
     let _goal_extension = goal_extension;
@@ -1210,138 +1446,355 @@ async fn run(mut args: Args) -> Result<()> {
         product_version: GROK_PI_VERSION.to_string(),
     };
 
-    let ready = async move {
-        // Keep OS/process probing behind Pager terminal initialization. On
-        // Windows this also rewrites bare `pi` → absolute `pi.cmd`.
-        let (_pi_version, resolved_pi_bin) =
-            ensure_compatible_pi_host(&args.pi_bin).context("Pi host version check failed")?;
-        args.pi_bin = resolved_pi_bin;
-
-        // Extension self-heal still owns Pi bootstrap semantics; only the wait
-        // moved behind the native Pager startup surface.
-        let (process, bootstrap, _pi_args) =
-            spawn_with_extension_self_heal(&args, &cwd, pi_args, &env).await?;
-
-        if btw_enabled {
-            env.push(("PI_GROK_BTW".to_string(), "1".to_string()));
-            unsafe {
-                std::env::set_var("PI_GROK_BTW", "1");
-            }
-        } else {
-            unsafe {
-                std::env::remove_var("PI_GROK_BTW");
-            }
-        }
-
-        let initial_models = bootstrap.acp_models();
-        let initial_commands = bootstrap.acp_commands(workflows_enabled);
-        let session_id = bootstrap.session_id().to_string();
-        let session_title = bootstrap
-            .session_title()
-            .map(str::to_owned)
-            .or_else(|| Some("Pi".to_string()));
-
-        let (client_channel, mut agent_channel) = acp_channels();
-        let adapter = Rc::new(
-            PiAgent::new(
-                process.rpc,
-                agent_channel.tx.clone(),
-                bootstrap,
-                pi_session_dir,
-                bash_control_meta,
-                context_breakdown,
-                plan_mode_control,
-                goal_control,
-                subagent_transport,
-                workflows_enabled,
-                eval_v2_only_tool_policy_applied,
-            )
-            .context("failed to restore Pi plan-mode state")?,
-        );
-
-        let event_adapter = adapter.clone();
-        tokio::task::spawn_local(async move {
-            event_adapter.run_events(process.events).await;
-        });
-
-        let route_adapter = adapter.clone();
-        tokio::task::spawn_local(async move {
-            while let Some(message) = agent_channel.rx.recv().await {
-                if let xai_acp_lib::AcpAgentMessage::ExtNotification(args) = &message
-                    && matches!(
-                        args.request.method.as_ref(),
-                        "pi/ui/remote_tui/input" | "pi/ui/remote_tui/cancel"
-                    )
-                {
-                    // Keyboard notifications are ordered, short synchronous
-                    // keyfile writes. Do not schedule each key independently.
-                    if let xai_acp_lib::AcpAgentMessage::ExtNotification(args) = message {
-                        let result = agent_client_protocol::Agent::ext_notification(
-                            route_adapter.as_ref(),
-                            args.request,
-                        )
-                        .await;
-                        let _ = args.response_tx.send(result);
-                    }
-                    continue;
-                }
-                message.route_to_agent(route_adapter.clone(), |future| {
-                    tokio::task::spawn_local(future);
-                });
-            }
-        });
-
-        let command_profile = PI_GROK_NATIVE_COMMANDS
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect::<Vec<_>>();
-        // External ACP skips shell `initialize`, so recap must be enabled here.
-        let mut connection = AcpConnection::external(
-            client_channel.tx,
-            client_channel.rx,
-            initial_models,
-            initial_commands,
-            CancellationToken::new(),
-            ExternalUiProfile {
-                agent_name: "Pi".to_string(),
-                builtin_commands: command_profile.clone(),
-                logo: Some(ExternalLogoArt {
-                    full: PI_LOGO,
-                    small: PI_LOGO,
-                }),
-                welcome_brand: Some(ExternalWelcomeBrand {
-                    title: "grok-pi",
-                    subtitle: PI_WELCOME_SUBTITLE,
-                    version: GROK_PI_VERSION,
-                }),
-                // Grok worktree product flow is not wired for Pi yet.
-                hide_new_worktree: true,
-                changelog_url: Some(PI_CHANGELOG_URL),
-                dashboard_label: None,
-                hide_session_filters: false,
-                enable_voice_dictation: true,
-                host_features: host_feature_manifest.clone(),
-            },
-        );
-        connection.session_recap_available = true;
-
-        Ok(ExternalRunReady {
-            connection,
-            session_id,
-            session_title,
-            resume_existing_session,
-            emit_resume_hint,
-            resume_session_dir,
-        })
+    // ── Pi backend attach ──────────────────────────────────────────────────
+    // The ACP channel pair exists before the backend so the Pager paints its
+    // native surface while Pi RPC + extensions boot. Requests emitted before
+    // the adapter attaches (for example the Welcome prewarm `session/new`)
+    // queue on the unbounded channel and drain in order once it is wired.
+    let (client_channel, agent_channel) = acp_channels();
+    let command_profile = PI_GROK_NATIVE_COMMANDS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect::<Vec<_>>();
+    // External ACP skips shell `initialize`, so recap must be enabled here.
+    let ui_profile = ExternalUiProfile {
+        agent_name: "Pi".to_string(),
+        builtin_commands: command_profile,
+        logo: Some(ExternalLogoArt {
+            full: PI_LOGO,
+            small: PI_LOGO,
+        }),
+        welcome_brand: Some(ExternalWelcomeBrand {
+            title: "grok-pi",
+            subtitle: PI_WELCOME_SUBTITLE,
+            version: GROK_PI_VERSION,
+        }),
+        // Grok worktree product flow is not wired for Pi yet.
+        hide_new_worktree: true,
+        changelog_url: Some(PI_CHANGELOG_URL),
+        dashboard_label: None,
+        hide_session_filters: false,
+        enable_voice_dictation: true,
+        host_features: host_feature_manifest.clone(),
+    };
+    let attach_spec = PiAttachSpec {
+        cwd,
+        pi_args,
+        env,
+        pi_session_dir,
+        bash_control_meta,
+        context_breakdown,
+        plan_mode_control,
+        goal_control,
+        subagent_transport,
+        workflows_enabled,
+        eval_v2_only: eval_v2_only_tool_policy_applied,
+        btw_enabled,
     };
 
-    run_external_deferred(start, ready).await
+    if resume_existing_session {
+        // Resume/fork materializes `LoadSession` from the real Pi session id,
+        // so it keeps the blocking attach (the Pager terminal is already up;
+        // this remains the historical startup order).
+        let ready = async move {
+            let mut args = args;
+            let bootstrap = attach_pi_backend(&mut args, attach_spec, agent_channel, false).await?;
+            let session_id = bootstrap.session_id().to_string();
+            let session_title = bootstrap
+                .session_title()
+                .map(str::to_owned)
+                .or_else(|| Some("Pi".to_string()));
+            let mut connection = AcpConnection::external(
+                client_channel.tx,
+                client_channel.rx,
+                bootstrap.acp_models(),
+                bootstrap.acp_commands(workflows_enabled),
+                CancellationToken::new(),
+                ui_profile,
+            );
+            connection.session_recap_available = true;
+            Ok(ExternalRunReady {
+                connection,
+                session_id,
+                session_title,
+                resume_existing_session,
+                emit_resume_hint,
+                resume_session_dir,
+                backend_attach: None,
+            })
+        };
+        run_external_deferred(start, ready).await
+    } else {
+        // Fresh start: the Welcome surface paints immediately and Pi attaches
+        // behind it. Attach failures abort the run through `backend_attach`.
+        let (attach_tx, attach_rx) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_local(async move {
+            let mut args = args;
+            let attached = attach_pi_backend(&mut args, attach_spec, agent_channel, true)
+                .await
+                .map(|_bootstrap| ());
+            let _ = attach_tx.send(attached);
+        });
+        let ready = async move {
+            let mut connection = AcpConnection::external(
+                client_channel.tx,
+                client_channel.rx,
+                None,
+                Vec::new(),
+                CancellationToken::new(),
+                ui_profile,
+            );
+            connection.session_recap_available = true;
+            Ok(ExternalRunReady {
+                connection,
+                session_id: String::new(),
+                session_title: Some("Pi".to_string()),
+                resume_existing_session,
+                emit_resume_hint,
+                resume_session_dir,
+                backend_attach: Some(attach_rx),
+            })
+        };
+        run_external_deferred(start, ready).await
+    }
+}
+
+/// Everything the Pi adapter needs once its child process has bootstrapped.
+/// Computed by `run` before either attach path starts so both paths share one
+/// wiring routine.
+struct PiAttachSpec {
+    cwd: std::path::PathBuf,
+    pi_args: Vec<String>,
+    env: Vec<(String, String)>,
+    pi_session_dir: std::path::PathBuf,
+    bash_control_meta: Option<std::path::PathBuf>,
+    context_breakdown: Option<std::path::PathBuf>,
+    plan_mode_control: Option<std::path::PathBuf>,
+    goal_control: Option<std::path::PathBuf>,
+    subagent_transport: Option<SubagentEventTransport>,
+    workflows_enabled: bool,
+    eval_v2_only: bool,
+    btw_enabled: bool,
+}
+
+/// Spawn the Pi child (with extension self-heal) and wire `PiAgent` into the
+/// Pager's agent-side ACP channel. Returns the bootstrap snapshot so blocking
+/// callers can seed the connection before the event loop starts; deferred
+/// callers only need the wiring to have happened.
+///
+/// `behind_live_tui` says the Pager event loop already runs beside this
+/// attach. It gates both sides of the same coin: self-heal must not steal
+/// keystrokes from a live TUI, and host notifications (`pi/ui/*`, `x.ai/*`)
+/// may only be published when that loop exists to consume and answer them.
+async fn attach_pi_backend(
+    args: &mut Args,
+    mut spec: PiAttachSpec,
+    agent_channel: xai_acp_lib::AcpAgentChannel,
+    behind_live_tui: bool,
+) -> Result<PiBootstrap> {
+    // Keep OS/process probing behind Pager terminal initialization. On
+    // Windows this also rewrites bare `pi` → absolute `pi.cmd`.
+    let (_pi_version, resolved_pi_bin) =
+        ensure_compatible_pi_host(&args.pi_bin).context("Pi host version check failed")?;
+    args.pi_bin = resolved_pi_bin;
+
+    // Extension self-heal still owns Pi bootstrap semantics; only the wait
+    // moved behind the native Pager startup surface.
+    let original_ext_paths = extract_extension_paths(&spec.pi_args);
+    let (process, bootstrap, healed_pi_args) = spawn_with_extension_self_heal(
+        args,
+        &spec.cwd,
+        spec.pi_args,
+        &spec.env,
+        // Self-heal prompts read stdin; behind a live TUI the Pager owns it.
+        !behind_live_tui,
+    )
+    .await?;
+
+    if spec.btw_enabled {
+        spec.env.push(("PI_GROK_BTW".to_string(), "1".to_string()));
+        unsafe {
+            std::env::set_var("PI_GROK_BTW", "1");
+        }
+    } else {
+        unsafe {
+            std::env::remove_var("PI_GROK_BTW");
+        }
+    }
+
+    let adapter = Rc::new(
+        PiAgent::new(
+            process.rpc,
+            agent_channel.tx.clone(),
+            bootstrap.clone(),
+            spec.pi_session_dir,
+            spec.bash_control_meta,
+            spec.context_breakdown,
+            spec.plan_mode_control,
+            spec.goal_control,
+            spec.subagent_transport,
+            spec.workflows_enabled,
+            spec.eval_v2_only,
+        )
+        .context("failed to restore Pi plan-mode state")?,
+    );
+    let client_tx = agent_channel.tx.clone();
+
+    // A deferred fresh start has no InitializeResponse from which Pager can
+    // seed its bootstrap command catalog. Publish Pi's already-loaded catalog
+    // before routing queued session/new requests: Welcome autocomplete needs
+    // these commands before the first session-scoped update can arrive.
+    if behind_live_tui {
+        // Seed models first because the Welcome slash snapshot is rebuilt
+        // when the command catalog arrives and includes model suggestions.
+        if let Some(models) = bootstrap.acp_models() {
+            let raw = serde_json::value::to_raw_value(&models)
+                .context("failed to serialize Pi bootstrap model catalog")?;
+            let notification =
+                agent_client_protocol::ExtNotification::new("x.ai/models/update", raw.into());
+            xai_acp_lib::acp_send(notification, &client_tx)
+                .await
+                .context("Pager did not acknowledge Pi bootstrap model catalog")?;
+        }
+        let commands = bootstrap.acp_commands(spec.workflows_enabled);
+        notify_host_commands(&client_tx, &commands).await?;
+    }
+
+    let event_adapter = adapter.clone();
+    tokio::task::spawn_local(async move {
+        event_adapter.run_events(process.events).await;
+    });
+
+    let route_adapter = adapter.clone();
+    tokio::task::spawn_local(async move {
+        let mut agent_channel = agent_channel;
+        while let Some(message) = agent_channel.rx.recv().await {
+            if let xai_acp_lib::AcpAgentMessage::ExtNotification(args) = &message
+                && matches!(
+                    args.request.method.as_ref(),
+                    "pi/ui/remote_tui/input"
+                        | "pi/ui/remote_tui/mouse"
+                        | "pi/ui/remote_tui/cancel"
+                        | "pi/ui/remote_tui/resize"
+                )
+            {
+                // Keep Remote TUI input and viewport writes in Pager order.
+                if let xai_acp_lib::AcpAgentMessage::ExtNotification(args) = message {
+                    let result = agent_client_protocol::Agent::ext_notification(
+                        route_adapter.as_ref(),
+                        args.request,
+                    )
+                    .await;
+                    let _ = args.response_tx.send(result);
+                }
+                continue;
+            }
+            message.route_to_agent(route_adapter.clone(), |future| {
+                tokio::task::spawn_local(future);
+            });
+        }
+    });
+
+    // Host notifications need the Pager event loop to consume and answer
+    // them. The blocking attach runs before that loop exists (its connection
+    // already carries the model/command seed), so only the deferred attach publishes.
+    if behind_live_tui {
+        // Pi's session_start hook can restore a goal before the RPC event
+        // adapter subscribes. Publish its session-scoped projection only when
+        // the live Pager is ready to consume notifications.
+        adapter.sync_goal_for_current_session().await;
+        // Surface a self-heal drop: the bisection report goes to a stderr that
+        // is redirected while the Pager owns the terminal, so without this
+        // notice the user never learns an extension was disabled.
+        let healed_ext_paths = extract_extension_paths(&healed_pi_args);
+        if healed_ext_paths != original_ext_paths {
+            let dropped_names = original_ext_paths
+                .iter()
+                .filter(|path| !healed_ext_paths.contains(path))
+                .map(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone())
+                })
+                .collect::<Vec<_>>();
+            let details = format!(
+                "Details: {}/logs/pi-rpc-stderr.log",
+                home::display_home(&home::effective_grok_home())
+            );
+            let message = if dropped_names.len() == 1 {
+                format!(
+                    "Self-heal: startup extension {} crashed Pi and was disabled for this run. {details}",
+                    dropped_names[0]
+                )
+            } else {
+                format!(
+                    "Self-heal: {} startup extensions crashed Pi at startup and were disabled for this run. {details}",
+                    dropped_names.len()
+                )
+            };
+            notify_host_message(&client_tx, &message).await;
+        }
+    }
+
+    Ok(bootstrap)
+}
+
+/// Publish Pi's command catalog independently of a session. The Pager uses
+/// this to seed Welcome and future sessions during deferred startup, where no
+/// ACP InitializeResponse exists yet.
+async fn notify_host_commands(
+    client_tx: &xai_acp_lib::AcpClientTx,
+    commands: &[agent_client_protocol::AvailableCommand],
+) -> Result<()> {
+    let raw = serde_json::value::to_raw_value(commands)
+        .context("failed to serialize Pi bootstrap command catalog")?;
+    let notification =
+        agent_client_protocol::ExtNotification::new("x.ai/commands/update", raw.into());
+    xai_acp_lib::acp_send(notification, client_tx)
+        .await
+        .context("Pager did not acknowledge Pi bootstrap command catalog")?;
+    Ok(())
+}
+
+/// Push a `pi/ui/notify` message into the Pager. `notifyType: "info"` renders
+/// as a system block in the first agent scrollback (queued while no agent
+/// view exists yet), so startup notices survive the Welcome handover.
+async fn notify_host_message(client_tx: &xai_acp_lib::AcpClientTx, message: &str) {
+    let params = serde_json::json!({ "message": message, "notifyType": "info" });
+    let Ok(raw) = serde_json::value::to_raw_value(&params) else {
+        return;
+    };
+    let notification = agent_client_protocol::ExtNotification::new("pi/ui/notify", raw.into());
+    let _ = xai_acp_lib::acp_send(notification, client_tx).await;
+}
+
+#[cfg(test)]
+mod bundled_manifest_tests {
+    use super::bundled_host_ui::BUNDLED_HOST_UI_SOURCES;
+    use xai_grok_shell::host_features::{HostFeatureManifest, PI_EMPHASIS};
+
+    /// The bundled F2 manifests must parse, and the emphasis toggle must be among them.
+    ///
+    /// This runs the same parse the binary does at startup, so a malformed `grok-pi.json` or a
+    /// manifest whose `default` drifts from `UiConfig` fails here instead of on a user's launch.
+    #[test]
+    fn every_bundled_manifest_parses_and_emphasis_is_present() {
+        let manifest = HostFeatureManifest::from_json_sources(BUNDLED_HOST_UI_SOURCES)
+            .expect("bundled host UI manifests must parse");
+        let spec = manifest
+            .find(PI_EMPHASIS)
+            .expect("pi_emphasis must be a bundled setting");
+        // The toggle is on by default, matching `UiConfig::default().pi_emphasis`.
+        assert_eq!(spec.key, PI_EMPHASIS);
+    }
 }
 
 #[cfg(test)]
 mod env_flag_tests {
     use super::runtime_config::{
         bash_bridge_enabled_from_config, eval_mcp_enabled_from_config,
+        omp_shell_enabled_from_config,
         eval_v2_only_enabled_from_config, eval_version_from_config,
     };
     use super::{
@@ -1435,6 +1888,17 @@ mod env_flag_tests {
     }
 
     #[test]
+    fn omp_shell_defaults_off_and_honors_explicit_true() {
+        assert!(!omp_shell_enabled_from_config(None));
+        let missing: toml::Value = toml::from_str("[ui]\n").unwrap();
+        assert!(!omp_shell_enabled_from_config(Some(&missing)));
+        let enabled: toml::Value = toml::from_str("[ui]\npi_omp_shell = true\n").unwrap();
+        assert!(omp_shell_enabled_from_config(Some(&enabled)));
+        let disabled: toml::Value = toml::from_str("[ui]\npi_omp_shell = false\n").unwrap();
+        assert!(!omp_shell_enabled_from_config(Some(&disabled)));
+    }
+
+    #[test]
     fn eval_v2_only_defaults_off_and_honors_explicit_true() {
         assert!(!eval_v2_only_enabled_from_config(None));
 
@@ -1500,12 +1964,39 @@ mod env_flag_tests {
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"session-info"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"tree"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"fork"));
+        assert!(PI_GROK_NATIVE_COMMANDS.contains(&"fork-to-dashboard"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"clone"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"reload"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"plan"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"plan-mode"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"view-plan"));
         assert!(PI_GROK_NATIVE_COMMANDS.contains(&"pi-shortcut-manager"));
+    }
+
+    #[test]
+    fn every_grok_pi_native_command_profile_name_resolves() {
+        let names = PI_GROK_NATIVE_COMMANDS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let commands = xai_grok_pager::slash::commands::builtin_commands_named(&names);
+        let registered = commands
+            .iter()
+            .flat_map(|command| {
+                std::iter::once(command.name().to_string())
+                    .chain(command.aliases().iter().map(|alias| (*alias).to_string()))
+            })
+            .collect::<std::collections::HashSet<_>>();
+        let missing = PI_GROK_NATIVE_COMMANDS
+            .iter()
+            .copied()
+            .filter(|name| !registered.contains(*name))
+            .collect::<Vec<_>>();
+
+        assert!(
+            missing.is_empty(),
+            "Pi's native command profile contains names without a Pager implementation: {missing:?}"
+        );
     }
 
     #[test]
@@ -1567,6 +2058,16 @@ mod env_flag_tests {
             Args::try_parse_from(["grok-pi", "--no-bridge-extensions"]).expect("parse args");
         assert!(!bridges.no_extensions);
         assert!(bridges.no_bridge_extensions);
+    }
+
+    #[test]
+    fn extensions_dev_folder_is_parsed() {
+        let args = Args::try_parse_from(["grok-pi", "--extensions-dev", "/tmp/extensions"])
+            .expect("parse args");
+        assert_eq!(
+            args.extensions_dev.as_deref(),
+            Some(std::path::Path::new("/tmp/extensions"))
+        );
     }
 
     #[test]

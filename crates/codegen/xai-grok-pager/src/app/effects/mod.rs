@@ -131,6 +131,25 @@ async fn create_session_in_backend_rpc(
     stamp_span_traceparent(&mut meta, rpc_span.span());
     helpers::acp_send_bounded(request.meta(meta), tx, action).await
 }
+
+// Do not spawn a task per key: input goes out in the order the terminal read it.
+fn enqueue_remote_tui(tx: &AcpAgentTx, method: &'static str, params: serde_json::Value) {
+    let request = acp::ExtNotification::new(
+        method,
+        serde_json::value::to_raw_value(&params)
+            .expect("serialize remote TUI notification")
+            .into(),
+    );
+    let (response_tx, _response_rx) = tokio::sync::oneshot::channel();
+    if tx.send(xai_acp_lib::AcpArgs { request, response_tx }.into()).is_err() {
+        tracing::warn!(method, "Failed to enqueue remote TUI input");
+    }
+}
+
+pub(super) fn send_timeline_message(tx: &AcpAgentTx, params: serde_json::Value) {
+    enqueue_remote_tui(tx, "pi/ui/timeline/reply", params);
+}
+
 pub(crate) fn execute(
     effect: Effect,
     tasks: &mut JoinSet<TaskResult>,
@@ -141,6 +160,7 @@ pub(crate) fn execute(
 ) -> (bool, EffectMeta) {
     let mut meta = EffectMeta::default();
     let effect_is_send_now = matches!(effect, Effect::SendPromptNow { .. });
+    let effect_is_force_follow_up = matches!(effect, Effect::SendFollowUpPrompt { .. });
     match effect {
         Effect::PiUiInput { session_id, method, mut params } => {
             // Enqueued in place, not in a task: keystrokes must reach Pi in the order they were typed.
@@ -153,6 +173,87 @@ pub(crate) fn execute(
             if acp_tx.send(xai_acp_lib::AcpArgs { request, response_tx }.into()).is_err() {
                 tracing::warn!(method, "failed to enqueue pi/ui input");
             }
+        }
+        Effect::RemoteTuiInput { id, data } => {
+            enqueue_remote_tui(acp_tx, "pi/ui/remote_tui/input", serde_json::json!({ "id": id, "data": data }));
+        }
+        Effect::RemoteTuiMouse { id, event } => {
+            enqueue_remote_tui(acp_tx, "pi/ui/remote_tui/mouse", serde_json::json!({ "id": id, "event": event }));
+        }
+        Effect::RemoteTuiCancel { id } => {
+            enqueue_remote_tui(acp_tx, "pi/ui/remote_tui/cancel", serde_json::json!({ "id": id }));
+        }
+        Effect::RemoteTuiResize { cols, rows } => {
+            enqueue_remote_tui(
+                acp_tx,
+                "pi/ui/remote_tui/resize",
+                serde_json::json!({ "cols": cols, "rows": rows }),
+            );
+        }
+        Effect::TimelineMessage(params) => send_timeline_message(acp_tx, params),
+        Effect::SaveTimeline { host, id, contents } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::util::config::save_timeline_contents(&contents)
+                    .await
+                    .map(|()| contents)
+                    .map_err(|error| format!("{error:#}"));
+                TaskResult::TimelineSaved { host, id, result }
+            });
+        }
+        Effect::InstallOmpShellHost {
+            generation,
+            cancel,
+            progress,
+        } => {
+            tasks.spawn(async move {
+                let result = xai_grok_shell::util::omp_shell_install::install_omp_shell_host(
+                    cancel,
+                    progress,
+                )
+                .await
+                .map_err(|error| format!("{error:#}"));
+                TaskResult::OmpShellInstallDone { generation, result }
+            });
+        }
+        Effect::ShortcutDispatch { key } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let params = serde_json::json!({ "key": key });
+                let notification = acp::ExtNotification::new(
+                    "pi/ui/shortcut_dispatch",
+                    serde_json::value::to_raw_value(&params)
+                        .expect("serialize shortcut dispatch")
+                        .into(),
+                );
+                if let Err(e) = acp_send(notification, &tx).await {
+                    tracing::warn!(%e, "Failed to send shortcut dispatch");
+                }
+                TaskResult::CancelComplete
+            });
+        }
+        Effect::MentionAction {
+            kind,
+            command,
+            query,
+        } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let params = serde_json::json!({
+                    "kind": kind,
+                    "command": command,
+                    "query": query,
+                });
+                let notification = acp::ExtNotification::new(
+                    "pi/ui/mention_action",
+                    serde_json::value::to_raw_value(&params)
+                        .expect("serialize mention action")
+                        .into(),
+                );
+                if let Err(e) = acp_send(notification, &tx).await {
+                    tracing::warn!(%e, "Failed to send mention action");
+                }
+                TaskResult::CancelComplete
+            });
         }
         Effect::RegisterActiveSession { session_id, cwd } => {
             crate::app::signal_handler::set_current_session_id(Some(session_id.clone()));
@@ -786,6 +887,24 @@ pub(crate) fn execute(
                 }
             });
         }
+        Effect::RebindPiSession { session_id } => {
+            let tx = acp_tx.clone();
+            tasks.spawn(async move {
+                let request = acp::ExtRequest::new(
+                    "x.ai/session/rebind",
+                    serde_json::value::to_raw_value(&serde_json::json!({ "sessionId": session_id }))
+                        .expect("serialize Pi session rebind request")
+                        .into(),
+                );
+                match acp_send(request, &tx).await {
+                    Ok(_) => TaskResult::PiSessionRebound { session_id },
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to rebind Pi session");
+                        TaskResult::PiSessionRebindFailed { session_id }
+                    }
+                }
+            });
+        }
         Effect::FetchSessionList {
             host,
             cwd_override,
@@ -1187,6 +1306,17 @@ pub(crate) fn execute(
                     }
                 });
         }
+        // Remote restore authenticates against grok.com; Pi closures carry no bearer.
+        #[cfg(not(feature = "stock-agent"))]
+        Effect::RestoreAndLoadSession { agent_id, .. } => {
+            tasks.spawn(async move {
+                TaskResult::SessionRestoreFailed {
+                    agent_id,
+                    error: "Session restore requires the stock agent build.".into(),
+                }
+            });
+        }
+        #[cfg(feature = "stock-agent")]
         Effect::RestoreAndLoadSession { agent_id, session_id, session_cwd: _ } => {
             use xai_grok_shell::agent::session_registry_client::SessionRegistryClient;
             use xai_grok_shell::session::restore::{
@@ -1417,7 +1547,15 @@ pub(crate) fn execute(
             text,
             prompt_id,
             skill_token_ranges,
+        }
+        | Effect::SendFollowUpPrompt {
+            agent_id,
+            session_id,
+            text,
+            prompt_id,
+            skill_token_ranges,
         } => {
+            let force_follow_up = effect_is_force_follow_up;
             let tx = acp_tx.clone();
             let screen_mode = session_flags.screen_mode_label;
             let is_api_key_auth = session_flags.is_api_key_auth;
@@ -1429,7 +1567,7 @@ pub(crate) fn execute(
                         Some(&session_id.0),
                         Some(
                             serde_json::json!({
-                        "kind": "text",
+                        "kind": if force_follow_up { "follow_up" } else { "text" },
                         "len": text.len(),
                         "prompt_id": prompt_id,
                     }),
@@ -1437,12 +1575,18 @@ pub(crate) fn execute(
                     );
                     let send_start = std::time::Instant::now();
                     let prompt = vec![plain_prompt_content_block(text, &skill_token_ranges)];
+                    let mut meta = prompt_request_meta(&prompt_id, screen_mode);
+                    if force_follow_up {
+                        if let Some(map) = meta.as_object_mut() {
+                            map.insert("followUp".into(), serde_json::Value::Bool(true));
+                        }
+                    } else if crate::appearance::cache::load_follow_up_steer()
+                        && let Some(map) = meta.as_object_mut()
+                    {
+                        map.insert("followUp".into(), serde_json::Value::Bool(false));
+                    }
                     let req = acp::PromptRequest::new(session_id.clone(), prompt)
-                        .meta(
-                            prompt_request_meta(&prompt_id, screen_mode)
-                                .as_object()
-                                .cloned(),
-                        );
+                        .meta(meta.as_object().cloned());
                     let result = acp_send(req, &tx).await;
                     let send_elapsed_ms = send_start.elapsed().as_millis() as u64;
                     ulog::info(
@@ -5142,11 +5286,11 @@ pub(crate) fn execute(
                     }
                 });
         }
-        Effect::RefreshAvailableCommands { agent_id, session_id } => {
+        Effect::RefreshAvailableCommands { agent_id, session_id, expected_generation } => {
             let tx = acp_tx.clone();
             tasks
                 .spawn(async move {
-                    let params = serde_json::json!({ "sessionId": session_id });
+                    let params = serde_json::json!({ "sessionId": session_id.clone() });
                     let req = acp::ExtRequest::new(
                         "x.ai/commands/list",
                         serde_json::value::to_raw_value(&params)
@@ -5155,18 +5299,20 @@ pub(crate) fn execute(
                     );
                     match acp_send(req, &tx).await {
                         Ok(resp) => {
-                            let wrapper: serde_json::Value = serde_json::from_str(
-                                    resp.0.get(),
-                                )
-                                .unwrap_or_default();
-                            let inner = wrapper.get("result").unwrap_or(&wrapper);
-                            let commands: Vec<acp::AvailableCommand> = inner
-                                .get("commands")
-                                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                                .unwrap_or_default();
+                            let commands = serde_json::from_str::<serde_json::Value>(resp.0.get())
+                                .ok()
+                                .and_then(|wrapper| {
+                                    let inner = wrapper.get("result").unwrap_or(&wrapper);
+                                    inner.get("commands").cloned()
+                                })
+                                .and_then(|value| serde_json::from_value(value).ok());
+                            if commands.is_none() {
+                                tracing::warn!("commands/list returned a malformed catalog");
+                            }
                             TaskResult::AvailableCommandsRefreshed {
                                 agent_id,
                                 session_id,
+                                expected_generation,
                                 commands,
                             }
                         }
@@ -5175,7 +5321,8 @@ pub(crate) fn execute(
                             TaskResult::AvailableCommandsRefreshed {
                                 agent_id,
                                 session_id,
-                                commands: vec![],
+                                expected_generation,
+                                commands: None,
                             }
                         }
                     }
@@ -5745,6 +5892,16 @@ pub(crate) fn execute(
                     }
                 });
         }
+        // Remote settings refresh reads the grok.com bearer from auth.json.
+        #[cfg(not(feature = "stock-agent"))]
+        Effect::RefreshGate => {
+            tasks.spawn(async move {
+                TaskResult::GateRefreshed {
+                    settings: None,
+                }
+            });
+        }
+        #[cfg(feature = "stock-agent")]
         Effect::RefreshGate => {
             tasks
                 .spawn(async move {

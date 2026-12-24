@@ -67,7 +67,7 @@ mod exit_timeout;
 pub(crate) mod external_editor;
 mod inline_edit;
 mod foreign_sessions;
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "stock-agent"))]
 mod leader_cluster;
 mod modals;
 pub(crate) mod mode_switch;
@@ -85,6 +85,8 @@ mod terminal_restore;
 use terminal_restore::{emit_terminal_teardown_sequences, restore_terminal, set_panic_hook};
 #[cfg(test)]
 pub(crate) mod agent_test_fixtures;
+pub(crate) mod tree_projection;
+mod timeline;
 mod turn_completion;
 pub(crate) mod workspace_layout;
 pub(crate) mod workspace_membership;
@@ -739,6 +741,12 @@ pub struct ExternalRunReady {
     pub resume_existing_session: bool,
     pub emit_resume_hint: bool,
     pub resume_session_dir: Option<String>,
+    /// Deferred backend attach for hosts that boot the agent behind a running
+    /// Pager (see [`ExternalRunStartConfig`]). Resolves `Ok(())` once the
+    /// backend is wired into `connection`'s channels; `Err` aborts the run
+    /// with that error after terminal teardown. `None` keeps the historical
+    /// order: the backend is complete before the event loop starts.
+    pub backend_attach: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
 }
 
 /// Run the native Grok pager against an external ACP backend.
@@ -774,6 +782,7 @@ pub async fn run_external(config: ExternalRunConfig) -> anyhow::Result<()> {
                 resume_existing_session,
                 emit_resume_hint,
                 resume_session_dir,
+                backend_attach: None,
             })
         },
     )
@@ -792,6 +801,10 @@ pub async fn run_external_deferred(
         session_cwd,
         product_version,
     } = start;
+
+    // Take the terminal's OSC 7577 token before anything can spawn a child: a process that inherited it could
+    // replace this one's resume command.
+    crate::notifications::program_resume::take_token_once();
 
     xai_tty_utils::redirect_native_stderr();
     let screen_mode_override = screen_mode_relaunch::take_screen_mode_env_override();
@@ -845,7 +858,7 @@ pub async fn run_external_deferred(
             .context("failed to spawn the term-writer thread")?;
     let cursor_blink = event_loop::load_initial_ui_config().cursor_blink;
     let TerminalInit {
-        terminal: mut terminal,
+        mut terminal,
         screen_mode,
         startup_typeahead,
     } = init_terminal(
@@ -867,6 +880,7 @@ pub async fn run_external_deferred(
         resume_existing_session,
         emit_resume_hint,
         resume_session_dir,
+        backend_attach,
     } = match ready.await {
         Ok(ready) => ready,
         Err(error) => {
@@ -933,28 +947,82 @@ pub async fn run_external_deferred(
     let cancel = connection.cancel.clone();
     let pending_startup = xai_grok_telemetry::startup::PendingStartup::new();
     let tracing_handle = crate::tracing::init_tracing();
+    // Deferred backend attach runs beside the event loop so the native
+    // surface paints before the backend is ready. `Ok` keeps the loop running;
+    // `Err` cancels the connection (the loop exits through its
+    // connection-cancel arm) and is returned after terminal teardown.
     let mut reader_thread = ReaderThread::detached();
-    let result = event_loop::run(
-        &mut terminal,
-        connection,
-        pending_startup,
-        tracing_handle,
-        &mut config_watcher,
-        &effective_args,
-        session_cwd,
-        None,
-        term_state,
-        materialized,
-        bg_update_rx,
-        writer_event_rx,
-        &mut reader_thread,
-    )
-    .await;
+    let deferred_attach = backend_attach.is_some();
+    let attach = async move {
+        match backend_attach {
+            Some(receiver) => match receiver.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some(anyhow::anyhow!(
+                    "Pi backend attach task ended before signalling readiness"
+                )),
+            },
+            // Blocking hosts resolve `ready` fully before this point.
+            None => std::future::pending::<Option<anyhow::Error>>().await,
+        }
+    };
+    tokio::pin!(attach);
+    let mut attach_pending = true;
+    let mut attach_ok = false;
+    let mut attach_error: Option<anyhow::Error> = None;
+    let result = {
+        // Keep the pinned future in a narrower scope so its borrow of the
+        // terminal is dropped before terminal ownership is restored below.
+        let loop_run = event_loop::run(
+            &mut terminal,
+            connection,
+            pending_startup,
+            tracing_handle,
+            &mut config_watcher,
+            &effective_args,
+            session_cwd,
+            None,
+            term_state,
+            materialized,
+            bg_update_rx,
+            writer_event_rx,
+            &mut reader_thread,
+            resume_session_dir.clone(),
+        );
+        tokio::pin!(loop_run);
+        loop {
+            tokio::select! {
+                biased;
+                run_result = &mut loop_run => break run_result,
+                attach_result = &mut attach, if attach_pending => {
+                    attach_pending = false;
+                    if let Some(error) = attach_result {
+                        attach_error = Some(error);
+                        cancel.cancel();
+                    } else {
+                        attach_ok = true;
+                    }
+                }
+            }
+        }
+    };
 
-    crate::unified_log::flush_blocking().await;
+    // Log flush needs a live agent-side router to answer the notification.
+    // A deferred attach that never completed left none, and `flush_blocking`
+    // would wait forever for a response that cannot arrive.
+    if !deferred_attach || attach_ok {
+        crate::unified_log::flush_blocking().await;
+    } else {
+        crate::unified_log::flush();
+    }
     let _ = restore_terminal(terminal, writer_thread, reader_thread, screen_mode);
     cancel.cancel();
     xai_tty_utils::global_process_scope().kill_all();
+    // A failed deferred attach leaves no usable backend: fail fast with the
+    // host error instead of printing exit/telemetry tails for a dead run.
+    if let Some(error) = attach_error {
+        return Err(error);
+    }
     // Ctrl+U on Welcome (pending update) → quit, then run the real installer.
     if let Ok(run_result) = &result {
         if run_result.quit_for_update {
@@ -1103,6 +1171,9 @@ async fn bounded_connect(
 /// Main entry point: connect to agent, init terminal, run event loop, restore.
 /// If a session ID is provided via `--resume` / `--load` / `--continue`, the pager skips the welcome screen and immediately loads that session.
 /// The load replays the session's history; sessions not found locally are restored from remote storage.
+/// Stock-only: the full-screen TUI boots the in-process agent and runs the
+/// pre-TUI grok.com login; grok-pi enters through `run_external_deferred` instead.
+#[cfg(feature = "stock-agent")]
 pub async fn run(
     mut args: PagerArgs,
     bg_update_rx: Option<
@@ -1155,6 +1226,7 @@ pub async fn run(
             settings_query.clone(),
         );
     }
+    #[cfg(feature = "stock-agent")]
     xai_grok_shell::agent::mvp_agent::warm_async_http_client();
     tokio::task::spawn_blocking(|| {});
     if let Ok(cwd) = args.session_cwd() {
@@ -1238,7 +1310,10 @@ pub async fn run(
         }
     }
     if let Some(reason) = policy_disable_reason {
+        #[cfg(feature = "stock-agent")]
         tokio::spawn(xai_grok_shell::leader::kill_stale_reachable_leaders(reason));
+        #[cfg(not(feature = "stock-agent"))]
+        let _ = reason;
     }
     if let Some(err) =
         session_startup::chat_mode_flag_conflict(args.chat(), args.fork_session, args.restore_code)
@@ -1616,6 +1691,8 @@ pub async fn run(
         bg_update_rx,
         writer_event_rx,
         &mut reader_thread,
+        // Stock Grok has no `--session-dir`; only the grok-pi host passes one.
+        None,
     )
     .await;
     signal_handler::clear_quit_notify();

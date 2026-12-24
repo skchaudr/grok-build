@@ -46,11 +46,6 @@ pub(in crate::app::dispatch) fn dispatch_fork(
     app: &mut AppView,
     args: crate::slash::commands::fork::ForkArgs,
 ) -> Vec<Effect> {
-    // Pi message-level fork (new session file + prefilled prompt), not Grok
-    // peer-agent / worktree fork.
-    if app.is_pi_session() {
-        return super::pi_session::dispatch_pi_fork(app, args.directive);
-    }
     let ActiveView::Agent(parent_id) = app.active_view else {
         app.show_toast("/fork only works inside a session");
         return vec![];
@@ -226,6 +221,9 @@ pub(in crate::app::dispatch) fn dispatch_fork_resolved(
             .prompt
             .file_search
             .set_default_hidden(app.current_ui.pi_at_search_hidden);
+        if let Some(catalog) = app.mention_catalog.clone() {
+            agent.prompt.file_search.set_mention_catalog(catalog);
+        }
         agent.set_session_recap_available(app.session_recap_available);
         agent.set_voice_mode_available(app.voice_mode_enabled);
         agent.apply_app_scoped_gates(
@@ -446,6 +444,7 @@ pub(in crate::app::dispatch) fn handle_worktree_forked(
         agent.begin_replay_window();
         agent.session.restore_degree = restore_degree;
         agent.session.cwd = session_cwd.clone();
+        agent.prompt.slash_controller.set_cwd(&session_cwd);
         agent.session.is_worktree = true;
         agent.current_branch = None;
         agent.main_repo = None;
@@ -527,6 +526,7 @@ pub(in crate::app::dispatch) fn handle_fork_session_ready(
         agent.scrollback.begin_batch();
         agent.begin_replay_window();
         agent.session.cwd = cwd.clone();
+        agent.prompt.slash_controller.set_cwd(&cwd);
         let effective_chat = conversation_entry || app.chat_mode;
         agent.chat_kind = effective_chat;
         agent.conversation_entry = rename_entry;

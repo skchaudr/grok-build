@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension as _, params};
-use xai_grok_tools::util::truncate_str;
+use xai_tool_types::text::truncate_str;
 use xai_sqlite_journal::JournalMode;
 
 use crate::storage::slugify;
@@ -74,7 +74,7 @@ pub enum V2CarryoverOutcome {
 
 /// `~/.grok/memory/`, the root the legacy pipeline writes under.
 pub fn default_legacy_memory_root() -> PathBuf {
-    xai_grok_tools::util::grok_home::grok_home().join("memory")
+    xai_dirs::grok_home().join("memory")
 }
 
 /// Path of the legacy curated file that corresponds to a v2 scope.

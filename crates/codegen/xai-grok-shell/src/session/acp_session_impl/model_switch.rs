@@ -378,6 +378,8 @@ impl SessionActor {
             }
             self.inject_deny_read_globs().await;
         }
+        #[cfg(feature = "stock-mcp")]
+        let claim = {
         let overlay_definition = self.agent.borrow().definition().clone();
         let both_seats_empty =
             previous_mcp_servers.is_empty() && overlay_definition.mcp_servers.is_empty();
@@ -413,7 +415,11 @@ impl SessionActor {
         if let Some(diff) = config_diff {
             self.apply_mcp_config_diff(&diff, dispatch_event_tx);
         }
+            claim
+        };
+        #[cfg(feature = "stock-mcp")]
         self.re_register_mcp_tools_on_rebuilt_bridge().await;
+        #[cfg(feature = "stock-mcp")]
         self.run_mcp_init_with_claim(claim).await;
         self.deferred_prefix.cancel();
         let new_user_prefix = self
@@ -444,6 +450,7 @@ impl SessionActor {
         save_system_prompt(&self.session_info, &new_system_prompt);
         let snapshot = self.chat_state_handle.get_conversation().await;
         persist_chat_history_jsonl_sync(&self.session_info, &snapshot);
+        #[cfg(feature = "stock-mcp")]
         self.mcp_reminder_dirty
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.send_available_commands_update(AdvertiseTrigger::HarnessRebuild)

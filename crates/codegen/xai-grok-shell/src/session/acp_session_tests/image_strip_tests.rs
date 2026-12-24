@@ -111,9 +111,30 @@ fn completed_event(request_id: &RequestId) -> SamplingEvent {
     }
 }
 
+// Completed awaits the durable image-strip write. When a test deliberately
+// holds the rewrite barrier, dispatch the event on the LocalSet and join it
+// only after releasing the barrier; an inline await deadlocks the test.
+fn dispatch_completed(
+    actor: &Arc<SessionActor>,
+    request_id: &RequestId,
+) -> tokio::task::JoinHandle<()> {
+    let actor = Arc::clone(actor);
+    let event = completed_event(request_id);
+    tokio::task::spawn_local(async move {
+        actor.handle_sampling_event(event).await;
+    })
+}
+
+async fn await_completed(task: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .expect("terminal event must complete after releasing the rewrite barrier")
+        .expect("terminal event task panicked");
+}
+
 fn failed_info() -> xai_grok_sampler::SamplingErrorInfo {
     xai_grok_sampler::SamplingErrorInfo {
-        kind: xai_grok_sampler::SamplingErrorKind::Api,
+        kind: xai_grok_sampling_types::SamplingErrorKind::Api,
         message: "400 Bad Request".to_string(),
         status_code: Some(400),
         is_retryable: false,
@@ -411,6 +432,10 @@ async fn rewind_cancels_detached_image_strip_before_it_runs() {
                     .await
             });
             tokio::task::yield_now().await;
+            // Queue the rewind's exclusive gate before the terminal event's
+            // strip write: the successful rewind must invalidate queued work.
+            let completed = dispatch_completed(&actor, &timed_out);
+            tokio::task::yield_now().await;
             assert!(
                 actor
                     .pending_image_strip
@@ -421,10 +446,12 @@ async fn rewind_cancels_detached_image_strip_before_it_runs() {
             );
             drop(strip_blocker);
 
-            let rewind = rewind
+            let rewind = tokio::time::timeout(std::time::Duration::from_secs(10), rewind)
                 .await
+                .expect("rewind must finish after the rewrite barrier is released")
                 .expect("rewind task completes")
                 .expect("rewind succeeds");
+            await_completed(completed).await;
             assert!(rewind.success, "rewind should commit: {rewind:?}");
             completed.await.expect("Completed handler finishes");
 
@@ -489,10 +516,12 @@ async fn rejected_rewind_preserves_queued_image_strip() {
             );
             drop(strip_blocker);
 
-            let rewind = rewind
+            let rewind = tokio::time::timeout(std::time::Duration::from_secs(10), rewind)
                 .await
+                .expect("rewind must finish after the rewrite barrier is released")
                 .expect("rewind task completes")
                 .expect("rewind returns a response");
+            await_completed(completed).await;
             assert!(
                 !rewind.success,
                 "invalid rewind must be rejected: {rewind:?}"
@@ -599,10 +628,12 @@ async fn failed_compaction_replay_preserves_queued_image_strip() {
             );
             drop(strip_blocker);
 
-            let rewind = rewind
+            let rewind = tokio::time::timeout(std::time::Duration::from_secs(10), rewind)
                 .await
+                .expect("rewind must finish after the rewrite barrier is released")
                 .expect("rewind task completes")
                 .expect("rewind returns a response");
+            await_completed(completed).await;
             assert!(!rewind.success, "missing checkpoint must reject rewind");
             completed.await.expect("Completed handler finishes");
 
@@ -681,7 +712,7 @@ async fn pending_strip_bound_preserves_detached_and_new_url_entries() {
                 assert_eq!(16, pending.len());
             }
             drop(strip_blocker);
-            completed.await.expect("Completed handler finishes");
+            await_completed(completed).await;
 
             let conv = actor.chat_state_handle.get_conversation().await;
             assert!(

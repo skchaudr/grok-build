@@ -336,6 +336,7 @@ impl StartupTasks {
         let session_for_mcp = session.clone();
         let mcp_init_prompt_promote =
             crate::util::AbortOnDrop(tokio::task::spawn_local(async move {
+                #[cfg(feature = "stock-mcp")]
                 session_for_mcp.ensure_mcp_tools_initialized().await;
                 SessionActor::maybe_start_running_task(session_for_mcp.clone(), completion_tx)
                     .await;
@@ -347,6 +348,7 @@ impl StartupTasks {
             let s = session.clone();
             Some(crate::util::AbortOnDrop(tokio::task::spawn_local(
                 instrument_task!("session.context_snapshot", Parent::Inherit, async move {
+                    #[cfg(feature = "stock-mcp")]
                     s.wait_for_mcp_initialized().await;
                     s.emit_session_context_snapshot().await;
                 }),
@@ -434,6 +436,7 @@ pub(super) async fn run_session(
     tokio::task::spawn_local(super::status_line::run_status_emitter(Arc::downgrade(
         &session,
     )));
+    #[cfg(feature = "stock-mcp")]
     let liveness_watchers_enabled = {
         let user_cfg = crate::config::load_effective_config().ok();
         let requirements = crate::agent::config::read_requirements_toml();
@@ -443,6 +446,7 @@ pub(super) async fn run_session(
             None,
         )
     };
+    #[cfg(feature = "stock-mcp")]
     let _elicitation_coordinator = if !session.startup_hints.is_subagent {
         let elicit_inbox = xai_grok_mcp::elicitation::ElicitationInbox::new();
         {
@@ -461,6 +465,7 @@ pub(super) async fn run_session(
     } else {
         None
     };
+    #[cfg(feature = "stock-mcp")]
     if !session.startup_hints.is_subagent {
         let (event_tx, event_rx) =
             tokio::sync::mpsc::unbounded_channel::<xai_grok_mcp::servers::McpClientEvent>();
@@ -1466,6 +1471,7 @@ pub(super) async fn run_session(
                         SessionCommand::UpdateAttachPolicy { startup_hints } => {
                             session.apply_attach_policy(&startup_hints);
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::UpdateMcpServers { mcp_servers, client_seed, respond_to } => {
                             if let Some(seed) = client_seed {
                                 *session.initial_client_mcp_servers.borrow_mut() = seed;
@@ -1521,6 +1527,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::ToggleMcpServer { server_name, enabled, server_config, respond_to } => {
                             session.events.emit(xai_grok_session_events::Event::McpServerToggled {
                                 server_name: server_name.clone(),
@@ -1593,6 +1600,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::ToggleMcpTool { server_name, tool_name, enabled, is_managed_gateway, respond_to } => {
                             if is_managed_gateway {
                                 let mut disabled_tools = crate::util::config::get_all_mcp_disabled_tools(std::path::Path::new(&session.session_info.cwd));
@@ -1776,6 +1784,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::SnapshotMcpPool { respond_to } => {
                             let mcp_state = session.mcp_state.lock().await;
                             let pool = if mcp_state.owned_clients.is_empty() && mcp_state.shared_clients.is_empty() {
@@ -1800,6 +1809,7 @@ pub(super) async fn run_session(
                         SessionCommand::SetClientHooks { hooks } => {
                             *session.client_hooks.borrow_mut() = hooks;
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::GetMcpStatus { respond_to } => {
                             let mcp_state = session.mcp_state.clone();
                             let tool_bridge = session.agent.borrow().tool_bridge().clone();
@@ -1813,6 +1823,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(snapshot);
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::CallMcpTool { server_name, server_url, tool_name, arguments, respond_to } => {
                             let mcp_state = session.mcp_state.clone();
                             tokio::task::spawn_local(async move {
@@ -1826,6 +1837,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::ReadMcpResource { server_name, uri, respond_to } => {
                             let mcp_state = session.mcp_state.clone();
                             tokio::task::spawn_local(async move {
@@ -1837,6 +1849,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::McpAuthStatus { respond_to } => {
                             let mcp_state = session.mcp_state.clone();
                             tokio::task::spawn_local(async move {
@@ -1850,6 +1863,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(entries);
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::McpAuthTrigger { server_name, respond_to } => {
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
@@ -1857,12 +1871,14 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::GetManagedGatewayDisabledTools { respond_to } => {
                             let disabled_tools = crate::util::config::get_all_mcp_disabled_tools(
                                 std::path::Path::new(&session.session_info.cwd),
                             );
                             let _ = respond_to.send(disabled_tools);
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::RetryAuthRequiredServers { respond_to } => {
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
@@ -1871,6 +1887,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(());
                             });
                         }
+                        #[cfg(feature = "stock-mcp")]
                         SessionCommand::RefreshMcpSearchIndex => {
                             session.refresh_mcp_snapshot_and_schedule_reminder().await;
                         }

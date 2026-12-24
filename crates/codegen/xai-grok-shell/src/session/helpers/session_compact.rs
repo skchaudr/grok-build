@@ -1,15 +1,19 @@
 use std::path::{Component, Path};
 
 use crate::sampling::{
-    ApiBackend, ChatCompletionRequest, ChatRequestMessage, Client as OaiCompatClient,
-    ConversationRequest, ConversationToolChoice, HostedTool, SamplingError, ToolChoice,
-    ToolDefinition, ToolSpec, conversation_to_chat_messages,
+    ApiBackend, ChatCompletionRequest, ChatRequestMessage, ConversationRequest,
+    ConversationToolChoice, HostedTool, SamplingError, ToolChoice, ToolDefinition, ToolSpec,
+    conversation_to_chat_messages,
 };
+// The client is only needed by the stock-agent compaction path; the pure prompt builders in
+// this module are also used by ungated code.
+#[cfg(feature = "stock-agent")]
+use crate::sampling::Client as OaiCompatClient;
 use agent_client_protocol as acp;
 use async_openai::types::responses::ResponseStreamEvent;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
-use xai_grok_sampler::SamplerConfig as SamplingConfig;
+use xai_grok_sampling_types::SamplerConfig as SamplingConfig;
 
 // Re-export compaction utilities from xai-chat-state so existing callers that import from this module continue to work
 pub use xai_chat_state::compaction_utils::{
@@ -430,6 +434,7 @@ mod compact_cancel_await_tests;
 /// The split lets callers persist the exact request payload before issuing it.
 /// Omitting them would shift the entire prefix and force a full prefill on the summarizer call.
 /// The session's reasoning effort is sent for the same reason: effort changes the prompt ahead of the history.
+#[cfg(feature = "stock-agent")]
 pub(crate) async fn generate_session_compact(
     chat_history: impl Into<
         crate::session::helpers::prepared_compaction_history::CompactionHistoryInput,
@@ -831,12 +836,12 @@ mod classify_tests;
 #[path = "session_compact_compacted_history_shape_tests.rs"]
 mod compacted_history_shape_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-agent"))]
 #[path = "session_compact_large_body_tests.rs"]
 mod large_body_tests;
 
 /// Regression: ChatCompletions compaction must not panic on a standalone `Reasoning` sibling.
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-agent"))]
 #[path = "session_compact_reasoning_compaction_regression_tests.rs"]
 mod reasoning_compaction_regression_tests;
 

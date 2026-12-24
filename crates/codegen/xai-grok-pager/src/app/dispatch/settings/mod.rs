@@ -1,5 +1,5 @@
 pub(in crate::app::dispatch) mod dashboard;
-pub(in crate::app::dispatch) mod setters;
+pub(in crate::app) mod setters;
 pub(in crate::app::dispatch) mod ui;
 
 use super::status::toast_persist_failure;

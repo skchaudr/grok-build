@@ -179,11 +179,11 @@ async fn actor_with_sampler_configured(
     tokio::sync::mpsc::UnboundedReceiver<()>,
     std::rc::Rc<PolicyRecorder>,
 ) {
-    let sampling_config = xai_grok_sampler::SamplerConfig {
+    let sampling_config = xai_grok_sampling_types::SamplerConfig {
         api_key: Some("test-key".into()),
         base_url: server.url(),
         model: "test".into(),
-        api_backend: xai_grok_sampler::ApiBackend::Responses,
+        api_backend: xai_grok_sampling_types::ApiBackend::Responses,
         context_window: 256_000,
         max_retries: Some(0),
         idle_timeout_secs: Some(30),
@@ -241,9 +241,13 @@ async fn actor_with_sampler_configured(
 }
 
 async fn run_parent_turn(actor: &Arc<SessionActor>, request: TurnInputRequest) -> PromptTurnResult {
-    tokio::time::timeout(Duration::from_secs(30), actor.handle_turn_input(request))
-        .await
-        .expect("parent turn timed out")
+    // Avoid embedding the large turn-state future in the timeout's stack frame.
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        Box::pin(actor.handle_turn_input(request)),
+    )
+    .await
+    .expect("parent turn timed out")
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -636,6 +640,7 @@ async fn parent_compact_and_available_skill_execute_but_other_slashes_stay_inert
         .await;
 }
 
+#[cfg(all(test, feature = "stock-tool-dialects"))]
 #[tokio::test(flavor = "current_thread")]
 async fn parent_skill_lookup_matches_advertised_gated_collision_and_skill_only_loader() {
     let local = tokio::task::LocalSet::new();

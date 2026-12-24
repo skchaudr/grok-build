@@ -1,39 +1,54 @@
+#[cfg(feature = "stock-agent")]
 pub mod activity;
+#[cfg(feature = "stock-agent")]
 pub mod app;
 pub mod auth_method;
 pub mod chat_modes;
 pub mod config;
 pub(crate) mod config_model_override_parse;
 pub(crate) mod cursor_worker_config;
+#[cfg(feature = "stock-agent")]
 mod ext_parsers;
 pub mod external_otel_pin;
+#[cfg(feature = "stock-agent")]
 pub mod feedback_client;
 pub mod folder_trust;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod handlers;
 pub mod init;
 pub mod media_tool_config;
 pub mod model_providers;
+#[cfg(feature = "stock-agent")]
 pub mod mvp_agent;
 pub(crate) mod otel_gate;
 pub(crate) mod proxy;
 pub(crate) mod proxy_headers;
 pub mod relay;
 pub mod remote_config;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod restore_code;
+#[cfg(feature = "stock-agent")]
 pub mod roster;
+#[cfg(feature = "stock-agent")]
 pub mod server;
+#[cfg(feature = "stock-agent")]
 pub mod session_config;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod session_metrics;
 pub mod session_registry_client;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod subagent;
 pub(crate) mod subscription_check;
 #[cfg(feature = "test-support")]
 pub mod testkit;
+#[cfg(feature = "stock-agent")]
 pub(crate) mod update_chunk_merge;
 
+#[cfg(feature = "stock-agent")]
 pub use mvp_agent::MvpAgent;
 pub use mvp_agent::SessionSetupPhase;
 pub use relay::{RelayConfig, RelayHandle, spawn_relay_connection};
+#[cfg(feature = "stock-agent")]
 pub use server::{ServerConfig, run_agent_server};
 
 #[cfg(test)]

@@ -4,19 +4,26 @@
 //! lists up to 10 bundled files from the skill directory, and returns
 //! the result wrapped in `<skill_content>` XML.
 
+#[cfg(feature = "stock-tool-dialects")]
 use std::path::Path;
 
+#[cfg(feature = "stock-tool-dialects")]
 use crate::implementations::skills::skill::{
     SkillOutput, cap_skill_body, extract_skill_body, format_skill_name,
 };
+#[cfg(feature = "stock-tool-dialects")]
 use crate::implementations::skills::types::SkillInfo;
+#[cfg(feature = "stock-tool-dialects")]
 use crate::types::requirements::{Expr, ToolRequirement};
+#[cfg(feature = "stock-tool-dialects")]
 #[allow(unused_imports)]
 use crate::types::resources::{AvailableSkills, SharedResources};
+#[cfg(feature = "stock-tool-dialects")]
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 // ─── Description ─────────────────────────────────────────────────────
 
+#[cfg(feature = "stock-tool-dialects")]
 const DESCRIPTION: &str = r#"Load a specialized skill that provides domain-specific instructions and workflows.
 
 When you recognize that a task matches one of the available skills listed below, use this tool to load the full skill instructions.
@@ -76,9 +83,11 @@ impl From<SkillInput> for crate::types::tool_io::ToolInput {
 
 /// OpenCode skill tool — loads specialized skill instructions into the conversation.
 #[derive(Debug, Default)]
+#[cfg(feature = "stock-tool-dialects")]
 pub struct SkillTool;
 
 /// Result of looking up a skill by name.
+#[cfg(feature = "stock-tool-dialects")]
 #[derive(Debug)]
 enum FindSkillResult<'a> {
     /// Exactly one match found.
@@ -92,6 +101,7 @@ enum FindSkillResult<'a> {
 /// Find a skill by name from the available skills list. Supports both fully-qualified names (`"local:commit"`) and
 /// short names (`"commit"`). When a short name matches multiple skills across scopes, returns `Ambiguous` with the
 /// qualified names so the caller can ask for disambiguation instead of silently picking first-match.
+#[cfg(feature = "stock-tool-dialects")]
 fn find_skill<'a>(name: &str, skills: &'a [SkillInfo]) -> FindSkillResult<'a> {
     // First try exact match with fully qualified name -- always unambiguous.
     if let Some(skill) = skills
@@ -117,6 +127,7 @@ fn find_skill<'a>(name: &str, skills: &'a [SkillInfo]) -> FindSkillResult<'a> {
 }
 
 /// Load skill content from its SKILL.md file, stripping YAML frontmatter.
+#[cfg(feature = "stock-tool-dialects")]
 async fn load_skill_content(skill: &SkillInfo) -> Result<String, String> {
     let path = Path::new(&skill.path);
     match crate::util::file_reader::read_file(
@@ -138,6 +149,7 @@ async fn load_skill_content(skill: &SkillInfo) -> Result<String, String> {
 }
 
 /// List up to `limit` bundled files in the skill directory, excluding SKILL.md.
+#[cfg(feature = "stock-tool-dialects")]
 async fn list_skill_files(skill: &SkillInfo, limit: usize) -> Vec<String> {
     let skill_path = Path::new(&skill.path);
     let dir = match skill_path.parent() {
@@ -169,6 +181,7 @@ async fn list_skill_files(skill: &SkillInfo, limit: usize) -> Vec<String> {
 }
 
 /// Format the `<skill_content>` XML output block.
+#[cfg(feature = "stock-tool-dialects")]
 fn format_output(skill: &SkillInfo, content: &str, files: &[String]) -> String {
     let base_dir = Path::new(&skill.path)
         .parent()
@@ -201,6 +214,7 @@ fn format_output(skill: &SkillInfo, content: &str, files: &[String]) -> String {
 
 // ─── Tests ───────────────────────────────────────────────────────────
 
+#[cfg(feature = "stock-tool-dialects")]
 impl crate::types::tool_metadata::ToolMetadata for SkillTool {
     fn kind(&self) -> ToolKind {
         ToolKind::Skill
@@ -219,6 +233,7 @@ impl crate::types::tool_metadata::ToolMetadata for SkillTool {
     }
 }
 
+#[cfg(feature = "stock-tool-dialects")]
 impl xai_tool_runtime::Tool for SkillTool {
     type Args = SkillInput;
     type Output = SkillOutput;
@@ -342,7 +357,7 @@ impl xai_tool_runtime::Tool for SkillTool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stock-tool-dialects"))]
 mod tests {
     use super::*;
     use crate::types::tool_metadata::test_ctx;

@@ -20,38 +20,82 @@ function requestId(kind) {
 }
 
 function deliverOnce(request, timeoutMs) {
-  if (!isEnabled()) return Promise.resolve(true);
-
   return new Promise((resolve) => {
     const socket = net.createConnection(SOCKET_ENDPOINT);
     let settled = false;
     let timer;
+    let buffer = "";
 
-    const finish = (delivered) => {
+    const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       socket.destroy();
-      resolve(delivered);
+      resolve(result);
     };
 
-    socket.on("error", () => finish(false));
+    socket.on("error", () => finish({ ok: false, reason: "socket error" }));
     socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on("data", () => finish(true));
-    socket.on("end", () => finish(false));
-    timer = setTimeout(() => finish(false), timeoutMs);
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString();
+      if (buffer.length > 65536) {
+        finish({ ok: false, reason: "response too large" });
+        return;
+      }
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      try {
+        const response = JSON.parse(buffer.slice(0, newline));
+        if (response?.id === request.id && response.result && !response.error) {
+          finish({ ok: true });
+        } else {
+          finish({ ok: false, reason: response?.error?.code ?? "invalid response" });
+        }
+      } catch {
+        finish({ ok: false, reason: "invalid JSON" });
+      }
+    });
+    socket.on("end", () => finish({ ok: false, reason: "connection closed" }));
+    timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
     timer.unref?.();
   });
 }
 
+let deliveryFailed = false;
 async function deliver(request) {
-  if (await deliverOnce(request, 500)) return;
-  await deliverOnce(request, 1500);
+  let result = await deliverOnce(request, 500);
+  if (!result.ok) result = await deliverOnce(request, 1500);
+  if (result.ok) {
+    deliveryFailed = false;
+  } else if (!deliveryFailed) {
+    // The Pi RPC stderr reader captures this without corrupting JSONL stdout.
+    console.error(`[pi-grok-herdr] ${request.method} failed: ${result.reason}`);
+    deliveryFailed = true;
+  }
 }
 
 let sequence = Date.now() * 1000;
 let sessionPath;
-let sessionId;
+let reportedSessionPath;
+let pendingSessionStartSource;
+let lastSessionStartSource;
+
+const RECOGNIZED_START_SOURCES = new Set([
+  "startup",
+  "clear",
+  "resume",
+  "compact",
+  "new",
+  "fork",
+  "select",
+]);
+const REPLACEMENT_START_SOURCES = new Set(["new", "resume", "fork"]);
+
+function normalizeStartSource(reason) {
+  if (typeof reason !== "string") return undefined;
+  const trimmed = reason.trim();
+  return RECOGNIZED_START_SOURCES.has(trimmed) ? trimmed : undefined;
+}
 
 function nextSequence() {
   sequence += 1;
@@ -68,27 +112,54 @@ function refreshSession(ctx) {
   } catch {
     sessionPath = undefined;
   }
-
-  try {
-    const candidate = ctx?.sessionManager?.getSessionId?.();
-    sessionId =
-      typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
-  } catch {
-    sessionId = undefined;
-  }
 }
 
+// Only an absolute session path is authoritative to Herdr. If we report a session
+// ID first, Herdr locks the pane's session reference to that ID and refuses to
+// upgrade it to a path later, leaving the pane permanently on fallback status.
+// The session file does not exist yet at session_start, so send no session
+// reference at all until agent_start, when the file has been materialized and a
+// path is available. Reports before that point carry only pane/agent/state.
 function sessionFields() {
   if (sessionPath) return { agent_session_path: sessionPath };
-  if (sessionId) return { agent_session_id: sessionId };
   return {};
 }
 
-async function reportSession(reason) {
-  const fields = sessionFields();
-  if (Object.keys(fields).length === 0) return;
+// Herdr drops pane.report_agent_session without a recognized session_start_source
+// whenever the pane is unanchored, generation-gated (after a previous agent
+// exited in the same pane), or awaiting process detection. Replacing an active
+// herdr:pi session requires "new", "resume", or "fork".
+function resolveStartSource(reason) {
+  const explicit = normalizeStartSource(reason);
+  const replacing =
+    Boolean(reportedSessionPath) && reportedSessionPath !== sessionPath;
+  if (replacing) {
+    if (explicit && REPLACEMENT_START_SOURCES.has(explicit)) return explicit;
+    if (
+      pendingSessionStartSource &&
+      REPLACEMENT_START_SOURCES.has(pendingSessionStartSource)
+    ) {
+      return pendingSessionStartSource;
+    }
+    return "new";
+  }
+  return explicit ?? pendingSessionStartSource ?? lastSessionStartSource ?? "startup";
+}
 
-  await deliver({
+function reportSession(reason) {
+  const fields = sessionFields();
+  if (Object.keys(fields).length === 0) {
+    const normalized = normalizeStartSource(reason);
+    if (normalized) pendingSessionStartSource = normalized;
+    return;
+  }
+
+  const startSource = resolveStartSource(reason);
+  pendingSessionStartSource = undefined;
+  reportedSessionPath = sessionPath;
+  lastSessionStartSource = startSource;
+
+  enqueue({
     id: requestId("session"),
     method: "pane.report_agent_session",
     params: {
@@ -96,14 +167,14 @@ async function reportSession(reason) {
       source: SOURCE,
       agent: AGENT,
       seq: nextSequence(),
-      session_start_source: reason,
+      session_start_source: startSource,
       ...fields,
     },
   });
 }
 
-async function reportState(state, message, seq) {
-  await deliver({
+function reportState(state, message) {
+  enqueue({
     id: requestId("state"),
     method: "pane.report_agent",
     params: {
@@ -112,32 +183,50 @@ async function reportState(state, message, seq) {
       agent: AGENT,
       state,
       message,
-      seq,
+      seq: nextSequence(),
       ...sessionFields(),
     },
   });
 }
 
+const pendingReports = [];
+const MAX_PENDING_REPORTS = 128;
 let sending = false;
-let pendingState;
 
-function enqueueState(state, message) {
-  pendingState = { state, message, seq: nextSequence() };
-  if (!sending) void flushStates();
+function enqueue(request) {
+  // These are transitions, not snapshots: coalescing queued states can erase
+  // working/blocked when a fast Pi turn completes before the socket responds.
+  // publish() already suppresses unchanged states. Preserve FIFO normally.
+  pendingReports.push(request);
+  if (pendingReports.length > MAX_PENDING_REPORTS) {
+    // A disconnected Herdr must not consume unbounded memory. Only under
+    // exceptional backpressure retain the newest session identity and the
+    // latest state *after* that session, so a recovered socket converges.
+    const session = pendingReports.findLast(
+      (item) => item.method === "pane.report_agent_session",
+    );
+    const state = pendingReports.findLast(
+      (item) => item.method === "pane.report_agent",
+    );
+    pendingReports.length = 0;
+    if (session) pendingReports.push(session);
+    if (state && (!session || state.params.seq > session.params.seq)) {
+      pendingReports.push(state);
+    }
+  }
+  if (!sending) void flushReports();
 }
 
-async function flushStates() {
+async function flushReports() {
   if (sending) return;
   sending = true;
   try {
-    while (pendingState) {
-      const report = pendingState;
-      pendingState = undefined;
-      await reportState(report.state, report.message, report.seq);
+    while (pendingReports.length > 0) {
+      await deliver(pendingReports.shift());
     }
   } finally {
     sending = false;
-    if (pendingState) void flushStates();
+    if (pendingReports.length > 0) void flushReports();
   }
 }
 
@@ -161,7 +250,7 @@ export default function installHerdrLifecycle(pi) {
     if (!force && next.state === lastState && next.message === lastMessage) return;
     lastState = next.state;
     lastMessage = next.message;
-    enqueueState(next.state, next.message);
+    reportState(next.state, next.message);
   }
 
   pi.events.on("herdr:blocked", (event) => {
@@ -177,13 +266,14 @@ export default function installHerdrLifecycle(pi) {
     publish();
   });
 
-  pi.on("session_start", async (event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     if (ctx?.hasUI !== true) return;
 
     rootInteractiveSession = true;
     refreshSession(ctx);
-    // Session identity must reach Herdr before state for /new, /resume, /fork, and /reload.
-    await reportSession(event?.reason);
+    reportSession(event?.reason);
+    blockerDepth = 0;
+    blockerLabel = undefined;
     agentWorking = ctx?.isIdle?.() === false;
     publish(true);
   });
@@ -192,7 +282,7 @@ export default function installHerdrLifecycle(pi) {
     if (!rootInteractiveSession) return;
 
     refreshSession(ctx);
-    void reportSession();
+    reportSession();
     agentWorking = true;
     publish();
   });

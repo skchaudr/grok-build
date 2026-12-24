@@ -821,14 +821,18 @@ impl AgentBuilder {
                     (&xai_grok_tools::implementations::grok_build::ReferenceToVideoTool).into(),
                 );
             }
+            #[cfg(feature = "stock-tool-dialects")]
             let has_write_tool = tool_config
                 .tools
                 .iter()
                 .any(|tc| tc.id.ends_with(":write") || tc.id.ends_with(":Write"));
+            #[cfg(feature = "stock-tool-dialects")]
             let known_kinds = tool_bridge_builder.known_tool_kinds();
+            #[cfg(feature = "stock-tool-dialects")]
             let has_edit_tool = tool_config.tools.iter().any(|tc| {
                 tc.kind.or_else(|| known_kinds.get(&tc.id).copied()) == Some(ToolKind::Edit)
             });
+            #[cfg(feature = "stock-tool-dialects")]
             if self.write_file_enabled && !has_write_tool && has_edit_tool {
                 tool_config
                     .tools

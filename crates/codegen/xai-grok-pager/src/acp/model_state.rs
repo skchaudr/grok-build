@@ -391,19 +391,29 @@ impl ModelState {
     }
 
     /// Cycle through the current model's advertised thinking levels.
+    ///
+    /// Walks weakest → strongest (none → … → xhigh) so Shift+Tab steps reasoning
+    /// intensity upward, regardless of the menu's strongest-first display order.
+    /// With no current effort the cycle starts at the weakest level.
     pub fn next_reasoning_effort(&self) -> Option<ReasoningEffort> {
-        let options = self.reasoning_effort_options();
+        let mut cycle = self.reasoning_effort_options();
+        cycle.sort_by(|a, b| a.value.cmp(&b.value));
         let next_index = self
             .reasoning_effort
-            .and_then(|current| options.iter().position(|option| option.value == current))
-            .map_or(0, |index| (index + 1) % options.len());
-        options.get(next_index).map(|option| option.value)
+            .and_then(|current| cycle.iter().position(|option| option.value == current))
+            .map_or(0, |index| (index + 1) % cycle.len());
+        cycle.get(next_index).map(|option| option.value)
     }
 
     /// Menu for a specific catalog model id (used by `/model`'s effort phase).
     /// `parse_reasoning_efforts_meta` returns `None` for absent, non-array, or
     /// present-but-unusable lists, so all of those fall back to the built-in menu
     /// exactly as the shell's session picker does.
+    ///
+    /// The menu is ordered strongest-first (highest effort at the top) regardless
+    /// of wire order, so the picker and error listings read highest → lowest.
+    /// ([`Self::next_reasoning_effort`]'s Shift+Tab cycle re-sorts to walk weakest
+    /// → strongest.)
     pub(crate) fn reasoning_effort_options_for(
         &self,
         id: &acp::ModelId,
@@ -414,7 +424,10 @@ impl ModelState {
         if !supports_reasoning_effort_meta(info.meta.as_ref()) {
             return Vec::new();
         }
-        parse_reasoning_efforts_meta(info.meta.as_ref()).unwrap_or_else(legacy_effort_options)
+        let mut options =
+            parse_reasoning_efforts_meta(info.meta.as_ref()).unwrap_or_else(legacy_effort_options);
+        options.sort_by(|a, b| b.value.cmp(&a.value));
+        options
     }
 
     /// The effort row the pickers highlight when the menu for `id` opens. `None` leaves the cursor on the first row.
@@ -1360,13 +1373,14 @@ mod tests {
             ],
         })));
         let opts = state.reasoning_effort_options();
-        let [first, second] = opts.as_slice() else {
-            panic!("expected 2 options, got {}", opts.len());
-        };
-        assert_eq!(first.label, "Balanced");
-        assert_eq!(first.value, ReasoningEffort::Medium);
-        assert_eq!(second.id, "deep");
-        assert_eq!(second.description.as_deref(), Some("Max"));
+        assert_eq!(opts.len(), 2);
+        // The menu is strongest-first even though the wire list is weakest-first.
+        assert_eq!(opts[0].id, "deep");
+        assert_eq!(opts[0].value, ReasoningEffort::Xhigh);
+        assert_eq!(opts[0].description.as_deref(), Some("Max"));
+        assert_eq!(opts[1].id, "balanced");
+        assert_eq!(opts[1].label, "Balanced");
+        assert_eq!(opts[1].value, ReasoningEffort::Medium);
     }
 
     #[test]
@@ -1380,7 +1394,11 @@ mod tests {
             ],
         })));
 
+        // Cycling walks weakest → strongest regardless of the menu's
+        // strongest-first display order.
         assert_eq!(state.next_reasoning_effort(), Some(ReasoningEffort::None));
+        state.reasoning_effort = Some(ReasoningEffort::None);
+        assert_eq!(state.next_reasoning_effort(), Some(ReasoningEffort::Low));
         state.reasoning_effort = Some(ReasoningEffort::Low);
         assert_eq!(state.next_reasoning_effort(), Some(ReasoningEffort::High));
         state.reasoning_effort = Some(ReasoningEffort::High);

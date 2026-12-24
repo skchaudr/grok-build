@@ -57,7 +57,7 @@ toml_edit = { workspace = true, features = ["serde"] }
 ansi-to-tui = { workspace = true }
 
 # PTY for ssh wrapper, e2e tests, and benchmarking.
-portable-pty = "0.9"
+portable-pty = { version = "0.9", optional = true }
 
 # Utilities
 anyhow = { workspace = true }
@@ -115,8 +115,10 @@ xai-grok-dashboard-store = { workspace = true }
 # backend instead, so cpal -> alsa-sys never reaches the static musl binary
 # (cpal is target-gated to non-Linux inside xai-grok-voice).
 xai-grok-voice = { path = "../xai-grok-voice", default-features = false, features = ["audio"] }
-xai-grok-login = { workspace = true }
+# Stock launch and login are gated by stock-agent.
+xai-grok-login = { workspace = true, optional = true }
 xai-grok-cloud-config = { workspace = true }
+xai-grok-shared = { workspace = true }
 xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
 # The status-line contract: the config the user writes and the payload the
 # agent sends. A leaf crate rather than the agent's, so the client reads it
@@ -133,12 +135,13 @@ xai-grok-telemetry = { workspace = true }
 xai-grok-otel = { workspace = true }
 xai-fast-worktree = { path = "../xai-fast-worktree", features = ["metadata"] }
 gethostname = { workspace = true, optional = true }
-backon = { workspace = true }
+backon = { workspace = true, optional = true }
 chrono = { workspace = true }
-flate2 = { workspace = true }
-tar = { workspace = true }
+flate2 = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
 xai-grok-tools = { workspace = true }
-xai-grok-agent = { workspace = true }
+# The agents configuration modal belongs to stock Grok, not the Pi runtime.
+xai-grok-agent = { workspace = true, optional = true }
 xai-grok-plugin-marketplace = { path = "../xai-grok-plugin-marketplace" }
 # Blocked-card copy: `hook_display_name` lives next to the hook-name grammar.
 xai-grok-hooks = { path = "../xai-grok-hooks" }
@@ -148,6 +151,9 @@ xai-grok-sandbox = { path = "../xai-grok-sandbox", default-features = false }
 
 # Base64 encoding for image data
 base64 = { workspace = true }
+
+# Program Resume Protocol (OSC 7577) authenticates its report with a plain SHA-256
+sha2 = { workspace = true }
 
 # Image decoding/resizing for clipboard image validation before send
 image = { workspace = true, features = ["png", "jpeg", "tiff", "gif", "webp"] }
@@ -179,7 +185,7 @@ parking_lot.workspace = true
 # libc: poll/read for non-blocking terminal reads in theme/osc11.rs.
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal"] }
-signal-hook = { workspace = true }
+signal-hook = { workspace = true, optional = true }
 libc = { workspace = true }
 
 # core-foundation: IOKit power assertions for sleep prevention (SleepInhibitor).
@@ -255,16 +261,40 @@ workspace = true
 default = [
     "jemalloc",
     "sandbox-enforce",
+    "stock-mcp",
+    "stock-agent",
     "xai-grok-shell/default",
     "xai-grok-update/default",
 ]
 default-bazel = [
+    "stock-mcp",
     "jemalloc",
     "sandbox-enforce",
     "test-support",
     "local-workspace",
+    "stock-agent",
     ]
+stock-mcp = [
+    "xai-grok-shell/stock-mcp",
+    "xai-grok-workspace/stock-mcp",
+    "xai-grok-update/stock-mcp",
+]
 local-workspace = ["xai-grok-shell/local-workspace"]
+# Stock Grok's in-process agent runtime and grok.com login flow: in-process
+# MvpAgent spawn (acp::spawn), leader bridge, headless CLI mode, the stock CLI
+# subcommands that talk to a live agent, the agents modal, and the voice
+# bearer bridge all compile out when this is off. Pi-only closures (grok-pi)
+# enable neither this feature nor the `xai-grok-login`/`xai-grok-agent` deps.
+stock-agent = [
+    "xai-grok-login",
+    "dep:xai-grok-agent",
+    "dep:portable-pty",
+    "dep:signal-hook",
+    "dep:backon",
+    "dep:flate2",
+    "dep:tar",
+    "xai-grok-shell/stock-agent",
+]
 # No-op on this crate: the actual `#[global_allocator]` (and the
 # `tikv-jemallocator` dep) live on the composition-root binary
 # `xai-grok-pager-bin`, which owns `main.rs`. Kept as an empty feature so the

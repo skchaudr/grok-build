@@ -1,35 +1,21 @@
 use anyhow::{Context, Result};
-use std::{
-    fs::File,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
-/// Materialized Remote TUI extension bundle. `_source_dir` must stay alive
-/// for the Pi process lifetime so relative imports between the TypeScript
-/// modules keep resolving.
+/// Cached extension source and the private transport directory for one launch.
 pub(super) struct RemoteTuiExtension {
-    _source_dir: TempDir,
     source_path: PathBuf,
+    transport_dir: TempDir,
 }
 
 impl RemoteTuiExtension {
     pub(super) fn source_path(&self) -> &Path {
         &self.source_path
     }
-}
 
-fn write_source_file(dir: &Path, name: &str, source: &str) -> Result<PathBuf> {
-    let path = dir.join(name);
-    let mut file = File::create(&path)
-        .with_context(|| format!("create Pi remote-tui extension module {name}"))?;
-    file.write_all(source.as_bytes())
-        .with_context(|| format!("write Pi remote-tui extension module {name}"))?;
-    file.flush()
-        .with_context(|| format!("flush Pi remote-tui extension module {name}"))?;
-    file.sync_all().ok();
-    Ok(path)
+    pub(super) fn meta_path(&self) -> PathBuf {
+        self.transport_dir.path().join("active.json")
+    }
 }
 
 /// Materialize the experimental Remote TUI probe as a standalone extension.
@@ -39,48 +25,54 @@ fn write_source_file(dir: &Path, name: &str, source: &str) -> Result<PathBuf> {
 /// transitive closure of `index.ts`'s relative imports (see AGENTS.md
 /// "Diagnosing Pi RPC bootstrap / extension failures").
 pub(super) fn write_remote_tui_extension() -> Result<RemoteTuiExtension> {
-    let source_dir = tempfile::Builder::new()
+    let root = super::tui_kit::materialize_cached_bundle(
+        "pi-grok-remote-tui",
+        &[
+            (
+                "index.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/index.ts"),
+            ),
+            (
+                "shared.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/shared.ts"),
+            ),
+            (
+                "env.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/env.ts"),
+            ),
+            (
+                "layout.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/layout.ts"),
+            ),
+            (
+                "transport.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/transport.ts"),
+            ),
+            (
+                "host.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/host.ts"),
+            ),
+            (
+                "demo.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/demo.ts"),
+            ),
+            (
+                "timeline.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/timeline.ts"),
+            ),
+            (
+                "timeline-format.ts",
+                include_str!("../../../../../../extensions/pi-grok-remote-tui/timeline-format.ts"),
+            ),
+        ],
+    )?;
+    let transport_dir = tempfile::Builder::new()
         .prefix("pi-grok-remote-tui-")
         .tempdir()
-        .context("create Pi remote-tui extension source directory")?;
-    let source_path = write_source_file(
-        source_dir.path(),
-        "index.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/index.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "shared.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/shared.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "env.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/env.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "layout.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/layout.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "transport.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/transport.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "host.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/host.ts"),
-    )?;
-    write_source_file(
-        source_dir.path(),
-        "demo.ts",
-        include_str!("../../../../../../extensions/pi-grok-remote-tui/demo.ts"),
-    )?;
+        .context("create Pi Remote TUI transport directory")?;
     Ok(RemoteTuiExtension {
-        _source_dir: source_dir,
-        source_path,
+        source_path: root.join("index.ts"),
+        transport_dir,
     })
 }
 
@@ -96,6 +88,8 @@ mod tests {
         transport: String,
         host: String,
         demo: String,
+        timeline: String,
+        timeline_format: String,
     }
 
     fn write_bundle() -> (RemoteTuiExtension, Bundle) {
@@ -112,12 +106,14 @@ mod tests {
             transport: read("transport.ts"),
             host: read("host.ts"),
             demo: read("demo.ts"),
+            timeline: read("timeline.ts"),
+            timeline_format: read("timeline-format.ts"),
         };
         (extension, bundle)
     }
 
     #[test]
-    fn remote_tui_extension_materializes_every_module_of_the_entry_closure() {
+    fn remote_tui_launches_share_the_complete_bundle_and_own_their_transport() {
         let (extension, bundle) = write_bundle();
         // Entry registers the session_start hook and /remote-tui command.
         assert!(bundle.index.contains("session_start"));
@@ -135,6 +131,11 @@ mod tests {
         assert!(bundle.layout.contains("from \"./shared.ts\""));
         assert!(bundle.transport.contains("from \"./shared.ts\""));
         assert!(bundle.demo.contains("from \"./shared.ts\""));
+        assert!(bundle.index.contains("from \"./timeline.ts\""));
+        assert!(bundle.timeline.contains("from \"./host.ts\""));
+        assert!(bundle.timeline.contains("timeline-config"));
+        assert!(bundle.timeline.contains("from \"./timeline-format.ts\""));
+        assert!(bundle.timeline_format.contains("registerTimelineRenderer"));
         // Per-module load-bearing symbols.
         assert!(bundle.shared.contains("__pi_grok_remote_tui_layout__"));
         assert!(bundle.env.contains("PI_GROK_REMOTE_TUI"));
@@ -156,5 +157,15 @@ mod tests {
                 .and_then(|value| value.to_str()),
             Some("ts")
         );
+        let second = write_remote_tui_extension().unwrap();
+        assert_eq!(extension.source_path(), second.source_path());
+        let first_meta = extension.meta_path();
+        let second_meta = second.meta_path();
+        assert_ne!(first_meta, second_meta);
+        std::fs::write(&first_meta, b"first").unwrap();
+        std::fs::write(&second_meta, b"second").unwrap();
+        drop(extension);
+        assert!(!first_meta.exists());
+        assert_eq!(std::fs::read(second_meta).unwrap().as_slice(), b"second");
     }
 }

@@ -2,6 +2,20 @@ use super::*;
 
 impl PiAgent {
     pub(super) async fn send_update(&self, update: acp::SessionUpdate) {
+        // Non-output updates (catalog/config/session-info refreshes, user echoes,
+        // and empty context-usage placeholder chunks) are not LLM stream traffic;
+        // stamping streamStartMs on them would cause Pager's tracker to pre-create
+        // a phantom "Thinking…" block.
+        let stamp_stream_meta = match &update {
+            acp::SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
+                acp::ContentBlock::Text(text) => !text.text.is_empty(),
+                _ => true,
+            },
+            acp::SessionUpdate::AgentThoughtChunk(_)
+            | acp::SessionUpdate::ToolCall(_)
+            | acp::SessionUpdate::ToolCallUpdate(_) => true,
+            _ => false,
+        };
         let mut notification = acp::SessionNotification::new(self.session_id(), update);
         // Stamp the same live timing fields stock Grok shell puts on every
         // SessionNotification. Without streamStartMs the pager never pre-creates
@@ -12,17 +26,19 @@ impl PiAgent {
             if let Some(tokens) = state.last_context_tokens {
                 meta.insert("totalTokens".into(), json!(tokens));
             }
-            if let Some(ms) = state.turn_start_ms {
-                meta.insert("turnStartMs".into(), json!(ms));
-            }
-            if let Some(ms) = state.stream_start_ms {
-                meta.insert("streamStartMs".into(), json!(ms));
-            }
-            // Same pin stock Grok shell puts on every live notification.
-            // Without promptId the pager can still render when current_prompt_id
-            // is set locally, but turn-status / gate adoption stay incomplete.
-            if let Some(pid) = state.live_prompt_id.as_ref() {
-                meta.insert("promptId".into(), json!(pid));
+            if stamp_stream_meta {
+                if let Some(ms) = state.turn_start_ms {
+                    meta.insert("turnStartMs".into(), json!(ms));
+                }
+                if let Some(ms) = state.stream_start_ms {
+                    meta.insert("streamStartMs".into(), json!(ms));
+                }
+                // Same pin stock Grok shell puts on every live notification.
+                // Without promptId the pager can still render when current_prompt_id
+                // is set locally, but turn-status / gate adoption stay incomplete.
+                if let Some(pid) = state.live_prompt_id.as_ref() {
+                    meta.insert("promptId".into(), json!(pid));
+                }
             }
         }
         meta.insert("agentTimestampMs".into(), json!(utc_now_ms()));
@@ -238,7 +254,18 @@ impl PiAgent {
         self.state.borrow_mut().last_context_tokens = Some(tokens);
     }
 
-    pub(super) async fn send_ext_notification(&self, method: &str, params: Value) {
+    pub(super) async fn send_ext_notification(&self, method: &str, mut params: Value) {
+        if method.starts_with("pi/ui/")
+            && let Some(params) = params.as_object_mut()
+        {
+            let state = self.state.borrow();
+            if state.session_paths.contains_key(&state.acp_session_id)
+                && !params.contains_key("sessionId")
+                && !params.contains_key("session_id")
+            {
+                params.insert("sessionId".into(), Value::String(state.acp_session_id.clone()));
+            }
+        }
         let Ok(raw) = serde_json::value::to_raw_value(&params) else {
             return;
         };

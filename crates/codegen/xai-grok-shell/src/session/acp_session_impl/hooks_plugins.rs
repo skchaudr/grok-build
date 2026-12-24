@@ -945,6 +945,7 @@ impl SessionActor {
         // Always re-merge plugin-contributed MCP servers and apply them via an order-insensitive diff.
         // Unchanged servers stay connected; only added, changed, or removed ones are re-initialized.
         // The order-sensitive `update_configs` would tear everything down instead, because merge order is non-deterministic.
+        #[cfg(feature = "stock-mcp")]
         let t_mcp = std::time::Instant::now();
         let client_seed = self.initial_client_mcp_servers.borrow().clone();
         let new_mcp_servers = crate::session::agent_mcp::rematerialize_with_agent_overlay(
@@ -957,12 +958,14 @@ impl SessionActor {
                 definition: self.agent.borrow().definition(),
             },
         );
+        #[cfg(feature = "stock-mcp")]
         let (mcp_change, dispatch_event_tx) = {
             let mut mcp_state = self.mcp_state.lock().await;
             let change = self.update_mcp_configs(&mut mcp_state, new_mcp_servers);
             let tx = mcp_state.client_event_tx();
             (change, tx)
         };
+        #[cfg(feature = "stock-mcp")]
         let mcp_changed = if let Some(change) = mcp_change {
             self.apply_mcp_config_diff(&change.diff, dispatch_event_tx);
             self.start_mcp_servers_after_config_change(change).await;
@@ -970,7 +973,10 @@ impl SessionActor {
         } else {
             false
         };
+        #[cfg(not(feature = "stock-mcp"))]
+        let mcp_changed = false;
 
+        #[cfg(feature = "stock-mcp")]
         xai_grok_telemetry::unified_log::info(
             "reload_plugins_impl: MCP done",
             Some(sid),
