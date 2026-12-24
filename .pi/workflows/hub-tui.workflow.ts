@@ -6,11 +6,11 @@ import path from "node:path";
 import { action, agent, assistantMessage, choice, compute, defineHumanChoices, defineWorkflow, humanDecision, humanDecisionEdge, idempotentEffect, manualEffect, type WorkflowNodeContext } from "@osolmaz/pi-workflows";
 
 /**
- *   prune             Sonnet deletes the tests that only pin wording or layout, before anything is built
+ *   prune             Sonnet deletes the tests that only pin wording or layout, then the tests that are left must pass
  * For each slice in turn (home, workflow, run, runs):
  *   scout             Sonnet picks the code the builder needs, and how abtop does it
  *   build             Fable, no tools, writes the slice as its reply; press M to watch
- *   place             puts it in the checkout, so the next scout reads it
+ *   place             puts it in the checkout, so the next scout reads it; a reply that is cut off or does not fit is written again
  * Then once for all of it:
  *   integrate  work   Sonnet connects the slices and makes them compile; a missing or wrong screen it sends back to scout and build
  *   test              the tests, then the release build; all failures go to integrate together
@@ -23,6 +23,7 @@ const DATA = path.join(homedir(), ".pi/agent/workflows/hub-tui");
 const ABTOP = path.join(DATA, "abtop");
 const REX_SESSION = "4612c3";
 const TRIES = 3;
+const MAX_CODE = 400_000;
 const CHECK = "cargo check --release -p xai-grok-pager -p xai-grok-pager-bin --tests";
 const TESTS = [
   "cargo test --release -p xai-grok-pager --lib --no-fail-fast -- views::workflow_ views::action_menu views::acpx_modal app::dispatch::tests::modes shift_tab_cycle_thinking_tests external_ctrl_o_defaults_to_write_edit",
@@ -44,6 +45,8 @@ const SLICES: Slice[] = [
       remembered: "After quitting and starting again, the same panels are on.",
       library: "Started from the home folder, every repository's workflows are listed without a function key, and watch-slice or any other workflow that has run does not say never run.",
       check: "The check panel says where the workflow asks first, what it changes, its retries and what is untested, never just 'no blockers'.",
+      models: "The models and harnesses panel shows the harness and model of each step of the live or latest run.",
+      menu: "g opens one menu of actions, on every screen, and nothing in it is only a way to scroll.",
     },
   },
   {
@@ -60,6 +63,7 @@ const SLICES: Slice[] = [
       bash: "Switching a step's Bash through all its settings comes back to the limits it had, such as rg.",
       prompt: "A prompt built by code opens for editing, and the change is saved in the file.",
       inputs: "Running a workflow that needs inputs asks for them first, and Esc goes back without starting it.",
+      one_screen: "Enter on a workflow opens this screen from Home and from the library, and the old preview is gone.",
     },
   },
   {
@@ -68,7 +72,7 @@ const SLICES: Slice[] = [
     result:
       "One run screen for live and finished runs, wherever it is opened from. Panels, switched the same way as on Home: graph, steps, the selected step's text, details. Enter on a running step shows its text arriving, gg and G move and G follows, and tool calls show as used of allowed when there is a limit.",
     points: {
-      open: "Enter on a run opens the run screen, and Esc returns to the same row.",
+      open: "Enter on a run opens the run screen, and Esc returns to the same row. The hub's old live run screen never appears.",
       running: "Enter on a running step shows what it is doing now. This workflow is running, so use it.",
       run_toggle: "Its panels switch with the number keys and the c popup, as on Home.",
       follow: "In the full-screen text view gg goes to the top, and G to the end.",
@@ -82,6 +86,8 @@ const SLICES: Slice[] = [
     points: {
       all_runs: "All runs opens from Home without a function key, one line per run, and its filters are in the popup.",
       inspector: "The inspector shows a finished step's output, prompt and response.",
+      sessions: "Sessions opens from the same places as all runs, with the same look and keys.",
+      help: "? shows the keys of the screen it was opened on, and no others.",
       calm: "Beside abtop, all four main screens read as the same kind of program: nothing cramped, cut off, drawn twice or left empty.",
     },
   },
@@ -102,6 +108,7 @@ const fail = (message: string): never => {
 const at = (rel: string) => path.join(process.cwd(), rel);
 const read = (rel: string) => fs.readFileSync(at(rel), "utf8");
 const real = (file: string) => (file.startsWith("abtop/") ? path.join(ABTOP, file.slice(6)) : at(file));
+const code = (r: Region) => fs.readFileSync(real(r.file), "utf8").split("\n").slice(r.from - 1, r.to).join("\n");
 const git = (args: string[], input?: string) => {
   const r = spawnSync("git", args, { cwd: process.cwd(), input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return r.status === 0 ? r.stdout.trim() : fail(`git ${args[0]} failed: ${r.stderr}`);
@@ -116,10 +123,10 @@ const why = (ctx: Ctx) => (ctx.outputs.next as Next).queue[0]?.why ?? "";
 const sliceOf = (point: string) => (SLICES.find((s) => point in s.points) as Slice).id;
 const lastOf = (ctx: Ctx, ...ids: string[]) => (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId).filter((id) => ids.includes(id)).at(-1);
 const request = () => `${read("docs/hub-panels.md")}\n\n${read("docs/workflow-bench-screens.md")}`;
-/** Failures of a step since Sab was last asked. */
+/** Failures of a step in a row, since Sab was last asked. */
 const failures = (ctx: Ctx, id: string) => {
   const steps = ctx.state.steps as { nodeId: string; output?: unknown }[];
-  return steps.slice(steps.map((s) => s.nodeId).lastIndexOf("ask") + 1).filter((s) => s.nodeId === id && isRecord(s.output) && s.output.route !== "ok").length;
+  return steps.slice(steps.map((s) => s.nodeId).lastIndexOf("ask") + 1).filter((s) => s.nodeId === id && isRecord(s.output)).reduce((n, s) => ((s.output as Dict).route === "ok" ? 0 : n + 1), 0);
 };
 
 function run(line: string, signal: AbortSignal) {
@@ -175,15 +182,16 @@ export default defineWorkflow({
     prune: agent({
       agent: "claude",
       model: "sonnet",
-      allowedTools: ["Read", "Edit", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)"],
-      timeoutMs: 45 * 60_000,
+      allowedTools: ["Read", "Edit", "Bash(rg:*)", "Bash(rm crates/:*)", "Bash(git diff:*)", "Bash(cargo test:*)"],
+      timeoutMs: 60 * 60_000,
       prompt: () =>
         [
           "Every workflow screen of the grok-build pager is about to be redesigned. Delete the tests that would fail only because a screen looks different.",
           "Look in crates/codegen/xai-grok-pager/src/views/: workflow_*.rs, action_menu.rs, acpx_modal.rs and acpx_modal/, and in app/dispatch/tests/modes.rs.",
           "- Delete: tests of wording, footers, colors, column positions, which letter does what, and screen snapshots, with their .snap files and helpers nothing else uses.",
           "- Keep: tests of what must still be true after the redesign, such as an edit reaching the file, a run starting with its inputs, an answer reaching the right question, Esc not losing work, and drawing at tiny sizes without a panic. If one of these also pins wording or a key, delete only that line.",
-          "Change no code outside tests. Do not compile.",
+          "Change no code outside tests. Make every deletion first, then run these two, each with a 10 minute timeout, and fix what fails until both pass:",
+          ...TESTS,
         ].join("\n"),
       expectedOutput: '{ "deleted": 0, "kept": 0, "unsure": ["test you were unsure about, and what you did"] }',
       validate: (o) => (isRecord(o) && Number.isInteger(o.deleted) && Number.isInteger(o.kept) && Array.isArray(o.unsure) ? { deleted: o.deleted, kept: o.kept, unsure: o.unsure.map(String) } : fail("submit { deleted, kept, unsure }")),
@@ -241,9 +249,13 @@ export default defineWorkflow({
         if (!isRecord(o) || !text(o.notes) || !Array.isArray(o.regions) || o.regions.length === 0) return fail("submit { regions, notes }");
         const regions = o.regions.map((r: unknown): Region => {
           if (!isRecord(r) || !text(r.file) || !Number.isInteger(r.from) || !Number.isInteger(r.to)) return fail("each region is { file, from, to }");
-          if (r.file.includes("..") || !/^(crates|abtop|docs)\//.test(r.file) || !fs.existsSync(real(r.file))) return fail(`no such file: ${r.file}`);
+          if (r.file.includes("..") || !/^(crates|abtop|docs)\//.test(r.file) || !fs.statSync(real(r.file), { throwIfNoEntry: false })?.isFile()) return fail(`not a file: ${r.file}`);
+          const lines = fs.readFileSync(real(r.file), "utf8").split("\n").length;
+          if ((r.from as number) < 1 || (r.to as number) < (r.from as number) || (r.to as number) > lines) return fail(`${r.file} has lines 1 to ${lines}, not ${r.from} to ${r.to}`);
           return { file: r.file, from: r.from as number, to: r.to as number };
         });
+        const size = regions.reduce((n, x) => n + code(x).length, 0);
+        if (size > MAX_CODE) return fail(`the picked code is ${size} characters and the builder gets at most ${MAX_CODE}; pick functions, not whole files`);
         return { regions, notes: o.notes };
       },
     }),
@@ -267,11 +279,12 @@ export default defineWorkflow({
           request(),
           "",
           ...(why(ctx) ? ["# It was built once. Change what is there so that this is right", why(ctx), ""] : []),
+          ...(lastOf(ctx, "scout", "place") === "place" ? [`# Your last reply could not be used: ${(ctx.outputs.place as { problem: string }).problem}. Write the whole reply again`, ""] : []),
           "# Scout's notes",
           notes,
           "",
           "# Current code",
-          ...regions.map((r) => `## ${r.file} lines ${r.from}-${r.to}\n${fs.readFileSync(real(r.file), "utf8").split("\n").slice(r.from - 1, r.to).join("\n")}`),
+          ...regions.map((r) => `## ${r.file} lines ${r.from}-${r.to}\n${code(r)}`),
           "",
           "# How to answer",
           "Write the complete change: code, wiring, updated tests, and tests for what is new. Put new screens in new files where you can. Tests check what a person can do, not the exact wording on the screen.",
@@ -303,7 +316,14 @@ export default defineWorkflow({
         const earlier = (ctx.outputs.place as { slices: Dict[] } | undefined)?.slices ?? [];
         const placed = new Set<string>();
         const missed: string[] = [];
-        for (const m of reply.matchAll(/^@@@ (NEW|EDIT) (\S+)[^\n]*\n([\s\S]*?)^@@@ END[^\n]*$/gm)) {
+        const blocks = [...reply.matchAll(/^@@@ (NEW|EDIT) (\S+)[^\n]*\n([\s\S]*?)^@@@ END[^\n]*$/gm)];
+        const opened = [...reply.matchAll(/^@@@ (NEW|EDIT) /gm)].length;
+        const again = lastOf(ctx, "scout", "place") !== "place";
+        const cut = opened > blocks.length;
+        // A cut-off reply is not placed at all, so the second try starts from the code Fable was shown.
+        if (again && cut) return { route: "build", problem: "it stopped before the last @@@ END", slices: earlier };
+        if (cut) missed.push("the reply stopped before its last @@@ END; see the end of the reply");
+        for (const m of blocks) {
           const [, kind, file, body] = m as unknown as [string, string, string, string];
           if (!file.startsWith("crates/") || file.includes("..")) {
             missed.push(`${file}: outside crates/`);
@@ -322,10 +342,14 @@ export default defineWorkflow({
           if (i >= 0 && now.indexOf(find, i + 1) < 0) {
             fs.writeFileSync(at(file), now.slice(0, i) + replace + now.slice(i + find.length));
             placed.add(file);
-          } else if (!(replace && now.includes(replace))) missed.push(`${file}: ${find.trim().split("\n")[0] ?? "no FIND text"}`);
+          } else if (replace && now.includes(replace)) placed.add(file);
+          else missed.push(`${file}: ${find.trim().split("\n")[0] ?? "no FIND text"}`);
         }
-        if (placed.size === 0) missed.push("nothing in this reply could be placed");
-        return { slices: [...earlier.filter((x) => x.id !== s.id), { id: s.id, reply: saved, files: [...placed], missed }] };
+        if (placed.size === 0) {
+          if (again) return { route: "build", problem: `none of it fit the code (${missed.join("; ") || "no @@@ blocks"})`, slices: earlier };
+          missed.push("nothing in this reply could be placed");
+        }
+        return { route: "next", problem: "", slices: [...earlier.filter((x) => x.id !== s.id), { id: s.id, reply: saved, files: [...placed], missed }] };
       },
     }),
 
@@ -341,7 +365,7 @@ export default defineWorkflow({
         const again = ["Fix all of it before you submit: every test and build after this costs minutes. Find the cause before you edit; do not guess.", `Then \`${CHECK}\` until it has no errors, and submit.`];
         if (rebuilt) {
           const fixes = last === "review" ? (ctx.outputs.review as { points: Point[] }).points.filter((p) => p.kind === "fix") : [];
-          return ["Fable rebuilt these slices, and they are in the checkout. Connect them again. `missed` are edits that did not fit; the full text is in `reply`.", JSON.stringify((ctx.outputs.place as { slices: Dict[] }).slices, null, 1), ...(fixes.length ? ["Fix these too:", JSON.stringify(fixes, null, 1)] : []), "", ...again].join("\n");
+          return ["Fable rebuilt these slices, and they are in the checkout. Connect them again. `missed` are edits that did not fit; the full text is in `reply`.", JSON.stringify((ctx.outputs.place as { slices: Dict[] }).slices, null, 1), ...(fixes.length ? ["Fix these too:", JSON.stringify(fixes, null, 1)] : []), ...(last === "test" ? ["The last test run failed with this, before the rebuild:", (ctx.outputs.test as { trouble: string }).trouble] : []), "", ...again].join("\n");
         }
         if (last === "test") return ["The tests or the build failed. This is everything that failed:", (ctx.outputs.test as { trouble: string }).trouble, "", ...again].join("\n");
         if (last === "review") return ["A reviewer used the program. These do not work yet:", JSON.stringify((ctx.outputs.review as { points: Point[] }).points.filter((p) => p.kind === "fix"), null, 1), "", ...again].join("\n");
@@ -369,8 +393,9 @@ export default defineWorkflow({
       validate: (o, ctx) => {
         if (!isRecord(o) || !text(o.changed) || !Array.isArray(o.rebuild)) return fail("submit { changed, rebuild }");
         const rebuild = o.rebuild.map((x: unknown): Rebuild => (isRecord(x) && text(x.why) && SLICES.some((s) => s.id === x.slice) ? { slice: x.slice as string, why: x.why } : fail("each rebuild is { slice, why }")));
-        const sent = (ctx.state.steps as { nodeId: string; output?: unknown }[]).filter((s) => s.nodeId === "integrate" && isRecord(s.output) && s.output.route === "next").length;
-        // Twice at most, then the reviewer decides on the real screen.
+        const steps = ctx.state.steps as { nodeId: string; output?: unknown }[];
+        const sent = steps.slice(Math.max(...["ask", "review"].map((id) => steps.map((s) => s.nodeId).lastIndexOf(id))) + 1).filter((s) => s.nodeId === "integrate" && isRecord(s.output) && s.output.route === "next").length;
+        // Twice at most between reviews, then the reviewer decides on the real screen.
         return { route: rebuild.length && sent < 2 ? "next" : "test", changed: o.changed, rebuild };
       },
     }),
@@ -411,6 +436,7 @@ export default defineWorkflow({
           `- The new build: \`rex window new hub-review -s ${REX_SESSION} --focus=false --keep-open -c ~ --interactive -- env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")} ${homedir()}/.grok-hub/scripts/hub/gb acpx\``,
           `- abtop: \`rex window new abtop-review -s ${REX_SESSION} --focus=false --keep-open -- ssh -t sab-air /opt/homebrew/bin/abtop\``,
           "- Type text with `rex send -b <block>`, keys with `rex send-key -b <block>`, and read the screen with `rex capture -b <block>`. Check what has focus before you type letters.",
+          `- If Rex session ${REX_SESSION} is gone, use another one from \`rex ls\`.`,
           "- Close both windows when you are done. Do not start, stop or answer any workflow run, and do not edit the program.",
           "",
           "# Try each of these",
@@ -488,7 +514,7 @@ export default defineWorkflow({
     { from: "next", switch: { on: "$.route", cases: { scout: "scout", integrate: "integrate" } } },
     { from: "scout", to: "build" },
     { from: "build", to: "place" },
-    { from: "place", to: "next" },
+    { from: "place", switch: { on: "$.route", cases: { next: "next", build: "build" } } },
     { from: "integrate", switch: { on: "$.route", cases: { test: "test", next: "next" } } },
     { from: "test", switch: { on: "$.route", cases: { ok: "review", integrate: "integrate", ask: "ask" } } },
     { from: "review", switch: { on: "$.route", cases: { ok: "land", integrate: "integrate", next: "next", ask: "ask" } } },

@@ -40,7 +40,7 @@ The panels are the screen. Each stands on its own, and those that are on share t
 ```
 
 - `c` opens this popup. The number keys switch a panel without it.
-- `g` keeps the actions: run, edit steps, new, filter, chat. Edit steps opens the step editor, which Enter did before.
+- `g` keeps the actions: run, new, filter, chat. Enter on a workflow opens its one screen, where its steps are read and edited. Enter on a run opens the run screen.
 - What is on, and the theme, are remembered for the next start.
 - Data comes from what the hub already loads. `pi-workflows check <file> --cwd <dir> --json` runs off the render path and is kept until the file changes.
 
@@ -53,5 +53,5 @@ Sab, 2026-12-22: "why would we possibly want to run it as two workflows if we ar
 3. Duplicate drafts a request for an agent. It should copy the file under a new name.
 4. A new workflow cannot be renamed.
 5. Run view: Enter does nothing on a running step.
-6. Three tests were failing when the Tab change landed (`d2e36f25`): two in `shift_tab_cycle_thinking_tests`, and `external_ctrl_o_defaults_to_write_edit`.
+6. Done already: three tests were failing when the Tab change landed (`d2e36f25`): two in `shift_tab_cycle_thinking_tests`, and `external_ctrl_o_defaults_to_write_edit`.
 7. Home listed one workflow, because it reads only the folder it is started in and a global folder that holds `loop`. List the workflows of every repository in ~/repos, wherever it is started. Sab, 2026-12-24: "the home screen was so bad, literally only one workflow showed, I do not use the function keys often so F4 to find all took way too long"

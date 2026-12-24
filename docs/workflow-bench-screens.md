@@ -14,21 +14,11 @@ Approved by Sab on 2026-12-22. Where this differs from `workflow-bench-plan.md`,
 
 ## Home
 
-What `grok acpx` opens on. One list.
-
-```
- Workflows
-
- ▸ message-viewer-return       never run
-   traces-views-full           passed    Dec 10
-   beta8-merge                 stopped   Nov 23
-   run-slices                  never run
-
-
- ↵ open   n new   / filter   ? help
-```
+The panels in `hub-panels.md`. They replace the single list drawn here on 2026-12-22.
 
 ## Bench
+
+The one screen for a workflow, opened by Enter on it. It is made of panels, switched as on Home. Steps, and the selected step's prompt and settings, start on; recent runs start off. The drawings show the steps panel alone.
 
 An existing workflow opens on its steps, in order. `n` opens the same screen with no steps.
 
@@ -75,4 +65,4 @@ Enter on a step opens the settings popup over the list, in the manner of abtop's
 
 ## acpx modal
 
-Same approach: keep what works, and move what crowds the screen behind a toggle, a filter or a popup.
+The screens for a run, all runs, sessions and the inspector. Panels as on Home: keep what works, and move what crowds the screen behind a toggle, a filter or a popup.
