@@ -85,7 +85,9 @@ const isRecord = (v: unknown): v is Dict => typeof v === "object" && v !== null 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((s) => s.trim() !== "") : []);
 const at = (rel: string) => path.join(process.cwd(), rel);
-const sliceDir = (ctx: Ctx) => path.join(DATA, "runs", ctx.state.runId);
+/** Input `{ "continueRun": "<run id>" }` carries on after a run that stopped: its comparison and finished slices are reused. */
+const continued = (ctx: Ctx) => (isRecord(ctx.input) && nonEmpty(ctx.input.continueRun) ? path.basename(ctx.input.continueRun) : undefined);
+const sliceDir = (ctx: Ctx) => path.join(DATA, "runs", continued(ctx) ?? ctx.state.runId);
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -127,7 +129,7 @@ type Compared = { differences: Difference[]; broken: string[]; notes: string[] }
 /** A slice's instructions, with the comparison's findings added to the one that builds them. */
 function briefOf(slice: Slice, ctx: Ctx) {
   if (slice.id !== "parity") return slice.brief;
-  const found = ctx.outputs.compare as Compared;
+  const found = JSON.parse(fs.readFileSync(path.join(sliceDir(ctx), "compare.json"), "utf8")) as Compared;
   return [
     ...slice.brief,
     ...found.differences.map((d) => `- ${d.area}: they ${d.theirs}. The fork: ${d.ours}`),
@@ -143,8 +145,18 @@ const compileTrouble = (out: string) => {
   return (i >= 0 ? out.slice(i) : out.slice(-10_000)).slice(0, 24_000);
 };
 
-/** Tells the hub about an agent this step started, so its transcript can be opened from there. Never stops the work. */
-function agentPublisher(ctx: WorkflowActionContext, slice: Slice, sessionId: string) {
+type Publish = (update: Parameters<WorkflowActionContext["publishUpdate"]>[0]) => void;
+/** Sends updates one at a time. The step must await `drain` before it returns: an update still in flight when a step ends fails the whole run. */
+function updateQueue(ctx: WorkflowActionContext) {
+  let last: Promise<unknown> = Promise.resolve();
+  const publish: Publish = (update) => {
+    last = last.then(() => ctx.publishUpdate(update)).catch(() => undefined);
+  };
+  return { publish, drain: () => last };
+}
+
+/** Tells the hub about an agent this step started, so its transcript can be opened from there. */
+function agentPublisher(publish: Publish, slice: Slice, sessionId: string) {
   const cwd = fs.realpathSync(process.cwd());
   const transcript = path.join(homedir(), ".claude/projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
   let line = "starting";
@@ -152,7 +164,7 @@ function agentPublisher(ctx: WorkflowActionContext, slice: Slice, sessionId: str
   const send = (status: "running" | "completed" | "failed") => {
     sentAt = Date.now();
     const data = { schema: "pi-workflows.agent-session.v1", label: slice.title, source: "claude", sessionId, cwd, transcript, status, line };
-    void ctx.publishUpdate({ type: "agent-session", key: slice.id, data }).catch(() => {});
+    publish({ type: "agent-session", key: slice.id, data });
   };
   return {
     start: () => send("running"),
@@ -165,11 +177,20 @@ function agentPublisher(ctx: WorkflowActionContext, slice: Slice, sessionId: str
 }
 
 /** One Opus agent writing one slice in this checkout. Its full log is <id>.jsonl and its report is <id>.md. */
-async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionContext) {
+async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionContext, publish: Publish) {
   const dir = sliceDir(ctx);
   const signal = ctx.signal;
   const report = path.join(dir, `${slice.id}.md`);
-  if (fs.existsSync(report)) return { id: slice.id, ok: true, report: fs.readFileSync(report, "utf8") };
+  const sessionFile = path.join(dir, `${slice.id}.session`);
+  if (fs.existsSync(report)) {
+    const text = fs.readFileSync(report, "utf8");
+    if (fs.existsSync(sessionFile)) {
+      const done = agentPublisher(publish, slice, fs.readFileSync(sessionFile, "utf8").trim());
+      done.say(text);
+      done.end(true);
+    }
+    return { id: slice.id, ok: true, report: text };
+  }
   const prompt = [
     `Write one part of an upgrade to the Grok fork, a Rust ratatui program, in this checkout: ${slice.title}.`,
     "",
@@ -205,7 +226,8 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
     "Bash(git restore:*)", "Bash(git reset:*)", "Bash(git clean:*)",
   ];
   const sessionId = randomUUID();
-  const hub = agentPublisher(ctx, slice, sessionId);
+  fs.writeFileSync(sessionFile, sessionId);
+  const hub = agentPublisher(publish, slice, sessionId);
   const args = [
     "-p", "--model", "opus", "--session-id", sessionId, "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
     "--add-dir", DATA,
@@ -291,6 +313,10 @@ export default defineWorkflow({
       statusDetail: "Clean tree, latest main, Gortex briefings",
       timeoutMs: 10 * 60_000,
       run: (ctx) => {
+        if (continued(ctx)) {
+          if (!fs.existsSync(path.join(sliceDir(ctx), "compare.json"))) fail(`no comparison saved in ${sliceDir(ctx)}`);
+          return { route: "write", briefings: {}, baseHead: gitOk(["rev-parse", "HEAD"]) };
+        }
         const dirty = gitOk(["status", "--porcelain"]);
         if (dirty) fail(`the checkout must be clean before several agents write in it:\n${dirty}`);
         gitOk(["pull", "--ff-only", "origin", "main"]);
@@ -301,7 +327,7 @@ export default defineWorkflow({
           if (!r.ok) fail(`gortex gave no briefing for ${s.id}: ${(r.stderr || r.stdout).slice(-600)}`);
           briefings[s.id] = r.stdout.slice(0, 28_000);
         }
-        return { briefings, baseHead: gitOk(["rev-parse", "HEAD"]) };
+        return { route: "compare", briefings, baseHead: gitOk(["rev-parse", "HEAD"]) };
       },
     }),
 
@@ -315,10 +341,10 @@ export default defineWorkflow({
           "Use three terminal programs side by side: native Grok, Codex and our Grok fork. Find what the fork lacks or does worse. Do not edit files, and do not start or stop workflow runs.",
           "",
           "# Open them",
-          "Open every window with `--focus=false --keep-open`, in a Rex session from `rex ls`, and close yours when you are done. Use `rex send-key`, `rex send` and `rex capture`. Make the windows about the same size.",
-          "- Native Grok: `rex window new cmp-native -s <session> --focus=false --keep-open -- ssh -t sab-air 'cd /tmp && exec .grok/bin/grok'` (use the full path under the home folder if that does not start).",
+          "Make your own Rex session first, `rex session new fork-compare -c /tmp`, and open every window there with `-s fork-compare --focus=false --keep-open`. Open none in any other session. When you are done, `rex session kill fork-compare`. Use `rex send-key`, `rex send` and `rex capture`. Make the windows about the same size.",
+          "- Native Grok: `rex window new cmp-native -s fork-compare --focus=false --keep-open -- ssh -t sab-air 'cd /tmp && exec .grok/bin/grok'` (use the full path under the home folder if that does not start).",
           "- Codex: the same way, with `.local/bin/codex`.",
-          `- Our fork, already installed: \`rex window new cmp-fork -s <session> --focus=false --keep-open -c /tmp --interactive -- ${homedir()}/.grok-hub/scripts/hub/gb claude\`. \`gb pi\` and \`gb fork\` open it with Pi and with Grok's own agent.`,
+          `- Our fork, already installed: \`rex window new cmp-fork -s fork-compare --focus=false --keep-open -c /tmp --interactive -- ${homedir()}/.grok-hub/scripts/hub/gb claude\`. \`gb pi\` and \`gb fork\` open it with Pi and with Grok's own agent.`,
           "Start a new session in each, in /tmp. There you may send short, harmless messages: a 40-line list, or one subagent that counts the files in /tmp slowly. Send nothing in a session that was there before you, and change no settings.",
           "",
           "# Compare only these",
@@ -356,7 +382,10 @@ export default defineWorkflow({
       timeoutMs: null,
       run: async (ctx) => {
         const { briefings } = ctx.outputs.prefetch as { briefings: Record<string, string> };
-        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx)));
+        if (!continued(ctx)) fs.writeFileSync(path.join(sliceDir(ctx), "compare.json"), JSON.stringify(ctx.outputs.compare, null, 2));
+        const updates = updateQueue(ctx);
+        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx, updates.publish)));
+        await updates.drain();
         ctx.signal.throwIfAborted();
         if (!parts.some((p) => p.ok)) fail(`no slice finished:\n${parts.map((p) => `${p.id}: ${p.report}`).join("\n").slice(-4000)}`);
         return { parts };
@@ -447,8 +476,8 @@ export default defineWorkflow({
           ...SLICES.flatMap((s) => [`## ${s.title}`, ...briefOf(s, ctx)]),
           "",
           "# How to look",
-          "Open every window with `--focus=false`, in a Rex session from `rex ls`, and close it when you are done. Use `rex send-key`, `rex send` and `rex capture`.",
-          `- The new build: \`rex window new fork-upgrade-review -s <session> --focus=false --keep-open -c /tmp --interactive -- ${env} ${homedir()}/.grok-hub/scripts/hub/gb claude\``,
+          "Make your own Rex session first, `rex session new fork-review -c /tmp`, and open every window there with `-s fork-review --focus=false`. Open none in any other session. When you are done, `rex session kill fork-review`. Use `rex send-key`, `rex send` and `rex capture`.",
+          `- The new build: \`rex window new fork-upgrade-review -s fork-review --focus=false --keep-open -c /tmp --interactive -- ${env} ${homedir()}/.grok-hub/scripts/hub/gb claude\``,
           `- The hub: the same command, ending in \`gb acpx\` instead of \`gb claude\`. Pi and Grok's own agent: \`gb pi\` and \`gb fork\`.`,
           "- In the new build you may send short messages, such as asking for a 40-line list, or for one subagent that counts the files in /tmp. Send nothing in a session that was there before you.",
           "",
@@ -530,7 +559,7 @@ export default defineWorkflow({
     }),
   },
   edges: [
-    { from: "prefetch", to: "compare" },
+    { from: "prefetch", switch: { on: "$.route", cases: { compare: "compare", write: "write" } } },
     { from: "compare", to: "write" },
     { from: "write", to: "join" },
     { from: "join", to: "build_and_fuzz" },
