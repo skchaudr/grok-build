@@ -996,12 +996,17 @@ mod tests {
     }
 
     #[test]
-    fn f5_opens_workflows_and_is_advertised_while_f4_stays_the_ledger() {
+    fn alt_w_and_f5_open_workflows_and_are_advertised_while_f4_stays_the_ledger() {
         let registry = ActionRegistry::defaults();
         let f5 = KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE);
         let f4 = KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE);
         assert_eq!(
             registry.lookup(&f5, When::AgentScreen),
+            Some(ActionId::OpenWorkflows)
+        );
+        let alt_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT);
+        assert_eq!(
+            registry.lookup(&alt_w, When::AgentScreen),
             Some(ActionId::OpenWorkflows)
         );
         assert_eq!(

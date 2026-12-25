@@ -4191,6 +4191,10 @@ fn menu_action_indices_without_changelog() {
     ));
     assert!(matches!(
         dispatch_menu_action(2, false, false, None, false),
+        InputOutcome::Action(Action::OpenWorkbench { run: None })
+    ));
+    assert!(matches!(
+        dispatch_menu_action(3, false, false, None, false),
         InputOutcome::Action(Action::Quit)
     ));
 }
@@ -4203,17 +4207,21 @@ fn menu_action_changelog_sits_above_quit() {
     ));
     assert!(matches!(
         dispatch_menu_action(2, false, true, md, false),
-        InputOutcome::Action(Action::ShowReleaseNotes { .. })
+        InputOutcome::Action(Action::OpenWorkbench { run: None })
     ));
     assert!(matches!(
         dispatch_menu_action(3, false, true, md, false),
+        InputOutcome::Action(Action::ShowReleaseNotes { .. })
+    ));
+    assert!(matches!(
+        dispatch_menu_action(4, false, true, md, false),
         InputOutcome::Action(Action::Quit)
     ));
 }
 #[test]
 fn menu_action_changelog_before_fetch_is_noop() {
     assert!(matches!(
-        dispatch_menu_action(2, false, true, None, false),
+        dispatch_menu_action(3, false, true, None, false),
         InputOutcome::Unchanged
     ));
 }
@@ -4234,10 +4242,14 @@ fn menu_action_indices_with_import_and_changelog() {
     ));
     assert!(matches!(
         dispatch_menu_action(3, true, true, md, false),
-        InputOutcome::Action(Action::ShowReleaseNotes { .. })
+        InputOutcome::Action(Action::OpenWorkbench { run: None })
     ));
     assert!(matches!(
         dispatch_menu_action(4, true, true, md, false),
+        InputOutcome::Action(Action::ShowReleaseNotes { .. })
+    ));
+    assert!(matches!(
+        dispatch_menu_action(5, true, true, md, false),
         InputOutcome::Action(Action::Quit)
     ));
 }

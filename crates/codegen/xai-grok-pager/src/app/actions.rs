@@ -1197,7 +1197,7 @@ pub enum Action {
     },
     /// `/acpx cancel`: stop the flow this view started.
     AcpxCancel,
-    /// F5 / `/acpx flows`: the workflows workbench. `run` is a run id or directory to follow straight away.
+    /// Alt+W, F5 / `/acpx flows`: the workflows workbench. `run` is a run id or directory to follow straight away.
     OpenWorkbench {
         run: Option<String>,
     },

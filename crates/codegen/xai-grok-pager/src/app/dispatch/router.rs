@@ -1879,6 +1879,8 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::OpenWorkbench { run } => {
+            // The workbench is a modal on a chat; from the start screen, open an empty chat first.
+            let effects = leave_welcome_for_session(app);
             with_active_agent(app, |agent| {
                 let mut state = crate::views::workflow_workbench::WorkbenchState::open(std::path::PathBuf::from(&agent.session.cwd));
                 state.set_home(crate::appearance::cache::load_acpx_mode() && agent.scrollback.is_empty());
@@ -1893,7 +1895,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
                 }
                 agent.active_modal = Some(crate::views::modal::ActiveModal::Workbench { state: Box::new(state) });
             });
-            vec![]
+            effects
         }
         Action::WorkbenchDraft { text } => dispatch_workbench_draft(app, text),
         Action::AcpxRun { flow_file, input_json } => {

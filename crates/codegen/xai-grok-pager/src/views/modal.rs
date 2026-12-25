@@ -593,7 +593,7 @@ pub enum ActiveModal {
     Acpx {
         state: Box<crate::views::acpx_modal::AcpxModalState>,
     },
-    /// Workflows workbench (F5, `/acpx flows`): library, preview, launch and live run.
+    /// Workflows workbench (Alt+W or F5, `/acpx flows`): library, preview, launch and live run.
     Workbench {
         state: Box<crate::views::workflow_workbench::WorkbenchState>,
     },

@@ -1826,7 +1826,7 @@ impl RunViewState {
                     (scroll + content_rows).min(total)
                 )
             } else {
-                "m/z maximizes graph".to_string()
+                "z maximizes graph".to_string()
             };
             buf.set_stringn(
                 area.x,

@@ -4002,8 +4002,8 @@ impl AppView {
                     } else {
                         let hide_worktree = crate::views::welcome::logo::welcome_menu_override()
                             .is_some_and(|m| m.hide_new_worktree);
-                        // Resume + Quit, plus optional New worktree.
-                        (if hide_worktree { 2 } else { 3 })
+                        // Resume + Workflows + Quit, plus optional New worktree.
+                        (if hide_worktree { 3 } else { 4 })
                             + if self.has_claude_import { 1 } else { 0 }
                             + if self.welcome_show_changelog_action {
                                 1
@@ -5434,6 +5434,9 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
                     Action::FetchSessionList
                 });
             }
+            if ctx.registry.matches_id(ActionId::OpenWorkflows, key) {
+                return InputOutcome::Action(Action::OpenWorkbench { run: None });
+            }
             if key!(F(3)).matches(key) {
                 return InputOutcome::Action(if ctx.external_agent {
                     Action::ShowSessionPicker
@@ -5902,7 +5905,7 @@ fn dispatch_access_gate_menu_action(index: usize) -> InputOutcome {
 }
 /// Dispatch an action for a welcome menu item by index.
 ///
-/// Menu order: `[Import]`, `[New worktree]`, Resume session, `[Changelog]`, Quit.
+/// Menu order: `[Import]`, `[New worktree]`, Resume session, Workflows, `[Changelog]`, Quit.
 /// `show_changelog_action` is true when the Changelog row is rendered. External
 /// hosts may hide New worktree, open Changelog as a URL, and route Resume to
 /// the same SessionPicker as `/resume`.
@@ -5935,6 +5938,10 @@ fn dispatch_menu_action(
         } else {
             Action::FetchSessionList
         });
+    }
+    next += 1;
+    if index == next {
+        return InputOutcome::Action(Action::OpenWorkbench { run: None });
     }
     next += 1;
     if show_changelog_action {

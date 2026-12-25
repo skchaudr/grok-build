@@ -968,7 +968,7 @@ impl WorkbenchState {
                 items.push(MenuItem::action("All runs", ch('a')));
                 items.push(MenuItem::action("Sessions", ch('s')));
                 items.push(MenuItem::action("Refresh", ch('r')));
-                items.push(MenuItem::action("Go to the chat (F5 returns)", ch('t')));
+                items.push(MenuItem::action("Go to the chat (alt+w returns)", ch('t')));
                 items.push(MenuItem::action("Panels and theme", ch('c')));
                 for (index, spec) in self.panels.specs().iter().enumerate() {
                     items.push(MenuItem::toggle(spec.label, ch(spec.key), self.panels.is_on(index)));

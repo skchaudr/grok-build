@@ -921,15 +921,15 @@ pub(super) fn default_actions(
             id: ActionId::OpenWorkflows,
             label: "workflows",
             description: "Browse, launch and follow workflows",
-            default_key: key!(F(5)),
-            alt_keys: vec![],
+            default_key: key!('w', ALT),
+            alt_keys: vec![key!(F(5))],
             category: Category::GettingStarted,
             context: When::AgentScreen,
             hint_priority: Some(6),
             hint_key_display: None,
             requires_confirmation: false,
             long_help: Some(
-                "Opens the workflows workbench: pick a workflow, preview it, review its JSON input, launch it and follow the live run.\nBound to F5; the same as typing /acpx flows. F4 stays the global run ledger, and F4 inside the workbench inspects gates.",
+                "Opens the workflows workbench: pick a workflow, preview it, review its JSON input, launch it and follow the live run.\nBound to Alt+W (Option+W on a Mac) and F5, also on the start screen; the same as typing /acpx flows. F4 stays the global run ledger, and F4 inside the workbench inspects gates.",
             ),
         },
     ];
