@@ -3,6 +3,7 @@
 # grok-traces is the hook/indexer binary the harness hooks run; it shares the index with grok-fork, so it ships with it.
 #   scripts/install-fork.sh            build, then install
 #   scripts/install-fork.sh --no-build install a release recorded by this script for current GitHub main
+#   scripts/install-fork.sh --as-built install whatever is in target/release now; no git, build-record or cargo checks
 # Before installing, test with a release build: cargo test --release -p <crate> <filter>.
 #   Debug and release artifacts do not share, so install only what the release build produced.
 # Keep incremental on for release. Do not set CARGO_INCREMENTAL=0 or delete target/release/incremental.
@@ -33,9 +34,15 @@ verified_main() {
 
 file_sha() { shasum -a 256 -- "$1" | cut -d' ' -f1; }
 
-(( $# == 0 )) || { [[ $# == 1 && $1 == --no-build ]] || die 'usage: scripts/install-fork.sh [--no-build]'; }
-commit=$(verified_main)
-if [[ ${1:-} == --no-build ]]; then
+(( $# == 0 )) || { [[ $# == 1 && ( $1 == --no-build || $1 == --as-built ) ]] || die 'usage: scripts/install-fork.sh [--no-build|--as-built]'; }
+if [[ ${1:-} == --as-built ]]; then
+  commit=as-built
+else
+  commit=$(verified_main)
+fi
+if [[ ${1:-} == --as-built ]]; then
+  :
+elif [[ ${1:-} == --no-build ]]; then
   [[ -r "$receipt" ]] || die 'no build record; run scripts/install-fork.sh to build from origin/main'
 else
   if pgrep -x cargo >/dev/null; then die 'cargo is already running; not starting a second build'; fi
@@ -56,8 +63,11 @@ for src in "${sources[@]}"; do
   digest[$src]=$(file_sha "$staging/$src")
   record+=$'\n'"${digest[$src]}  $src"
 done
-[[ $(verified_main) == "$commit" ]] || die 'the source commit changed during the build'
-if [[ ${1:-} == --no-build ]]; then
+if [[ ${1:-} == --as-built ]]; then
+  :
+elif [[ $(verified_main) != "$commit" ]]; then
+  die 'the source commit changed during the build'
+elif [[ ${1:-} == --no-build ]]; then
   [[ $(<"$receipt") == "$record" ]] || die 'release files do not match a recorded build of origin/main; rebuild before installing'
 else
   printf '%s\n' "$record" > "$staging/build-record"
