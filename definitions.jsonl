@@ -1,0 +1,20 @@
+{"term":"grok-fork","scope":"/","means":"The installed binary built from this repo, Sab's fork of Grok Build. `scripts/install-fork.sh` puts it on both Macs.","status":"draft","source":"scripts/install-fork.sh"}
+{"term":"upstream","scope":"/","means":"xAI's `xai-org/grok-build`, which this repo forks. Dwsy's grok-pi is a second source merged into main.","status":"draft","source":".pi/skills/upstream-changelog/SKILL.md"}
+{"term":"seam","scope":"/","means":"A place where the fork's changes sit inside upstream code, so upstream merges need care there.","status":"draft","source":"docs/upstream/UPSTREAM_CHANGELOG.md"}
+{"term":"pager","scope":"/","means":"The whole Grok Build terminal UI (`xai-grok-pager`). Not a text pager like `less`.","status":"draft","source":"crates/codegen/xai-grok-pager/src/lib.rs"}
+{"term":"leader","scope":"/","means":"The one process per machine that holds agent state so several clients can share sessions. Not a lead agent.","status":"draft","source":"crates/codegen/xai-grok-shell/src/leader/mod.rs"}
+{"term":"PIW","scope":"/","means":"Pi Workflows, the engine in `~/repos/pi-workflows`. It owns the runs; this repo shows them and answers their gates.","status":"draft","source":"docs/workflow-operator-map.md"}
+{"term":"workflow","scope":"/","means":"A Pi Workflows definition, such as those in .pi/workflows/. Not the Rhai workflows behind `/workflow`, which are a different engine.","status":"draft","source":"docs/workflow-operator-map.md"}
+{"term":"acpx","scope":"/","means":"The tool that starts agents and talks to them over ACP.","status":"draft","source":"docs/workflow-operator-map.md"}
+{"term":"acpx","scope":"crates/codegen/xai-grok-pager/","means":"The `/acpx` screens for workflow runs: ledger, graph, detail and evidence.","status":"draft","source":"docs/workflow-operator-map.md"}
+{"term":"bench","scope":"/","means":"The screen for viewing and changing one workflow, step by step. Not a benchmark.","status":"draft","source":"docs/workflow-bench-screens.md"}
+{"term":"hub","scope":"/","means":"The `grok acpx` home screen, made of panels that switch on and off.","status":"draft","source":"docs/hub-panels.md"}
+{"term":"packet","scope":".pi/workflows/","means":"The source excerpts a scout picked for one slice, with file and line references.","status":"draft","source":".pi/workflows/README.md"}
+{"term":"blocker","scope":"/","means":"A review finding that must be fixed before delivery: proven, material and accepted by the coordinator. A reviewer's label alone does not make one.","status":"draft","source":".pi/agents/delivery-policy.md"}
+{"term":"lane","scope":"docs/pi-lane/","means":"A workflow that takes one small step, a single file or function, from scout to commit.","status":"draft","source":"docs/pi-lane/SPEC.md"}
+{"term":"mirror","scope":"crates/codegen/xai-grok-pager/src/piw/","means":"A copy of a PIW run written to disk so the existing screens can show it. For live state and decisions, ask the PIW server.","status":"draft","source":"crates/codegen/xai-grok-pager/src/piw/mirror.rs"}
+{"term":"ledger","scope":"crates/codegen/xai-grok-pager/src/views/acpx_modal/","means":"The list of workflow runs, opened with F4.","status":"draft","source":".pi/workflows/OPERATE.md"}
+{"term":"ledger","scope":"crates/codegen/xai-grok-pager/src/views/traces_modal/","means":"The list of agent sessions in `/traces`.","status":"draft","source":"crates/codegen/xai-grok-pager/src/views/traces_modal.rs"}
+{"term":"trajectory","scope":"crates/codegen/xai-grok-pager/src/views/traces_modal/","means":"One session's events in order.","status":"draft","source":"docs/traces/TOOL-traces-modal.md"}
+{"term":"deck","scope":"crates/codegen/xai-grok-pager/src/views/traces_modal/","means":"The follow screen: one agent's live stream, with the other running sessions listed under it.","status":"draft","source":"crates/codegen/xai-grok-pager/src/views/traces_modal/deck.rs"}
+{"term":"Ask","scope":"crates/codegen/xai-grok-pager/src/views/side_panel/","means":"The F3 panel page where the user questions an agent about the trace on screen.","status":"draft","source":"docs/traces/SPEC-traces-agent.md"}

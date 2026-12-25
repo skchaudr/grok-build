@@ -42,3 +42,12 @@ f '.meta.kind=="file-section" and (.summary|ascii_downcase|contains("leader"))' 
 
 - `current` on a file only means it is still at HEAD, not that it is still true. Open `evidence[0].ref` before acting on it.
 - No `.mygraph/` folder on this machine, or no field fits the question: `python3 ~/repos/MyGraph/tools/mygraph.py ask grok-build "<question>"`.
+
+## Definitions
+
+`definitions.jsonl` at the repo root says what this project's words mean, one line per term and scope.
+
+- Unsure what a word means here? Check first: `rg -i '"term":"ledger"' definitions.jsonl`. The line whose scope is the closest folder wins; `/` covers the whole repo.
+- Not there, or it means something else in this folder? Add a line in the same format, then carry on. Define a word only when its meaning here would surprise a capable agent.
+- Meaning changed? Edit the line; git keeps the old one. Never add a second line for the same term and scope.
+- `draft` means Sab has not confirmed it. Only Sab's word makes it `current`.
