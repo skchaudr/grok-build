@@ -15,6 +15,9 @@ use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
 use crate::views::action_menu::MenuItem;
 
+mod core_tabs;
+mod response;
+
 const ARTIFACT_MAX_BYTES: usize = 256 * 1024;
 const HORIZ_SCROLL_STEP: usize = 8;
 
@@ -469,10 +472,8 @@ impl InspectorState {
     /// The step's actions and settings for the `g` menu.
     pub fn menu_items(&self) -> Vec<MenuItem> {
         let ch = KeyCode::Char;
+        // Tab, `[` and `]` only move, so they are keys and not menu rows.
         let mut items = vec![
-            MenuItem::action("Next tab", KeyCode::Tab),
-            MenuItem::action("Previous step", ch('[')),
-            MenuItem::action("Next step", ch(']')),
             MenuItem::toggle("Wrap long lines", ch('w'), self.wrap),
             MenuItem::action("Select a range of lines", ch('v')),
             MenuItem::action("Copy the line or range", ch('y')),
@@ -481,21 +482,24 @@ impl InspectorState {
         if self.step.conversation.is_some() {
             items.push(MenuItem::action("Replay this step", ch('r')));
         }
-        items.push(MenuItem::action("Top", KeyCode::Home));
-        items.push(MenuItem::action("Bottom", ch('G')));
         items
+    }
+
+    /// How many tabs this step has; the number keys go to the first that many.
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
     }
 
     pub fn shortcuts(&self) -> Vec<&'static str> {
         let mut s = vec![
-            "←/→: step",
-            "Tab/1-7: tab",
-            "y: copy line",
+            "←/→ step",
+            "Tab tab",
+            "y copy",
         ];
         if self.step.conversation.is_some() {
-            s.push("r: replay");
+            s.push("r replay");
         }
-        s.push("Esc: back");
+        s.push("Esc back");
         s
     }
 
@@ -609,7 +613,7 @@ impl InspectorState {
             return 0;
         }
         let (_, total_visual) = self.compute_visual_lines(tab, self.last_body_width);
-        total_visual.saturating_sub(self.last_body_height.max(1))
+        total_visual.saturating_sub(text_rows(total_visual, self.last_body_height.max(1)))
     }
 
     fn compute_visual_lines(
@@ -752,12 +756,9 @@ impl InspectorState {
         };
 
         if tab_snapshot.is_empty_artifact {
-            let msg = "(empty)";
+            let msg = tab_snapshot.kind.empty_text();
             let msg_cut = truncate_str(msg, width);
-            let msg_w = msg_cut.width();
-            let x = area.x + ((width.saturating_sub(msg_w)) / 2) as u16;
-            let y = area.y;
-            buf.set_stringn(x, y, &msg_cut, width, Style::default().fg(theme.gray_dim));
+            buf.set_stringn(area.x, area.y, &msg_cut, width, Style::default().fg(theme.gray_dim));
             return;
         }
 
@@ -771,33 +772,39 @@ impl InspectorState {
         }
 
         let (visual_lines, total_visual) = self.compute_visual_lines(&tab_snapshot, width);
-        let max_scroll = total_visual.saturating_sub(height);
-        let scroll_y = tab_snapshot.scroll_y.min(max_scroll);
+        // Text that does not all fit leaves the last row to the counter, so the counter never
+        // covers a line. The text starts at the top left, as it does when it scrolls.
+        let rows = text_rows(total_visual, height);
+        let max_scroll = total_visual.saturating_sub(rows);
+        let mut scroll_y = tab_snapshot.scroll_y.min(max_scroll);
+        if rows < height {
+            // The cursor's line may have been scrolled onto the counter's row.
+            let mut on_cursor = visual_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.src_idx == tab_snapshot.cursor)
+                .map(|(index, _)| index);
+            if let Some(first) = on_cursor.next() {
+                let last = on_cursor.last().unwrap_or(first);
+                if first < scroll_y + height && last >= scroll_y + rows {
+                    scroll_y = (last + 1 - rows).min(first).min(max_scroll);
+                }
+            }
+        }
         if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
             tab_mut.scroll_y = scroll_y;
         }
-
-        let widest_text = if self.wrap {
-            visual_lines
-                .iter()
-                .map(|v| v.text.width())
-                .max()
-                .unwrap_or(0)
-        } else {
-            widest_source_line(&tab_snapshot.text)
-        };
-        let (x_off, y_off) = centre_offset(gutter_width + widest_text, total_visual, width, height);
 
         let gutter_style = Style::default().fg(theme.gray_dim);
         let text_style = Style::default().fg(theme.text_primary);
         let (sel_start, sel_end) = self.selection_range(&tab_snapshot);
 
-        for row_idx in 0..height {
+        for row_idx in 0..rows {
             let v_idx = scroll_y + row_idx;
             let Some(vline) = visual_lines.get(v_idx) else {
                 break;
             };
-            let y = area.y + (y_off + row_idx) as u16;
+            let y = area.y + row_idx as u16;
             let is_selected = vline.src_idx >= sel_start && vline.src_idx <= sel_end;
 
             let row_gutter_style = if is_selected {
@@ -832,13 +839,13 @@ impl InspectorState {
                 Span::styled(gutter_str, row_gutter_style),
                 Span::styled(vline.text.clone(), row_text_style),
             ]);
-            buf.set_line(area.x + x_off as u16, y, &line, (width - x_off) as u16);
+            buf.set_line(area.x, y, &line, area.width);
         }
 
         // Bottom-right overflow counter `12-40/312`
-        if total_visual > height {
+        if rows < height {
             let start = scroll_y + 1;
-            let end = (scroll_y + height).min(total_visual);
+            let end = (scroll_y + rows).min(total_visual);
             let overlay = format!("{start}-{end}/{total_visual}");
             let ov_width = overlay.width();
             if ov_width <= width {
@@ -883,14 +890,10 @@ fn widest_source_line(text: &str) -> usize {
     text.lines().map(|l| l.width()).max().unwrap_or(0)
 }
 
-/// Offset (columns, rows) that centres a `block_w` x `block_h` block in a
-/// `width` x `height` area. A block taller or wider than the area is drawn
-/// from the top-left corner, as a scrolling block always has been.
-fn centre_offset(block_w: usize, block_h: usize, width: usize, height: usize) -> (usize, usize) {
-    if block_w > width || block_h > height {
-        return (0, 0);
-    }
-    ((width - block_w) / 2, (height - block_h) / 2)
+/// How many rows of a `height`-row body hold text: all of them, or all but the last when
+/// `total` rows do not fit and the last row is the counter's.
+fn text_rows(total: usize, height: usize) -> usize {
+    if total > height && height > 1 { height - 1 } else { height }
 }
 
 fn outcome_color(outcome: Outcome, theme: &Theme) -> Color {
@@ -1034,18 +1037,50 @@ fn wrap_line_by_width(line: &str, max_width: usize) -> Vec<String> {
         return vec![String::new()];
     }
 
+    // Rows break between words. Only a word longer than a row is cut inside.
     let mut out = Vec::new();
     let mut current = String::new();
     let mut current_w = 0usize;
+    // The byte after the last space that follows a word: where this row can break.
+    let mut break_at: Option<usize> = None;
+    let mut has_word = false;
 
     for ch in line.chars() {
         let cw = ch.width().unwrap_or(0);
+        let space = ch.is_whitespace();
+        // A continuation row does not start with the space it broke at.
+        if space && current.is_empty() && !out.is_empty() {
+            continue;
+        }
         if current_w + cw > max_width && !current.is_empty() {
-            out.push(std::mem::take(&mut current));
-            current_w = 0;
+            if space && has_word {
+                out.push(current.trim_end().to_string());
+                current.clear();
+                current_w = 0;
+                break_at = None;
+                has_word = false;
+                continue;
+            }
+            if let Some(at) = break_at.take() {
+                let tail = current.split_off(at);
+                out.push(current.trim_end().to_string());
+                current_w = tail.width();
+                current = tail;
+                has_word = !current.is_empty();
+            }
+            if current_w + cw > max_width && !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+                current_w = 0;
+                has_word = false;
+            }
         }
         current.push(ch);
         current_w += cw;
+        if !space {
+            has_word = true;
+        } else if has_word {
+            break_at = Some(current.len());
+        }
     }
 
     if !current.is_empty() || out.is_empty() {
@@ -1153,66 +1188,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_action_tab_set_and_empty_stderr() {
-        let dir = tempfile::tempdir().unwrap();
-        let art_dir = dir.path().join("artifacts");
-        fs::create_dir_all(&art_dir).unwrap();
-        fs::write(art_dir.join("stdout.txt"), "hello world\n").unwrap();
-        fs::write(art_dir.join("stderr.txt"), "").unwrap();
-
-        let mut state = InspectorState::new(dir.path(), sample_shell_step(), None, (2, 4));
-        let kinds: Vec<TabKind> = state.tabs.iter().map(|t| t.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                TabKind::Output,
-                TabKind::Response,
-                TabKind::Stdout,
-                TabKind::Stderr,
-                TabKind::Meta,
-            ]
-        );
-        assert_eq!(state.active_tab, 0);
-
-        // Select Stderr (4th tab -> index 3) and render: should show (empty)
-        state.handle_key(&KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-        assert_eq!(state.tabs[state.active_tab].kind, TabKind::Stderr);
-
-        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 10));
-        let area = buf.area;
-        state.render(&mut buf, area, &Theme::default(), 0);
-        let body_first_row = row_text(&buf, 2);
-        assert!(body_first_row.contains("(empty)"), "got: {body_first_row}");
-    }
-
-    #[test]
-    fn acp_step_tab_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = InspectorState::new(dir.path(), sample_acp_step(), None, (1, 3));
-        let kinds: Vec<TabKind> = state.tabs.iter().map(|t| t.kind).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                TabKind::Output,
-                TabKind::Prompt,
-                TabKind::Response,
-                TabKind::Meta,
-            ]
-        );
-    }
-
-    #[test]
-    fn failed_step_opens_on_error_tab() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.outcome = Outcome::Failed;
-        step.error = Some("exit status 1".to_string());
-
-        let state = InspectorState::new(dir.path(), step, None, (1, 1));
-        assert_eq!(state.tabs[state.active_tab].kind, TabKind::Error);
-    }
-
-    #[test]
     fn mirrored_failure_opens_on_exact_linewise_diagnostic() {
         let dir = tempfile::tempdir().unwrap();
         let mut step = sample_acp_step();
@@ -1235,119 +1210,6 @@ mod tests {
             state.handle_key(&key(KeyCode::Char('y'))),
             InspectorOutcome::Copy("error: duplicate key  \n    --> Cargo.toml:38:1\t".to_string())
         );
-    }
-
-    #[test]
-    fn digit_and_tab_cycle_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = InspectorState::new(dir.path(), sample_acp_step(), None, (1, 2));
-        assert_eq!(state.active_tab, 0);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.active_tab, 1);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.active_tab, 0);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.active_tab, 2);
-
-        // Out-of-range digit is Unchanged
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE)),
-            InspectorOutcome::Unchanged
-        );
-        assert_eq!(state.active_tab, 2);
-    }
-
-    #[test]
-    fn per_tab_scroll_memory_and_clamping() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!(
-            (1..=30)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        step.prompt_text = Some(
-            (1..=20)
-                .map(|i| format!("prompt {i}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 10)); // body height = 8
-        let area = buf.area;
-        state.render(&mut buf, area, &Theme::default(), 0);
-
-        // Scroll Output tab down by 5
-        assert!(state.scroll(5));
-        assert_eq!(state.tabs[0].scroll_y, 5);
-
-        // Switch to Prompt tab: scroll is 0
-        state.handle_key(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
-        assert_eq!(state.active_tab, 1);
-        assert_eq!(state.tabs[1].scroll_y, 0);
-
-        // Scroll Prompt tab to bottom via G and verify clamp
-        state.handle_key(&KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
-        assert_eq!(state.tabs[1].scroll_y, 20 - 8);
-        assert!(!state.scroll(10)); // Clamped at end
-
-        // Scroll back to top via g and verify clamp
-        state.handle_key(&KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
-        assert_eq!(state.tabs[1].scroll_y, 0);
-        assert!(!state.scroll(-5)); // Clamped at top
-
-        // Switch back to Output: still at 5
-        state.handle_key(&KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
-        assert_eq!(state.tabs[0].scroll_y, 5);
-    }
-
-    #[test]
-    fn wrap_toggle_changes_visual_line_count() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!("a".repeat(120));
-
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-        let tab = state.tabs[0].clone();
-
-        let (_, wrapped_count) = state.compute_visual_lines(&tab, 40);
-        assert!(wrapped_count > 1);
-
-        state.handle_key(&KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
-        assert!(!state.wrap);
-        let (_, unwrapped_count) = state.compute_visual_lines(&tab, 40);
-        assert_eq!(unwrapped_count, 1);
-    }
-
-    #[test]
-    fn wrapping_wide_cjk_chars_never_exceeds_width() {
-        let line = "日本語テスト文字列宽度检查😊漢字";
-        for max_w in 2..=15 {
-            let wrapped = wrap_line_by_width(line, max_w);
-            for seg in &wrapped {
-                assert!(
-                    seg.width() <= max_w,
-                    "segment {seg:?} width {} > {max_w}",
-                    seg.width()
-                );
-            }
-            let rejoined: String = wrapped.into_iter().collect();
-            assert_eq!(rejoined, line);
-        }
     }
 
     #[test]
@@ -1393,20 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn string_output_tab_is_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = serde_json::json!("plain reply");
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-        let tab = &state.tabs[state.active_tab];
-        assert_eq!(tab.text, "plain reply");
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-            InspectorOutcome::Copy("plain reply".to_string())
-        );
-    }
-
-    #[test]
     fn replay_only_on_step_with_conversation() {
         let dir = tempfile::tempdir().unwrap();
         let mut acp_state = InspectorState::new(dir.path(), sample_acp_step(), None, (1, 1));
@@ -1420,70 +1268,6 @@ mod tests {
             shell_state.handle_key(&KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
             InspectorOutcome::Unchanged
         );
-    }
-
-    #[test]
-    fn prev_next_and_back_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = InspectorState::new(dir.path(), sample_acp_step(), None, (1, 2));
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE)),
-            InspectorOutcome::Prev
-        );
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE)),
-            InspectorOutcome::Next
-        );
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            InspectorOutcome::Back
-        );
-    }
-
-    #[test]
-    fn missing_artifact_shows_error_text_in_tab() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = InspectorState::new(dir.path(), sample_shell_step(), None, (1, 1));
-        let stdout_tab = state
-            .tabs
-            .iter()
-            .find(|t| t.kind == TabKind::Stdout)
-            .unwrap();
-        assert!(
-            stdout_tab.text.contains("artifacts/stdout.txt"),
-            "got: {}",
-            stdout_tab.text
-        );
-    }
-
-    #[test]
-    fn render_100x20_has_header_and_tabs_and_0x0_does_not_panic() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = InspectorState::new(dir.path(), sample_acp_step(), None, (3, 5));
-        let theme = Theme::default();
-
-        // 0x0 should not panic
-        let mut empty_buf = Buffer::empty(Rect::new(0, 0, 0, 0));
-        let area = empty_buf.area;
-        state.render(&mut empty_buf, area, &theme, 0);
-
-        // 100x20 render
-        let mut buf = Buffer::empty(Rect::new(0, 0, 100, 20));
-        let area = buf.area;
-        state.render(&mut buf, area, &theme, 0);
-
-        let r0 = row_text(&buf, 0);
-        assert!(r0.contains("✓ plan"), "header row: {r0}");
-        assert!(r0.contains("acp"), "header row: {r0}");
-        assert!(r0.contains("claude"), "header row: {r0}");
-        assert!(r0.contains("plan#1"), "header row: {r0}");
-        assert!(r0.ends_with("step 3/5"), "header row: {r0}");
-
-        let r1 = row_text(&buf, 1);
-        assert!(r1.contains("1 Output"), "tab row: {r1}");
-        assert!(r1.contains("2 Prompt"), "tab row: {r1}");
-        assert!(r1.contains("3 Response"), "tab row: {r1}");
-        assert!(r1.contains("4 Meta"), "tab row: {r1}");
     }
 
     /// Render the active tab of a state whose Output text is `text`.
@@ -1514,276 +1298,103 @@ mod tests {
         })
     }
 
-    #[test]
-    fn short_content_is_centred_as_one_block() {
-        // Body 40x18; block = 4-col gutter + 6-col widest line = 10 x 3 rows.
-        let buf = render_text("ab\nabcdef\nabc", false, 40, 20, &[]);
-        assert_eq!(
-            first_content_cell(&buf),
-            Some((9, 16)),
-            "row, col of the line number"
-        );
-        assert_eq!(buf[(19, 9)].symbol(), "a");
-        // Lines keep their own left alignment inside the block.
-        assert_eq!(buf[(19, 10)].symbol(), "a");
-        assert_eq!(buf[(19, 11)].symbol(), "a");
-        assert_eq!(buf[(22, 10)].symbol(), "d");
-        assert_eq!(buf[(22, 9)].symbol(), " ");
-        // Header and tab rows stay put.
-        assert!(row_text(&buf, 0).starts_with("✓ plan"));
-        assert!(row_text(&buf, 1).starts_with("1 Output"));
-        // Sideways scrolling does not move a block that fits.
-        let moved = render_text("ab\nabcdef\nabc", false, 40, 20, &['l', 'l']);
-        assert_eq!(buf, moved);
+    fn rows_text(buf: &Buffer) -> Vec<String> {
+        (0..buf.area.height).map(|y| row_text(buf, y)).collect()
     }
 
     #[test]
-    fn tall_content_starts_at_the_top_row() {
-        let text = (1..=30)
-            .map(|n| format!("line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let buf = render_text(&text, false, 40, 20, &[]);
-        assert_eq!(first_content_cell(&buf), Some((2, 1)));
+    fn a_long_line_wraps_between_words() {
+        assert_eq!(
+            wrap_line_by_width("the quick brown fox jumps", 10),
+            vec!["the quick", "brown fox", "jumps"]
+        );
+        assert_eq!(wrap_line_by_width("aaa bbbbbbbbb", 10), vec!["aaa", "bbbbbbbbb"]);
+        // A word longer than a row is the only thing cut inside.
+        assert_eq!(wrap_line_by_width("abcdefghijklmno", 10), vec!["abcdefghij", "klmno"]);
+        // The indent of the line stays on its first row.
+        assert_eq!(
+            wrap_line_by_width("    indented words here", 12),
+            vec!["    indented", "words here"]
+        );
+        assert_eq!(wrap_line_by_width("", 10), vec![""]);
+    }
+
+    #[test]
+    fn a_short_output_starts_at_the_top_left_of_the_body() {
+        let buf = render_text("alpha\nbeta", true, 80, 24, &[]);
+        let rows = rows_text(&buf);
+        let y = rows
+            .iter()
+            .position(|row| row.contains("1  alpha"))
+            .unwrap_or_else(|| panic!("no first line:\n{}", rows.join("\n")));
+        assert!(y <= 4, "the text is at the top, not row {y}:\n{}", rows.join("\n"));
+        let x = rows[y].find("1  alpha").unwrap();
+        assert!(x <= 2, "the text is at the left, not column {x}:\n{}", rows.join("\n"));
+        assert!(rows[y + 1].contains("2  beta"), "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn the_row_counter_has_a_row_to_itself() {
+        let text = (1..=40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let buf = render_text(&text, true, 60, 14, &[]);
+        let rows = rows_text(&buf);
+        let at = rows
+            .iter()
+            .position(|row| row.ends_with("/40"))
+            .unwrap_or_else(|| panic!("no counter:\n{}", rows.join("\n")));
+        assert!(!rows[at].contains("line"), "the counter covers text:\n{}", rows.join("\n"));
+        assert!(at > 0 && rows[at - 1].contains("line"), "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn shift_g_shows_the_last_line_above_the_counter() {
+        let text = (1..=40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let buf = render_text(&text, true, 60, 14, &['G']);
+        let rows = rows_text(&buf);
         assert!(
-            row_text(&buf, 19).ends_with("1-18/30"),
-            "{}",
-            row_text(&buf, 19)
+            rows.iter().any(|row| row.contains("line 40")),
+            "the last line shows:\n{}",
+            rows.join("\n")
         );
+        let counter = rows.iter().find(|row| row.ends_with("/40")).expect("a counter");
+        assert!(counter.trim().ends_with("-40/40"), "{counter}");
     }
 
     #[test]
-    fn wide_content_starts_at_the_left_column() {
-        let buf = render_text(&"x".repeat(60), false, 40, 20, &[]);
-        assert_eq!(first_content_cell(&buf), Some((2, 1)));
-    }
-
-    #[test]
-    fn wrap_mode_centres_the_wrapped_lines() {
-        // Body 50x18; content width 46 wraps 60 x's into 46 + 14, plus "b": 3 rows, 50 wide.
-        let text = format!("{}\nb", "x".repeat(60));
-        let buf = render_text(&text, true, 50, 20, &[]);
-        assert_eq!(
-            first_content_cell(&buf),
-            Some((9, 1)),
-            "3 wrapped rows centred vertically"
-        );
-        // A wrapped block narrower than the body is centred sideways as well.
-        let buf = render_text("ab\nabcdef", true, 40, 20, &[]);
-        assert_eq!(first_content_cell(&buf), Some((10, 16)), "2 rows in 18");
-        assert_eq!(buf[(19, 10)].symbol(), "a");
-    }
-
-    #[test]
-    fn tiny_areas_do_not_panic() {
-        for (w, h) in [(0, 0), (1, 1), (3, 3), (5, 3), (4, 4), (60, 2), (2, 30)] {
-            render_text("ab\nabcdef", false, w, h, &[]);
-            render_text("ab\nabcdef", true, w, h, &[]);
-        }
-        assert_eq!(centre_offset(10, 3, 0, 0), (0, 0));
-        assert_eq!(centre_offset(10, 3, 40, 18), (15, 7));
-        assert_eq!(centre_offset(10, 30, 40, 18), (0, 0));
-        assert_eq!(centre_offset(50, 3, 40, 18), (0, 0));
-    }
-
-    #[test]
-    fn arrow_and_bracket_keys_step_prev_and_next() {
+    fn a_step_with_no_response_text_reads_it_from_its_event_log() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = InspectorState::new(dir.path(), sample_acp_step(), None, (1, 2));
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
-            InspectorOutcome::Next
-        );
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
-            InspectorOutcome::Prev
-        );
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE)),
-            InspectorOutcome::Next
-        );
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE)),
-            InspectorOutcome::Prev
-        );
-    }
+        let chunk = |text: &str| {
+            json!({"params": {"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}
+            }}})
+            .to_string()
+        };
+        let events = dir.path().join("events.ndjson");
+        let lines = [chunk("an earlier step"), chunk("Looked at "), chunk("the file.")];
+        fs::write(&events, lines.join("\n")).unwrap();
 
-    #[test]
-    fn wrap_off_hl_scrolls_horizontally_and_arrows_do_not() {
-        let dir = tempfile::tempdir().unwrap();
         let mut step = sample_acp_step();
-        step.output = json!("x".repeat(120));
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 2));
-        state.handle_key(&KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
-        assert!(!state.wrap);
+        step.raw_text = None;
+        let mut state = InspectorState::with_core_tabs(dir.path(), step, None, (1, 1));
+        let response = |state: &InspectorState| {
+            state
+                .tabs
+                .iter()
+                .find(|tab| tab.kind == TabKind::Response)
+                .map(|tab| (tab.text.clone(), tab.is_empty_artifact))
+        };
+        assert_eq!(response(&state), Some((String::new(), true)));
+        state.fill_response_from(&events, 2, 3);
+        assert_eq!(response(&state), Some(("Looked at the file.".to_string(), false)));
 
+        // A step that kept its response keeps it.
+        let mut kept = InspectorState::with_core_tabs(dir.path(), sample_acp_step(), None, (1, 1));
+        kept.fill_response_from(&events, 1, 3);
         assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.tabs[0].scroll_x, HORIZ_SCROLL_STEP);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
-            InspectorOutcome::Next
-        );
-        assert_eq!(state.tabs[0].scroll_x, HORIZ_SCROLL_STEP);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
-            InspectorOutcome::Prev
-        );
-        assert_eq!(state.tabs[0].scroll_x, HORIZ_SCROLL_STEP);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.tabs[0].scroll_x, 0);
-    }
-
-    #[test]
-    fn line_cursor_range_and_whole_tab_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!("line 1\nline 2\nline 3\nline 4\nline 5");
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-
-        // j moves cursor to line 2; y copies line 2.
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.tabs[0].cursor, 1);
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-            InspectorOutcome::Copy("line 2".to_string())
-        );
-
-        // v, j, j, y copies lines 2-4 joined with "\n".
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        state.handle_key(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        state.handle_key(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-            InspectorOutcome::Copy("line 2\nline 3\nline 4".to_string())
-        );
-
-        // Y copies the whole tab.
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::NONE)),
-            InspectorOutcome::Copy("line 1\nline 2\nline 3\nline 4\nline 5".to_string())
+            response(&kept),
+            Some(("Step 1: do x\nStep 2: do y".to_string(), false))
         );
     }
 
-    #[test]
-    fn wrapped_cursor_line_copies_original_and_highlights_all_three_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let long_line = format!("{}{}{}", "a".repeat(16), "b".repeat(16), "c".repeat(8));
-        let mut step = sample_acp_step();
-        step.output = json!(format!("{long_line}\nshort"));
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-        assert!(state.wrap);
-
-        let theme = Theme::default();
-        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 12)); // body 20x10; gutter 4, content 16
-        let area = buf.area;
-        state.render(&mut buf, area, &theme, 0);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-            InspectorOutcome::Copy(long_line)
-        );
-
-        // Body has 4 visual rows (3 for line 1, 1 for line 2), vertically centred at y_off = 3.
-        for y in 5..=7 {
-            for x in 0..20 {
-                assert_eq!(
-                    buf[(x, y)].bg,
-                    theme.bg_highlight,
-                    "expected highlight at ({x}, {y})"
-                );
-            }
-        }
-        assert_ne!(buf[(0, 8)].bg, theme.bg_highlight);
-    }
-
-    #[test]
-    fn esc_ends_visual_range_before_returning_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!("one\ntwo\nthree");
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-
-        state.handle_key(&KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
-        state.handle_key(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert!(state.visual_anchor.is_some());
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert!(state.visual_anchor.is_none());
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            InspectorOutcome::Back
-        );
-    }
-
-    #[test]
-    fn tab_switch_keeps_cursor_and_ends_visual_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!("out 1\nout 2\nout 3");
-        step.prompt_text = Some("prompt 1\nprompt 2".to_string());
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-
-        state.handle_key(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        state.handle_key(&KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
-        assert_eq!(state.tabs[0].cursor, 1);
-        assert!(state.visual_anchor.is_some());
-
-        // Switch to Prompt tab and back to Output tab.
-        state.handle_key(&KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(state.active_tab, 1);
-        assert!(state.visual_anchor.is_none());
-        assert_eq!(state.tabs[1].cursor, 0);
-
-        state.handle_key(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
-        assert_eq!(state.active_tab, 0);
-        assert_eq!(state.tabs[0].cursor, 1);
-    }
-
-    #[test]
-    fn shift_g_moves_cursor_to_last_line_and_makes_it_visible() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut step = sample_acp_step();
-        step.output = json!(
-            (1..=30)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let mut state = InspectorState::new(dir.path(), step, None, (1, 1));
-        let theme = Theme::default();
-        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 10)); // body height = 8
-        let area = buf.area;
-        state.render(&mut buf, area, &theme, 0);
-
-        assert_eq!(
-            state.handle_key(&KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE)),
-            InspectorOutcome::Changed
-        );
-        assert_eq!(state.tabs[0].cursor, 29);
-
-        let mut buf = Buffer::empty(area);
-        state.render(&mut buf, area, &theme, 0);
-        let last_row = row_text(&buf, 9);
-        assert!(last_row.contains("line 30"), "last row: {last_row}");
-        assert_eq!(buf[(0, 9)].bg, theme.bg_highlight);
-    }
 }

@@ -63,6 +63,16 @@ impl WorkflowInputKey {
     }
 }
 
+/// An input the workflow's code reads whose value has no field here, such as a list. It is
+/// typed into the JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonInput {
+    pub key: String,
+    pub required: bool,
+    /// Its type as the workflow writes it, when it declares one.
+    pub shape: Option<String>,
+}
+
 /// Result of processing a key or paste event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkflowConfigOutcome {
@@ -113,6 +123,10 @@ enum Mode {
 pub struct WorkflowConfigEditor {
     workflow: String,
     accepted: Vec<WorkflowInputKey>,
+    /// Inputs the code reads that are typed into the JSON.
+    in_json: Vec<JsonInput>,
+    /// The inputs were read from the workflow's code, which may need one without saying so.
+    from_code: bool,
     input: Map<String, Value>,
     mode: Mode,
     selected: usize,
@@ -129,6 +143,8 @@ impl WorkflowConfigEditor {
         Self {
             workflow: workflow.into(),
             accepted,
+            in_json: Vec::new(),
+            from_code: false,
             input: Map::new(),
             mode: Mode::Review,
             selected: 0,
@@ -137,6 +153,14 @@ impl WorkflowConfigEditor {
             error: None,
             finished: false,
         }
+    }
+
+    /// The accepted keys were read from the workflow's code, with `in_json` beside them. Enter
+    /// then launches only once one of them is set, and every required one.
+    pub fn read_from_code(mut self, in_json: Vec<JsonInput>) -> Self {
+        self.in_json = in_json;
+        self.from_code = true;
+        self
     }
 
     /// Starts from an existing input object. A value that is not an object is ignored.
@@ -460,6 +484,26 @@ impl WorkflowConfigEditor {
                 Some(value) => check_kind(spec, value)?,
             }
         }
+        let unset = |key: &str| matches!(self.input.get(key), None | Some(Value::Null));
+        for spec in &self.in_json {
+            if spec.required && unset(&spec.key) {
+                return Err(format!("Required: {} (press e and add it to the JSON)", spec.key));
+            }
+        }
+        if self.from_code {
+            let names: Vec<&str> = self
+                .accepted
+                .iter()
+                .map(|spec| spec.key.as_str())
+                .chain(self.in_json.iter().map(|spec| spec.key.as_str()))
+                .collect();
+            if !names.is_empty() && names.iter().all(|name| unset(name)) {
+                return Err(format!(
+                    "Nothing is set. This workflow reads input.{}",
+                    names.join(", input.")
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -468,6 +512,7 @@ impl WorkflowConfigEditor {
             .keys()
             .map(String::as_str)
             .filter(|key| !self.accepted.iter().any(|spec| spec.key == *key))
+            .filter(|key| !self.in_json.iter().any(|spec| spec.key == *key))
             // With no declared keys, only the routing keys are worth a warning.
             .filter(|key| !self.accepted.is_empty() || ROUTING_KEYS.contains(key))
             .collect()
@@ -475,12 +520,12 @@ impl WorkflowConfigEditor {
 
     fn review_lines(&self, styles: &WorkflowConfigStyles) -> Vec<(String, Style)> {
         let mut lines = Vec::new();
-        if self.accepted.is_empty() {
+        if self.accepted.is_empty() && self.in_json.is_empty() {
             lines.push((
                 "This workflow declares no selectable inputs. Press e to edit the JSON.".to_owned(),
                 styles.dim,
             ));
-        } else {
+        } else if !self.accepted.is_empty() {
             lines.push(("Inputs this workflow accepts".to_owned(), styles.title));
             for (index, spec) in self.accepted.iter().enumerate() {
                 let marker = if index == self.selected { ">" } else { " " };
@@ -498,6 +543,21 @@ impl WorkflowConfigEditor {
                 if let Some(description) = &spec.description {
                     lines.push((format!("    {description}"), styles.dim));
                 }
+            }
+        }
+        if !self.in_json.is_empty() {
+            if !self.accepted.is_empty() {
+                lines.push((String::new(), styles.base));
+            }
+            lines.push(("Inputs set in the JSON (press e)".to_owned(), styles.title));
+            for spec in &self.in_json {
+                let required = if spec.required { " (required)" } else { "" };
+                let shape = spec.shape.as_deref().map(|s| format!(", {s}")).unwrap_or_default();
+                let value = match self.input.get(&spec.key) {
+                    Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "?".to_owned()),
+                    None => "not set".to_owned(),
+                };
+                lines.push((format!("  {}{required}{shape}: {value}", spec.key), styles.base));
             }
         }
         lines.push((String::new(), styles.base));
@@ -520,6 +580,30 @@ impl WorkflowConfigEditor {
         lines
     }
 
+    /// The name of the screen, for the frame the caller draws around it.
+    pub fn panel_title(&self) -> String {
+        match self.mode {
+            Mode::Review => format!("Launch {} \u{00B7} review the input", self.workflow),
+            Mode::Json => format!("Launch {} \u{00B7} edit the input JSON", self.workflow),
+            Mode::Field(index) => match self.accepted.get(index) {
+                Some(spec) => format!(
+                    "Launch {} \u{00B7} set {} ({})",
+                    self.workflow,
+                    spec.key,
+                    kind_hint(spec.kind)
+                ),
+                None => format!("Launch {}", self.workflow),
+            },
+        }
+    }
+
+    /// The keys of the screen, for the caller's footer. The editor draws none itself.
+    pub fn shortcut_labels(&self) -> Vec<String> {
+        self.key_hints().split("  ").map(str::to_owned).collect()
+    }
+
+    /// Draws the input and, in the last rows, one status: what is wrong, or what Enter does.
+    /// Every line wraps. The caller draws the frame, its title and the keys.
     pub fn render(&self, area: Rect, buf: &mut Buffer, styles: &WorkflowConfigStyles) {
         let area = area.intersection(buf.area);
         if area.width == 0 || area.height == 0 {
@@ -527,57 +611,54 @@ impl WorkflowConfigEditor {
         }
         buf.set_style(area, styles.base);
 
-        let height = area.height;
-        let footer_rows: u16 = if height >= 4 {
-            2
-        } else if height >= 3 {
-            1
+        let (status, status_style) = self.status(styles);
+        let mut status_rows = wrap_words(&status, area.width as usize);
+        // The status has up to a third of the rows; a short window keeps them all for the input.
+        let status_h = if area.height >= 3 {
+            status_rows.len().min(usize::from(area.height / 3))
         } else {
             0
         };
-        let header_rows: u16 = if height >= 6 { 2 } else { 1 };
-        let body = Rect::new(
-            area.x,
-            area.y + header_rows.min(height),
-            area.width,
-            height.saturating_sub(header_rows + footer_rows),
-        );
-
-        let title = match self.mode {
-            Mode::Review => format!("Launch workflow {}: review input", self.workflow),
-            Mode::Json => format!("Launch workflow {}: edit input JSON", self.workflow),
-            Mode::Field(index) => match self.accepted.get(index) {
-                Some(spec) => format!(
-                    "Launch workflow {}: set {} ({})",
-                    self.workflow,
-                    spec.key,
-                    kind_hint(spec.kind)
-                ),
-                None => format!("Launch workflow {}", self.workflow),
-            },
-        };
-        put(buf, area, 0, &title, styles.title);
+        status_rows.truncate(status_h);
+        let status_h = status_h as u16;
+        let gap = u16::from(status_h > 0 && area.height > status_h + 2);
+        let body = Rect::new(area.x, area.y, area.width, area.height - status_h - gap);
 
         match self.mode {
             Mode::Review => self.render_review(body, buf, styles),
             Mode::Json | Mode::Field(_) => self.render_buffer(body, buf, styles),
         }
-
-        if footer_rows == 2 {
-            let (status, style) = self.status(styles);
-            put(buf, area, height - 2, &status, style);
-        }
-        if footer_rows >= 1 {
-            put(buf, area, height - 1, self.key_hints(), styles.dim);
+        for (row, text) in status_rows.iter().enumerate() {
+            put(buf, area, area.height - status_h + row as u16, text, status_style);
         }
     }
 
+    /// The review, each line wrapped. `scroll` counts lines, not rows, and stops where the rest
+    /// fits.
     fn render_review(&self, body: Rect, buf: &mut Buffer, styles: &WorkflowConfigStyles) {
-        let lines = self.review_lines(styles);
+        let width = body.width as usize;
         let visible = body.height as usize;
-        let scroll = self.scroll.min(lines.len().saturating_sub(visible));
-        for (row, (text, style)) in lines.iter().skip(scroll).take(visible).enumerate() {
-            put(buf, body, row as u16, text, *style);
+        let lines: Vec<(Vec<String>, Style)> = self
+            .review_lines(styles)
+            .into_iter()
+            .map(|(text, style)| (wrap_words(&text, width), style))
+            .collect();
+        let mut fits_from = lines.len();
+        let mut used = 0usize;
+        while fits_from > 0 && used + lines[fits_from - 1].0.len() <= visible {
+            used += lines[fits_from - 1].0.len();
+            fits_from -= 1;
+        }
+        let first = self.scroll.min(fits_from).min(lines.len().saturating_sub(1));
+        let mut row = 0u16;
+        'lines: for (texts, style) in lines.iter().skip(first) {
+            for text in texts {
+                if usize::from(row) >= visible {
+                    break 'lines;
+                }
+                put(buf, body, row, text, *style);
+                row += 1;
+            }
         }
     }
 
@@ -645,21 +726,25 @@ impl WorkflowConfigEditor {
         }
     }
 
+    /// The keys, two spaces between them; `shortcut_labels` hands them out one by one.
     fn key_hints(&self) -> &'static str {
         match self.mode {
-            Mode::Review => {
-                "Enter launch  e edit JSON  Up/Down select  Space set  x clear  PgUp/PgDn scroll  Esc cancel"
+            Mode::Review if self.accepted.is_empty() => {
+                "\u{21B5} launch  Esc back  e edit JSON  PgUp/PgDn scroll"
             }
-            Mode::Json => "Ctrl+S review  Enter newline  Esc discard edits  Ctrl+C cancel",
+            Mode::Review => {
+                "\u{21B5} launch  Esc back  e edit JSON  \u{2191}\u{2193} select  Space set  x clear  PgUp/PgDn scroll"
+            }
+            Mode::Json => "Ctrl+S review  \u{21B5} newline  Esc discard edits  Ctrl+C cancel",
             Mode::Field(index) => {
                 let multiline = self
                     .accepted
                     .get(index)
                     .is_some_and(|spec| spec.kind == WorkflowInputKind::Text);
                 if multiline {
-                    "Enter apply  Alt+Enter newline  Esc back  Ctrl+C cancel"
+                    "\u{21B5} apply  Alt+\u{21B5} newline  Esc back  Ctrl+C cancel"
                 } else {
-                    "Enter apply  Esc back  Ctrl+C cancel"
+                    "\u{21B5} apply  Esc back  Ctrl+C cancel"
                 }
             }
         }
@@ -858,6 +943,104 @@ fn put(buf: &mut Buffer, area: Rect, row: u16, text: &str, style: Style) {
         return;
     }
     buf.set_string(area.x, area.y + row, clip(text, area.width as usize), style);
+}
+
+/// Break `text` at spaces into rows of at most `width` columns. Rows after the first keep the
+/// indent of the first, and a word wider than a row is broken where the row ends.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let indent_len = line.len() - line.trim_start_matches(' ').len();
+        let indent = &line[..indent_len.min(width.saturating_sub(1))];
+        let mut row = indent.to_owned();
+        let mut empty = true;
+        for word in line[indent_len..].split(' ') {
+            if !empty && str_width(&row) + 1 + str_width(word) > width {
+                rows.push(std::mem::replace(&mut row, indent.to_owned()));
+                empty = true;
+            }
+            if !empty {
+                row.push(' ');
+            }
+            for character in word.chars() {
+                let mut bytes = [0u8; 4];
+                let character_width = str_width(character.encode_utf8(&mut bytes));
+                if !empty && str_width(&row) + character_width > width {
+                    rows.push(std::mem::replace(&mut row, indent.to_owned()));
+                }
+                row.push(character);
+                empty = false;
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod launch_panel_tests {
+    use super::*;
+
+    fn drawn(editor: &WorkflowConfigEditor, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        editor.render(area, &mut buf, &WorkflowConfigStyles::default());
+        (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn editor() -> WorkflowConfigEditor {
+        let task = WorkflowInputKey::new("task", WorkflowInputKind::Text)
+            .require()
+            .describe("What the run should do, said in enough words to need a second row zzlast");
+        WorkflowConfigEditor::new("alpha".to_string(), vec![task])
+    }
+
+    #[test]
+    fn words_wrap_with_their_indent_and_long_words_are_broken() {
+        assert_eq!(wrap_words("    one two three", 11), ["    one two", "    three"]);
+        assert_eq!(wrap_words("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrap_words("", 10), [""]);
+    }
+
+    #[test]
+    fn the_review_wraps_every_line_and_draws_no_title_or_keys() {
+        let editor = editor();
+        let rows = drawn(&editor, 36, 30);
+        let text = rows.join("\n");
+        // The end of the description and of the note are on the screen, not past its edge.
+        assert!(text.contains("zzlast"), "{text}");
+        assert!(text.contains("them."), "{text}");
+        assert!(!text.contains("Launch"), "{text}");
+        assert!(!text.contains("PgUp"), "{text}");
+        assert!(!text.contains("Esc"), "{text}");
+    }
+
+    #[test]
+    fn the_caller_gets_the_title_and_every_key() {
+        let mut editor = editor();
+        assert_eq!(editor.panel_title(), "Launch alpha \u{00B7} review the input");
+        assert_eq!(
+            editor.shortcut_labels(),
+            [
+                "\u{21B5} launch",
+                "Esc back",
+                "e edit JSON",
+                "\u{2191}\u{2193} select",
+                "Space set",
+                "x clear",
+                "PgUp/PgDn scroll",
+            ]
+        );
+        editor.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(editor.panel_title(), "Launch alpha \u{00B7} set task (free text)");
+        assert_eq!(
+            editor.shortcut_labels(),
+            ["\u{21B5} apply", "Alt+\u{21B5} newline", "Esc back", "Ctrl+C cancel"]
+        );
+    }
 }
 
 /// Soft-wraps `text` into rows of at most `width` columns. Each row is a byte range plus

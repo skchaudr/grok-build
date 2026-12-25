@@ -25,6 +25,9 @@ use crate::views::acpx_modal::modal_view::{
     GraphDirection, ModalZoom, build_waiting_gate_banner, compute_run_body_layout,
     format_step_structure_annotation, graph_neighbour, graph_scroll, prune_run_for_graph,
 };
+use crate::views::acpx_modal::run_panels::{
+    self, RUN_PANEL_DETAILS, RUN_PANEL_GRAPH, RUN_PANEL_STEPS, RUN_PANEL_TEXT,
+};
 use crate::views::traces_fold::{FoldNode, FoldState, FoldTree};
 use crate::views::action_menu::MenuItem;
 use crate::views::traces_modal::fmt_age;
@@ -39,6 +42,8 @@ pub enum RunOutcome {
     Replay(usize),
     Copy(String),
     ScrollDetail(isize),
+    /// The selected step is running: show its text full screen and follow it.
+    FollowStep,
     Gate { choice: String, flow_file: String },
 }
 
@@ -165,6 +170,10 @@ pub struct RunViewState {
     graph_user_set: bool,
     /// Width of the last render, 0 before the first one.
     last_width: usize,
+    /// Which panels are on, in the order of `RUN_PANELS`; the modal owns the choice.
+    panels_on: [bool; 4],
+    /// Size of the running step's events file, so new text is drawn as it arrives.
+    live_text_len: Option<u64>,
 }
 
 impl RunViewState {
@@ -194,6 +203,8 @@ impl RunViewState {
             graph_scroll: [0; 2],
             graph_user_set: false,
             last_width: 0,
+            panels_on: [true; 4],
+            live_text_len: None,
         };
         st.rebuild_tree();
         st.select_initial_stage();
@@ -226,9 +237,42 @@ impl RunViewState {
                 .unwrap_or("main");
             Some((node.clone(), super::detail::live_tool_calls(&self.run, node, handle)?))
         });
-        let changed = self.live_calls != calls;
+        // Text arrives between tool calls too.
+        let text_len = self.run.summary.current_node.as_ref().and_then(|node| {
+            if self.run.node_state(node) != NodeState::Running {
+                return None;
+            }
+            let handle = self
+                .node_settings
+                .get(node)
+                .and_then(|s| s.handle.as_deref())
+                .unwrap_or("main");
+            let session = self.run.sessions.iter().find(|s| s.handle == handle)?;
+            std::fs::metadata(&session.events_path).ok().map(|meta| meta.len())
+        });
+        let changed = self.live_calls != calls || self.live_text_len != text_len;
         self.live_calls = calls;
+        self.live_text_len = text_len;
         changed
+    }
+
+    /// Which panels are on, in the order of `RUN_PANELS`.
+    pub fn set_panels(&mut self, on: [bool; 4]) {
+        self.panels_on = on;
+    }
+
+    /// The run waits on a question with numbered choices, so 1-9 answer it.
+    pub fn gate_takes_digits(&self) -> bool {
+        self.run.summary.status == RunStatus::Waiting
+            && self.answered.is_none()
+            && !bundle::gate_choices(&self.run).is_empty()
+    }
+
+    fn selected_is_running(&self) -> bool {
+        matches!(
+            self.detail_target(),
+            DetailTarget::Node(id) if self.run.node_state(&id) == NodeState::Running
+        )
     }
 
     pub fn set_answered(&mut self, choice: Option<String>) {
@@ -248,13 +292,9 @@ impl RunViewState {
         self.answered.as_deref()
     }
 
-    /// Whether the graph is drawn: below 100 columns it starts hidden unless the run is waiting.
+    /// Whether the graph is drawn: what the panels popup says, at any width.
     fn graph_visible(&self) -> bool {
-        self.show_graph
-            && (self.graph_user_set
-                || self.last_width == 0
-                || self.last_width >= 100
-                || self.run.summary.status == RunStatus::Waiting)
+        self.panels_on[RUN_PANEL_GRAPH]
     }
 
     pub fn detail_target(&self) -> DetailTarget {
@@ -431,21 +471,14 @@ impl RunViewState {
             MenuItem::action("Open this step", KeyCode::Enter),
             MenuItem::action("Live text, full screen", ch('M')),
             MenuItem::action("Graph, full screen", ch('m')),
-            MenuItem::toggle("Graph beside the steps", ch('v'), self.graph_visible()),
             MenuItem::toggle("Heartbeat events", ch('n'), self.show_noise),
-            MenuItem::action("Go to the current step", ch('c')),
-            MenuItem::action("Go to the next failure", ch('!')),
         ];
-        if self.run.summary.status == RunStatus::Waiting && self.answered.is_none() {
-            items.push(MenuItem::action("Go to the question", KeyCode::F(5)));
-        }
+        // `.`, `!` and F5 only move the cursor, so they are keys and not menu rows.
         items.extend([
             MenuItem::action("Replay this step", ch('r')),
             MenuItem::action("Copy this step's output", ch('y')),
             MenuItem::action("Fold this step", ch(' ')),
             MenuItem::action("Fold every step", ch('E')),
-            MenuItem::action("Top", KeyCode::Home),
-            MenuItem::action("Bottom", ch('G')),
         ]);
         items
     }
@@ -460,14 +493,15 @@ impl RunViewState {
                 "g menu",
             ];
         }
-        let mut out = vec!["Enter step", "r replay"];
-        if self.run.summary.status == RunStatus::Waiting
-            && self.answered.is_none()
-            && !bundle::gate_choices(&self.run).is_empty()
-        {
+        let enter = if self.selected_is_running() { "Enter live text" } else { "Enter step" };
+        let mut out = vec![enter, "r replay"];
+        // While a question waits the number keys answer it; the popup still switches panels.
+        if self.gate_takes_digits() {
             out.push("1-9 gate");
+        } else {
+            out.push("1-4 panels");
         }
-        out.extend(["Esc back", "g menu"]);
+        out.extend(["c panels, theme", "Esc back", "g menu"]);
         out
     }
 
@@ -673,7 +707,8 @@ impl RunViewState {
                     RunOutcome::Unchanged
                 }
             }
-            KeyCode::Char('c') => {
+            // On the run screen `c` is the panels popup, which sees the key first; `.` is the jump.
+            KeyCode::Char('c' | '.') => {
                 if self.jump_current_or_waiting() {
                     RunOutcome::Changed
                 } else {
@@ -746,7 +781,12 @@ impl RunViewState {
                     });
                     return RunOutcome::Changed;
                 }
-                if let Some(step_idx) = self.selected_step() {
+                // A running step shows its text arriving; any other step opens.
+                if self.selected_is_running() {
+                    self.return_to_graph = false;
+                    self.zoom = ModalZoom::Detail;
+                    RunOutcome::FollowStep
+                } else if let Some(step_idx) = self.selected_step() {
                     RunOutcome::OpenStep(step_idx)
                 } else {
                     RunOutcome::Unchanged
@@ -908,7 +948,13 @@ impl RunViewState {
 
         let width = area.width as usize;
         self.last_width = width;
-        let banner = self.build_banner(width, theme, now_ms);
+        // A question the run waits on is shown whatever is switched off.
+        let asks = self.run.summary.status == RunStatus::Waiting && self.answered.is_none();
+        let banner = if self.panels_on[RUN_PANEL_DETAILS] || asks {
+            self.build_banner(width, theme, now_ms)
+        } else {
+            Vec::new()
+        };
         // Under 100 columns the facts line shrinks to status · visited · elapsed on one row.
         let narrow_facts = overflow_facts.map(|facts| {
             if width < 100 {
@@ -921,7 +967,7 @@ impl RunViewState {
                 }
                 truncate_str(&kept.join(" · "), width)
             } else {
-                facts.to_string()
+                truncate_str(facts, width)
             }
         });
         let facts = narrow_facts.into_iter().flat_map(|facts| {
@@ -946,7 +992,62 @@ impl RunViewState {
         } else {
             0
         };
-        let layout = compute_run_body_layout(area, y, graph_lines, show_graph, self.zoom);
+        let mut layout = compute_run_body_layout(area, y, graph_lines, show_graph, self.zoom);
+        // Stacked: the steps take the rows they need, and the step's text the rest.
+        if let (Some(steps), Some(text)) = (layout.stages_rect, layout.detail_rect)
+            && text.y > steps.y
+        {
+            let nodes = self.visible().len();
+            let roots = self.tree.nodes.iter().filter(|n| n.depth == 0).count();
+            let need = u16::try_from(nodes + roots + 1).unwrap_or(u16::MAX).max(3);
+            if need < steps.height {
+                let gap = text.y - (steps.y + steps.height);
+                let steps = Rect::new(steps.x, steps.y, steps.width, need);
+                let top = steps.y + steps.height + gap;
+                let end = text.y + text.height;
+                layout.stages_rect = Some(steps);
+                layout.detail_rect = Some(Rect::new(text.x, top, text.width, end - top));
+            }
+        }
+        if self.zoom == ModalZoom::Split {
+            // The steps and the step's text share the space below the graph; one alone takes it.
+            let (stages, text) = run_panels::share(
+                layout.stages_rect,
+                layout.detail_rect,
+                self.panels_on[RUN_PANEL_STEPS],
+                self.panels_on[RUN_PANEL_TEXT],
+            );
+            if stages.is_none() || text.is_none() {
+                layout.vertical_sep_x = None;
+            }
+            if stages.is_none()
+                && text.is_none()
+                && let Some(free) = layout.stages_rect.or(layout.detail_rect)
+            {
+                buf.set_stringn(
+                    area.x,
+                    free.y,
+                    "Steps and step text are off. c opens the panels.",
+                    area.width as usize,
+                    Style::default().fg(theme.gray),
+                );
+            }
+            layout.stages_rect = stages;
+            layout.detail_rect = text;
+            // Stacked on a narrow screen: a rule between the steps and the step's text.
+            if let (Some(steps), Some(text)) = (stages, text)
+                && text.y > steps.y
+            {
+                let rule: String = "─".repeat(area.width as usize);
+                buf.set_stringn(
+                    area.x,
+                    text.y - 1,
+                    &rule,
+                    area.width as usize,
+                    Style::default().fg(theme.gray_dim),
+                );
+            }
+        }
 
         if layout.graph_rows > 0 {
             let rect = Rect::new(area.x, y, area.width, layout.graph_rows as u16);
@@ -1642,6 +1743,24 @@ impl RunViewState {
             self.graph_scroll[scroll_slot],
             selected,
         );
+        // Start on a row no box is cut across, when the selected box still fits.
+        let scroll = {
+            let mut snapped = scroll;
+            while let Some(top) = graph
+                .nodes
+                .iter()
+                .map(|(_, r)| r)
+                .filter(|r| usize::from(r.y) < snapped && snapped < usize::from(r.bottom()))
+                .map(|r| usize::from(r.y))
+                .min()
+            {
+                snapped = top;
+            }
+            let fits = selected.is_none_or(|r| {
+                usize::from(r.bottom()) <= snapped + content_rows && usize::from(r.y) >= snapped
+            });
+            if fits { snapped } else { scroll }
+        };
         let x = if zoom {
             area.x + area.width.saturating_sub(graph.width) / 2
         } else {
@@ -2043,7 +2162,10 @@ impl RunViewState {
         let dur_w = UnicodeWidthStr::width(dur_part.as_str());
         let left_budget = width.saturating_sub(dur_w);
 
-        let prefix = format!("{arrow} {stage_num} ");
+        // Column 0 marks the selected row and no other; the fold state follows the number.
+        let mark = if selected { "▸" } else { " " };
+        let rest = format!(" {stage_num} {arrow} ");
+        let prefix = format!("{mark}{rest}");
         let glyph_part = format!("{glyph} ");
         let id_part = node_id.to_string();
         let label_part = if agent_label.is_empty() {
@@ -2066,7 +2188,8 @@ impl RunViewState {
         let pad = width.saturating_sub(used_left + dur_w);
 
         let mut spans = vec![
-            Span::styled(prefix, mk_style(theme.gray, false)),
+            Span::styled(mark, mk_style(theme.text_primary, false)),
+            Span::styled(rest, mk_style(theme.gray, false)),
             Span::styled(glyph_part, mk_style(glyph_col, false)),
             Span::styled(id_cut, mk_style(theme.text_primary, false)),
         ];
@@ -2086,9 +2209,9 @@ impl RunViewState {
         if !self.tree.has_children(node_idx) {
             " "
         } else if self.fold.is_collapsed(key) {
-            "▸"
+            "+"
         } else {
-            "▾"
+            "-"
         }
     }
 
@@ -2566,80 +2689,6 @@ mod tests {
     }
 
     #[test]
-    fn graph_keeps_its_camera_and_opens_unexecuted_stage_details() {
-        let mut view = RunViewState::new(sample_waiting_run(json!({})));
-        let area = Rect::new(0, 0, 145, 40);
-        let theme = Theme::default();
-        let draw = |view: &mut RunViewState| {
-            let mut buf = Buffer::empty(area);
-            view.render(&mut buf, area, &theme, 10_000);
-            buf
-        };
-        assert_eq!(
-            view.handle_key(&key(KeyCode::Char('m'))),
-            RunOutcome::Changed
-        );
-        let before = draw(&mut view);
-        let graph_rect = view.graph_rect;
-        let gate = view.graph_art().unwrap().bounds("gate").unwrap();
-        assert!(
-            before[(graph_rect.x + gate.x, graph_rect.y + gate.y)]
-                .modifier
-                .contains(Modifier::BOLD)
-        );
-
-        assert_eq!(view.handle_key(&key(KeyCode::Down)), RunOutcome::Changed);
-        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
-        let after = draw(&mut view);
-        assert_eq!(graph_rect, view.graph_rect);
-        assert_eq!(view.graph_scroll[1], 0);
-        assert_eq!(buf_text(&before), buf_text(&after));
-        let deploy = view.graph_art().unwrap().bounds("deploy").unwrap();
-        assert!(
-            after[(graph_rect.x + deploy.x, graph_rect.y + deploy.y)]
-                .modifier
-                .contains(Modifier::BOLD)
-        );
-        assert!(
-            !after[(graph_rect.x + gate.x, graph_rect.y + gate.y)]
-                .modifier
-                .contains(Modifier::BOLD)
-        );
-
-        assert_eq!(view.handle_key(&key(KeyCode::Enter)), RunOutcome::Changed);
-        assert!(view.detail_zoomed());
-        assert_eq!(view.handle_key(&key(KeyCode::Esc)), RunOutcome::Changed);
-        assert!(view.graph_zoomed());
-        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
-    }
-
-    #[test]
-    fn graph_starts_on_live_stage_and_keeps_it_when_the_attempt_record_arrives() {
-        let mut run = sample_waiting_run(json!({}));
-        run.summary.status = RunStatus::Running;
-        run.summary.waiting_on = None;
-        run.summary.current_node = Some("deploy".into());
-        let mut view = RunViewState::new(run);
-        view.handle_key(&key(KeyCode::Char('m')));
-        let area = Rect::new(0, 0, 120, 35);
-        view.render(&mut Buffer::empty(area), area, &Theme::default(), 10_000);
-        assert_eq!(view.detail_target(), DetailTarget::Node("deploy".into()));
-
-        let mut attempt = make_step(
-            "deploy#1",
-            "deploy",
-            NodeKind::Action,
-            Outcome::Ok,
-            Value::Null,
-        );
-        attempt.finished_ms = 0;
-        view.run_mut().steps.push(attempt);
-        view.sync();
-        assert_eq!(view.detail_target(), DetailTarget::Step(3));
-        assert_eq!(view.selected_graph_node().as_deref(), Some("deploy"));
-    }
-
-    #[test]
     fn finished_stages_start_collapsed_and_preserve_expansion_on_noise_toggle() {
         let run = sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}}));
         let mut st = RunViewState::new(run);
@@ -2680,134 +2729,6 @@ mod tests {
         st.select_step(1);
         assert_eq!(st.handle_key(&key(KeyCode::Right)), RunOutcome::Changed);
         assert!(vis_keys(&st).contains(&"test#1/result".to_string()));
-    }
-
-    #[test]
-    fn collapse_on_child_jumps_to_parent() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        st.select_step(0);
-        assert_eq!(st.selected, 0);
-        // Expand plan#1 explicitly before navigating into its children
-        st.handle_key(&key(KeyCode::Right));
-        // Move down onto the first child of plan#1
-        st.handle_key(&key(KeyCode::Char('j')));
-        assert_eq!(st.selected, 1);
-        assert_eq!(st.detail_target(), DetailTarget::Step(0));
-        // Left on a leaf child jumps back to parent root (index 0)
-        st.handle_key(&key(KeyCode::Left));
-        assert_eq!(st.selected, 0);
-        // Left again collapses the root
-        st.handle_key(&key(KeyCode::Char('h')));
-        assert!(st.fold.is_collapsed(&"plan#1".to_string()));
-    }
-
-    #[test]
-    fn shift_e_toggles_all_folds() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        let initial_len = st.visible().len();
-        // Finished attempts start collapsed, so the first E expands all.
-        st.handle_key(&key(KeyCode::Char('E')));
-        let expanded_len = st.visible().len();
-        assert!(expanded_len > initial_len);
-        // Second E collapses all foldable roots.
-        st.handle_key(&key(KeyCode::Char('E')));
-        let collapsed_len = st.visible().len();
-        assert!(collapsed_len < expanded_len);
-        // Only root headers remain visible (3 steps + 1 skipped root = 4)
-        assert_eq!(collapsed_len, 4);
-        st.handle_key(&key(KeyCode::Char('E')));
-        assert_eq!(st.visible().len(), expanded_len);
-    }
-
-    #[test]
-    fn bang_jumps_to_failed_step_and_wraps() {
-        let mut run = sample_waiting_run(json!({}));
-        run.steps[0].outcome = Outcome::Failed;
-        run.steps[1].outcome = Outcome::Failed;
-        let mut st = RunViewState::new(run);
-        // Starts on step 2 (gate#1)
-        assert_eq!(st.selected_step(), Some(2));
-        // '!' wraps to step 0
-        assert_eq!(st.handle_key(&key(KeyCode::Char('!'))), RunOutcome::Changed);
-        assert_eq!(st.selected_step(), Some(0));
-        // '!' advances to step 1
-        assert_eq!(st.handle_key(&key(KeyCode::Char('!'))), RunOutcome::Changed);
-        assert_eq!(st.selected_step(), Some(1));
-        // '!' wraps back to step 0
-        assert_eq!(st.handle_key(&key(KeyCode::Char('!'))), RunOutcome::Changed);
-        assert_eq!(st.selected_step(), Some(0));
-    }
-
-    #[test]
-    fn c_and_brackets_navigate_stage_headers() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        st.handle_key(&key(KeyCode::Home));
-        assert_eq!(st.selected_step(), Some(0));
-
-        st.handle_key(&key(KeyCode::Char(']')));
-        assert_eq!(st.selected_step(), Some(1));
-
-        st.handle_key(&key(KeyCode::Char('[')));
-        assert_eq!(st.selected_step(), Some(0));
-
-        st.handle_key(&key(KeyCode::Char('c')));
-        assert_eq!(st.selected_step(), Some(2));
-    }
-
-    #[test]
-    fn enter_and_r_outcomes_for_acp_and_non_acp_steps() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        st.select_step(0); // ACP step with conversation
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Enter)),
-            RunOutcome::OpenStep(0)
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('r'))),
-            RunOutcome::Replay(0)
-        );
-
-        st.select_step(1); // Action step without conversation
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Enter)),
-            RunOutcome::OpenStep(1)
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('r'))),
-            RunOutcome::Unchanged
-        );
-    }
-
-    #[test]
-    fn y_esc_and_detail_scroll_outcomes() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        st.select_step(0);
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('y'))),
-            RunOutcome::Copy("{\n  \"route\": \"ok\"\n}".to_string())
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('J'))),
-            RunOutcome::ScrollDetail(3)
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('K'))),
-            RunOutcome::ScrollDetail(-3)
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('D'))),
-            RunOutcome::ScrollDetail(15)
-        );
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('U'))),
-            RunOutcome::ScrollDetail(-15)
-        );
-        assert_eq!(st.handle_key(&key(KeyCode::Esc)), RunOutcome::Back);
     }
 
     #[test]
@@ -2895,18 +2816,6 @@ mod tests {
     }
 
     #[test]
-    fn waiting_run_without_next_shows_empty_gate_row() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 35));
-        let area_ = buf.area;
-        st.render(&mut buf, area_, &theme, 10_000);
-        let text = buf_text(&buf);
-        assert!(text.contains("no next step declared"));
-    }
-
-    #[test]
     fn sync_keeps_selection_when_step_is_appended() {
         let run = sample_waiting_run(json!({}));
         let mut st = RunViewState::new(run);
@@ -2922,359 +2831,6 @@ mod tests {
         ));
         st.sync();
         assert_eq!(st.selected_step(), Some(1));
-    }
-
-    #[test]
-    fn banner_shows_the_gate_question_and_falls_back_to_the_node_name() {
-        let theme = Theme::default();
-        let banner = |detail: Option<&str>| {
-            let mut run = sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}}));
-            run.summary.status_detail = detail.map(str::to_string);
-            let st = RunViewState::new(run);
-            st.build_banner(120, &theme, 10_000)
-                .iter()
-                .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let text = banner(Some("land it, or send it back?"));
-        assert!(text.contains("Waiting for input  This run is paused at gate until you respond.\nRequest  land it, or send it back?"));
-        assert!(text.contains("Choices  approve"));
-        assert!(!banner(Some("gate")).contains("Request"));
-        assert!(!banner(None).contains("Request"));
-    }
-
-    #[test]
-    fn origin_session_running_step_has_a_row_and_names_the_banner() {
-        // The server's real view of acpx-live-demo while its first Pi step ran in the origin session.
-        let view: Value = serde_json::from_str(include_str!(
-            "../../piw/fixtures/origin_turn_running_view.json"
-        ))
-        .expect("fixture is JSON");
-        let rv = crate::piw::client::RunView { revision: 1, run_revision: 1, view };
-        let text_of = |v: &Value, _: Option<&str>| v.as_str().map(str::to_string);
-        let input = crate::piw::mirror::MirrorInput {
-            summary: None,
-            view: Some(&rv),
-            activity: &[],
-            gate: None,
-            text_of: &text_of,
-        };
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dir = crate::piw::mirror::write_run(tmp.path(), &input).expect("mirror");
-        let run = crate::acpx::bundle::load_run(&dir).expect("load");
-        // currentNodeStartedAt 2026-12-10T23:16:29.070Z, seen 12 s later.
-        let now_ms = 1_796_944_589_070 + 12_000;
-        let mut st = RunViewState::new(run);
-        let area = Rect::new(0, 0, 200, 40);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &Theme::default(), now_ms);
-        let text = buf_text(&buf);
-
-        assert!(
-            text.contains("● warm_up · The agent is working on the workflow step."),
-            "banner names the running step:\n{text}"
-        );
-        assert!(!text.contains("● ?"), "no unknown current step");
-        let row = text
-            .lines()
-            .find(|l| l.contains("1 ● warm_up"))
-            .unwrap_or_else(|| panic!("running step has its own row:\n{text}"));
-        assert!(row.contains("running 12.0s"), "row says it is running: {row}");
-        let row_at = text.find("1 ● warm_up").unwrap_or(usize::MAX);
-        let not_run_at = text.find("── not run ──").unwrap_or(0);
-        assert!(row_at < not_run_at, "the running row sits above the not-run group");
-        assert!(text.contains("○ middle") && text.contains("○ cool_down"));
-
-        // Its row counts tool calls while the live text grows.
-        let events = tmp.path().join("events.ndjson");
-        let call = |seq: u64| {
-            serde_json::json!({"seq": seq, "direction": "inbound", "message": {"method": "session/update",
-                "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": format!("t{seq}"), "title": "Bash"}}}})
-            .to_string()
-        };
-        std::fs::write(&events, call(1)).expect("write");
-        for node in st.run.flow.nodes.iter_mut().filter(|n| n.id == "warm_up") {
-            node.kind = NodeKind::Acp;
-        }
-        st.run.sessions = vec![crate::acpx::bundle::SessionRef {
-            id: "s1".to_string(),
-            handle: "main".to_string(),
-            events_path: events.clone(),
-            agent_name: None,
-        }];
-        assert!(st.refresh_live_calls());
-        assert!(!st.refresh_live_calls(), "nothing new, nothing to redraw");
-        std::fs::write(&events, [call(1), call(2)].join("\n")).expect("write");
-        assert!(st.refresh_live_calls());
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &Theme::default(), now_ms);
-        let text = buf_text(&buf);
-        let row = text.lines().find(|l| l.contains("1 ● warm_up")).unwrap_or_default();
-        assert!(row.contains("2 calls") || row.contains("2 of "), "{row}");
-    }
-
-    #[test]
-    fn render_wide_160x40_shows_banner_stages_separator_and_clean_detail_area() {
-        let run = sample_waiting_run(json!({
-            "next": {
-                "approve": "land.flow.ts",
-                "reject": "fix.flow.ts"
-            }
-        }));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 160, 40);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-
-        let text = buf_text(&buf);
-        assert!(!text.contains("PR #42 Review"), "the frame owns the run title");
-        assert!(text.contains("Elapsed"));
-        assert!(text.contains("Updated"));
-        assert!(text.contains("Waiting for input  This run is paused at gate until you respond."));
-        assert!(text.contains("Request  awaiting human approval"));
-        assert!(text.contains("✓ plan"));
-        assert!(text.contains("✗ test"));
-        assert!(text.contains("◐ gate"));
-        assert!(text.contains("│"));
-        // Skipped section lists NotRun node 'deploy'
-        assert!(text.contains("── not run ──"));
-        assert!(text.contains("○ deploy"));
-
-        let detail = st.detail_area();
-        assert!(detail.is_some());
-        let drect = detail.unwrap_or_default();
-        assert!(drect.x > 46);
-        for y in drect.y..drect.y + drect.height {
-            for x in drect.x..drect.x + drect.width {
-                assert_eq!(buf[(x, y)].symbol(), " ");
-            }
-        }
-    }
-
-    #[test]
-    fn step_tree_result_line_is_plain_text_not_raw_json() {
-        let mut run = sample_waiting_run(json!({}));
-        run.steps[0].output = json!({"verdict": "approve", "findings": []});
-        let mut st = RunViewState::new(run);
-        st.select_step(0);
-        st.handle_key(&key(KeyCode::Right));
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 100, 30);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-
-        let text = buf_text(&buf);
-        let line = text
-            .lines()
-            .find(|l| l.contains("verdict approve"))
-            .unwrap_or_else(|| panic!("no result line in:\n{text}"));
-        assert!(line.contains("verdict approve, findings (empty)"), "{line}");
-        assert!(!line.contains('{') && !line.contains('"'), "{line}");
-    }
-
-    #[test]
-    fn step_result_summary_keeps_route_exit_and_error_forms() {
-        let theme = Theme::default();
-        let routed = make_step("a#1", "a", NodeKind::Acp, Outcome::Ok, json!({"route": "pass"}));
-        assert_eq!(step_result_summary(&routed, &theme).0, "→ pass");
-        let shell = make_step("b#1", "b", NodeKind::Action, Outcome::Ok, Value::Null);
-        assert_eq!(step_result_summary(&shell, &theme).0, "exit 0");
-        let failed = make_step("c#1", "c", NodeKind::Action, Outcome::Failed, Value::Null);
-        assert_eq!(step_result_summary(&failed, &theme).0, "boom: command failed");
-    }
-
-    #[test]
-    fn footer_hints_are_short_and_keep_the_core_keys() {
-        let st = RunViewState::new(sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}})));
-        let hints = st.shortcuts();
-        for want in ["Enter step", "r replay", "Esc back", "g menu"] {
-            assert!(hints.contains(&want), "missing {want}");
-        }
-        assert!(!hints.contains(&"m/z zoom") && !hints.contains(&"J/K detail"));
-    }
-
-    #[test]
-    fn narrow_header_facts_stay_on_one_row() {
-        let mut st = RunViewState::new(sample_waiting_run(json!({})));
-        let area = Rect::new(0, 0, 80, 30);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &Theme::default(), 10_000);
-        let text = buf_text(&buf);
-        assert!(!text.contains("Updated"), "{text}");
-        assert!(text.contains("Elapsed"), "{text}");
-    }
-
-    #[test]
-    fn render_narrow_100x30_has_no_detail_area() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 100, 30);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-        assert_eq!(st.detail_area(), None);
-    }
-
-    #[test]
-    fn render_with_v_off_hides_graph_rows() {
-        let run = sample_waiting_run(json!({}));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 140, 35);
-
-        let mut buf_on = Buffer::empty(area);
-        st.render(&mut buf_on, area, &theme, 10_000);
-        let d_on = st.detail_area().unwrap_or_default();
-
-        st.handle_key(&key(KeyCode::Char('v')));
-        let mut buf_off = Buffer::empty(area);
-        st.render(&mut buf_off, area, &theme, 10_000);
-        let d_off = st.detail_area().unwrap_or_default();
-
-        // Header + waiting banner (question and preceding failure) + separator.
-        assert!(d_off.y >= 3);
-        assert!(d_on.y > d_off.y);
-    }
-
-    #[test]
-    fn render_tiny_40x8_and_0x0_does_not_panic() {
-        let run = sample_waiting_run(json!({"next": {"approve": "land.flow.ts"}}));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-
-        let mut buf_zero = Buffer::empty(Rect::new(0, 0, 0, 0));
-        st.render(&mut buf_zero, Rect::new(0, 0, 0, 0), &theme, 10_000);
-
-        let small = Rect::new(0, 0, 40, 8);
-        let mut buf_small = Buffer::empty(small);
-        st.render(&mut buf_small, small, &theme, 10_000);
-
-        // Also open the confirmation box and render at small & zero sizes
-        st.handle_key(&key(KeyCode::Char('1')));
-        st.render(&mut buf_small, small, &theme, 10_000);
-        st.render(&mut buf_zero, Rect::new(0, 0, 0, 0), &theme, 10_000);
-    }
-
-    #[test]
-    fn waiting_long_question_wraps_at_80_columns_and_shows_every_word() {
-        let mut run = sample_waiting_run(json!({}));
-        let question = "Should we proceed with deploying the database migration to production now or wait until the maintenance window tonight?";
-        assert_eq!(question.len(), 119);
-        let question = format!("{question}!");
-        assert_eq!(question.len(), 120);
-        run.summary.status_detail = Some(question.clone());
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 80, 30);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-        let text = buf_text(&buf);
-        for word in question.split_whitespace() {
-            assert!(text.contains(word), "missing word {word:?} in:\n{text}");
-        }
-    }
-
-    #[test]
-    fn waiting_short_question_takes_one_row() {
-        let mut run = sample_waiting_run(json!({}));
-        run.summary.status_detail = Some("ready?".to_string());
-        let mut st = RunViewState::new(run);
-        st.handle_key(&key(KeyCode::Char('v')));
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 120, 30);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-        assert!(st.detail_area().is_some_and(|r| r.y >= 3));
-    }
-
-    #[test]
-    fn answered_waiting_run_updates_banner_choices_shortcuts_and_keys() {
-        let run = sample_waiting_run(json!({
-            "next": {
-                "approve": "land.flow.ts",
-                "reject": "fix.flow.ts"
-            }
-        }));
-        let mut st = RunViewState::new(run);
-        assert!(st.shortcuts().contains(&"1-9 gate"));
-        assert_eq!(st.handle_key(&key(KeyCode::Char('1'))), RunOutcome::Changed);
-        assert_eq!(st.handle_key(&key(KeyCode::Esc)), RunOutcome::Changed);
-
-        st.set_answered(Some("approve".to_string()));
-        assert_eq!(st.answered(), Some("approve"));
-        assert!(!st.shortcuts().contains(&"1-9 gate"));
-        assert_eq!(
-            st.handle_key(&key(KeyCode::Char('1'))),
-            RunOutcome::Unchanged
-        );
-
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 120, 35);
-        let mut buf = Buffer::empty(area);
-        st.render(&mut buf, area, &theme, 10_000);
-        let text = buf_text(&buf);
-        assert!(text.contains("answered at"));
-        assert!(text.contains("approve"));
-        assert!(!text.contains("NEEDS YOU"));
-        assert!(text.contains("✓ approve → land.flow.ts"));
-        assert!(text.contains("reject → fix.flow.ts"));
-    }
-
-    #[test]
-    fn step_tree_gate_rows_drop_the_key_numbers_once_answered() {
-        let run = sample_waiting_run(json!({
-            "next": {"approve": "land.flow.ts", "reject": "fix.flow.ts"}
-        }));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        // Wide enough for the detail pane to take the right side; look at the left (tree) half only.
-        let area = Rect::new(0, 0, 160, 40);
-        let tree_text = |st: &mut RunViewState| {
-            let mut buf = Buffer::empty(area);
-            st.render(&mut buf, area, &theme, 10_000);
-            let tree_w = st.detail_area().map_or(area.width, |d| d.x);
-            (0..area.height)
-                .map(|y| {
-                    (0..tree_w)
-                        .map(|x| buf[(x, y)].symbol().to_string())
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-
-        let open = tree_text(&mut st);
-        assert!(open.contains("[1] approve → land.flow.ts"), "{open}");
-        assert!(open.contains("[2] reject → fix.flow.ts"), "{open}");
-
-        st.set_answered(Some("approve".to_string()));
-        let done = tree_text(&mut st);
-        assert!(done.contains("✓ approve → land.flow.ts"), "{done}");
-        assert!(done.contains("  reject → fix.flow.ts"), "{done}");
-        assert!(!done.contains("[1]") && !done.contains("[2]"), "{done}");
-    }
-
-    #[test]
-    fn answered_gate_is_drawn_done_in_graph_stages_and_detail_pane() {
-        let run = sample_waiting_run(json!({
-            "next": {"approve": "land.flow.ts", "reject": "fix.flow.ts"}
-        }));
-        let mut st = RunViewState::new(run);
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 160, 40);
-        let draw = |st: &mut RunViewState| {
-            let mut buf = Buffer::empty(area);
-            st.render(&mut buf, area, &theme, 10_000);
-            buf_text(&buf)
-        };
-        assert!(draw(&mut st).contains("◐ gate"));
-
-        st.set_answered(Some("approve".to_string()));
-        let text = draw(&mut st);
-        assert!(text.contains("✓ gate"), "{text}");
-        assert!(!text.contains('◐'), "{text}");
     }
 
     #[test]

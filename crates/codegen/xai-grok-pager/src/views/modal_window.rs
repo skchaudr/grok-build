@@ -402,6 +402,71 @@ pub fn render_modal_window(
     })
 }
 
+/// A full-window screen with no frame of its own, for screens made of panels that each draw
+/// their border: no outer border, no close button, no side padding. A title, when there is one,
+/// takes the first row; the shortcuts take the last row, and more only when they do not fit.
+/// The caller paints the background. `config.sizing` and `config.tabs` are not used.
+pub fn render_frameless_window(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &mut ModalWindowState,
+    config: &ModalWindowConfig<'_>,
+    theme: &Theme,
+) -> Option<ModalContentArea> {
+    state.close_button_rect = None;
+    state.tab_rects.clear();
+    if area.width < 20 || area.height < 6 {
+        state.popup_area = None;
+        state.shortcut_hits.clear();
+        return None;
+    }
+    state.popup_area = Some(area);
+
+    let title_rows = u16::from(!config.title.is_empty());
+    if title_rows == 1 {
+        let style = Style::default()
+            .fg(theme.text_primary)
+            .bg(theme.bg_base)
+            .add_modifier(Modifier::BOLD);
+        buf.set_stringn(
+            area.x + 1,
+            area.y,
+            config.title,
+            usize::from(area.width - 2),
+            style,
+        );
+    }
+    let footer_width = area.width - 2;
+    let footer_lines = shortcuts_rows_needed(config.shortcuts, footer_width)
+        .max(1)
+        .min(area.height - title_rows);
+    let footer = Rect {
+        x: area.x + 1,
+        y: area.y + area.height - footer_lines,
+        width: footer_width,
+        height: footer_lines,
+    };
+    let content = Rect {
+        x: area.x,
+        y: area.y + title_rows,
+        width: area.width,
+        height: area.height - title_rows - footer_lines,
+    };
+    state.shortcut_hits = render_modal_shortcuts(
+        buf,
+        footer,
+        config.shortcuts,
+        state.hovered_shortcut,
+        theme,
+    );
+    Some(ModalContentArea {
+        content,
+        footer,
+        inner_x: area.x,
+        inner_width: area.width,
+    })
+}
+
 /// Render the `[✗]` close button on the top-right border of the modal.
 pub(crate) fn render_close_button(
     buf: &mut Buffer,

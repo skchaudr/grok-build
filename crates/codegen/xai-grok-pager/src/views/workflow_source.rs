@@ -168,10 +168,206 @@ fn plain_lit(v: &str) -> Option<String> {
     Some(decode(v.get(1..i.min(b.len()))?))
 }
 
+/// What an arrow function returns: the `x` of `() => x` or `(ctx) => x`.
 fn arrow_body(v: &str) -> Option<&str> {
     let v = strip_trivia(v);
-    let rest = v.strip_prefix("()")?.trim_start().strip_prefix("=>")?;
+    if !v.starts_with('(') {
+        return None;
+    }
+    let close = close_of(v.as_bytes(), 0)?;
+    let rest = v[close + 1..].trim_start().strip_prefix("=>")?;
     Some(rest.trim_start())
+}
+
+/// The index after the string, template or comment that starts at `i`; None when code starts there.
+fn skip_quiet(b: &[u8], i: usize) -> Option<usize> {
+    match b[i] {
+        q @ (b'"' | b'\'') => {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != q && b[j] != b'\n' {
+                if b[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            Some((j + 1).min(b.len()))
+        }
+        b'`' => {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'`' {
+                if b[j] == b'\\' {
+                    j += 2;
+                } else if b[j] == b'$' && b.get(j + 1) == Some(&b'{') {
+                    j = close_of(b, j + 1).map_or(b.len(), |close| close + 1);
+                } else {
+                    j += 1;
+                }
+            }
+            Some((j + 1).min(b.len()))
+        }
+        b'/' if b.get(i + 1) == Some(&b'/') => {
+            Some(b[i..].iter().position(|c| *c == b'\n').map_or(b.len(), |n| i + n))
+        }
+        b'/' if b.get(i + 1) == Some(&b'*') => {
+            let mut j = i + 2;
+            while j + 1 < b.len() && !(b[j] == b'*' && b[j + 1] == b'/') {
+                j += 1;
+            }
+            Some((j + 2).min(b.len()))
+        }
+        _ => None,
+    }
+}
+
+/// The index of the bracket that closes the one at `open`. Brackets in strings, templates and
+/// comments do not count.
+fn close_of(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < b.len() {
+        if let Some(next) = skip_quiet(b, i) {
+            i = next;
+            continue;
+        }
+        match b[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
+}
+
+/// The function a prompt's code hands the work to: the `name` of `name(..)` or `(ctx) => name(..)`.
+fn called_name(expr: &str) -> Option<&str> {
+    let body = arrow_body(expr).unwrap_or_else(|| strip_trivia(expr)).trim();
+    let end = body.bytes().position(|c| !is_ident(c))?;
+    let (name, rest) = body.split_at(end);
+    if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    let rest = rest.trim_start();
+    if !rest.starts_with('(') {
+        return None;
+    }
+    (close_of(rest.as_bytes(), 0)? + 1 == rest.len()).then_some(name)
+}
+
+/// The bytes of `function name(..) {..}` in the file, from `function` to its closing brace.
+fn function_range(source: &str, name: &str) -> Option<(usize, usize)> {
+    let b = source.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(next) = skip_quiet(b, i) {
+            i = next;
+            continue;
+        }
+        if b[i..].starts_with(b"function") && (i == 0 || !is_ident(b[i - 1])) {
+            let gap = i + "function".len();
+            let mut j = gap;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let after = j + name.len();
+            if j > gap
+                && b[j..].starts_with(name.as_bytes())
+                && !b.get(after).is_some_and(|c| is_ident(*c))
+            {
+                let mut params = after;
+                while params < b.len() && b[params] != b'(' {
+                    params += 1;
+                }
+                let mut open = close_of(b, params)? + 1;
+                while open < b.len() && b[open] != b'{' {
+                    open = skip_quiet(b, open).unwrap_or(open + 1);
+                }
+                let close = close_of(b, open)?;
+                return Some((i, close + 1));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The function in this file that a code prompt calls, and its whole declaration. That is where
+/// the words of such a prompt are, so it is what the bench opens for editing.
+pub fn prompt_function(source: &str, expr: &str) -> Option<(String, String)> {
+    let name = called_name(expr)?;
+    let (start, end) = function_range(source, name)?;
+    Some((name.to_string(), source[start..end].to_string()))
+}
+
+/// An edit of code is kept only when the file still reads with the steps it had.
+fn same_steps(before: &str, after: &str) -> Result<(), String> {
+    let ids = |text: &str| {
+        read_steps(text).map(|steps| steps.into_iter().map(|s| s.id).collect::<Vec<_>>())
+    };
+    match (ids(before), ids(after)) {
+        (Ok(a), Ok(b)) if a == b => Ok(()),
+        _ => Err("not saved: with this code the steps of the file can no longer be read".to_string()),
+    }
+}
+
+/// Replace the declaration of function `name` with `text`, as code.
+pub fn set_function(source: &str, name: &str, text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(format!("not saved: function {name} would be empty"));
+    }
+    let (start, end) = function_range(source, name)
+        .ok_or_else(|| format!("function {name} is no longer in the file"))?;
+    let out = apply(source, vec![Edit { start, end, text: text.to_string() }])?;
+    same_steps(source, &out)?;
+    Ok(out)
+}
+
+/// Replace the code that builds a step's prompt with `code`, written as code and not as a string.
+pub fn set_prompt_code(source: &str, step: &str, code: &str) -> Result<String, String> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Err("not saved: the prompt would have no code".to_string());
+    }
+    let p = parse(source)?;
+    let node = p.node(step)?;
+    let body = node.body()?;
+    let o = Obj::new(body);
+    let cur = o.get("prompt").ok_or_else(|| format!("{step} has no prompt"))?;
+    let vo = off(source, cur);
+    let mut text = code.to_string();
+    // A comment at the end must not swallow the comma that follows the value.
+    if code.lines().last().is_some_and(|line| line.contains("//")) {
+        text.push('\n');
+    }
+    if !keyed(source, vo) {
+        text = format!("prompt: {text}");
+    }
+    let out = apply(source, vec![Edit { start: vo, end: vo + cur.len(), text }])?;
+    same_steps(source, &out)?;
+    Ok(out)
+}
+
+/// Add a step as `add_step` does, with its prompt as a function: pi-workflows refuses a prompt
+/// that is a bare string.
+pub fn add_agent_step(source: &str, after: Option<&str>, id: &str) -> Result<String, String> {
+    let text = add_step(source, after, id)?;
+    let prompt = read_steps(&text)?.into_iter().find(|s| s.id == id).map(|s| s.prompt);
+    match prompt {
+        Some(SettingValue::Literal(words)) => {
+            set_setting(&text, id, Setting::Prompt, &words, false)
+        }
+        _ => Ok(text),
+    }
 }
 
 fn prompt_lit(v: &str) -> Option<String> {
@@ -204,6 +400,101 @@ fn call_args(expr: &str) -> Option<(&str, &str)> {
         expr[..i].rsplit('.').next().unwrap_or(""),
         &expr[i + 1..close],
     ))
+}
+
+/// The index after the `]` that closes the list opening at `open`. Brackets inside strings are
+/// passed over.
+fn list_end(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < b.len() {
+        match b[i] {
+            quote @ (b'"' | b'\'' | b'`') => {
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The names `v` stands for: a plain list, a top-level const list (`WORK_TOOLS`), or a list
+/// that spreads one (`[...WORK_TOOLS, "Edit"]`).
+fn resolve_list(v: &str, lists: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
+    let v = v.trim();
+    if !v.is_empty() && v.bytes().all(ident_byte) {
+        return lists.get(v).cloned();
+    }
+    let mut names = Vec::new();
+    for item in split_top(literal_body(v, b'[')?).iter() {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        match item.strip_prefix("...") {
+            Some(name) => names.extend(lists.get(name.trim())?.iter().cloned()),
+            None => names.push(plain_lit(item)?),
+        }
+    }
+    Some(names)
+}
+
+/// Top-level `const NAME = [..]` lists of plain strings, on one line or several.
+fn top_const_lists(source: &str) -> HashMap<String, Vec<String>> {
+    let bytes = source.as_bytes();
+    let mut texts: Vec<(String, &str)> = Vec::new();
+    for line in source.lines() {
+        let rest = line.strip_prefix("export ").unwrap_or(line);
+        let Some(rest) = rest.strip_prefix("const ") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once('=') else {
+            continue;
+        };
+        // `const NAME: string[] = [..]` names NAME.
+        let name = name.split(':').next().unwrap_or("").trim();
+        if name.is_empty() || !name.bytes().all(ident_byte) {
+            continue;
+        }
+        let mut start = off(source, value);
+        while bytes.get(start).is_some_and(|c| c.is_ascii_whitespace()) {
+            start += 1;
+        }
+        if bytes.get(start) != Some(&b'[') {
+            continue;
+        }
+        let Some(end) = list_end(bytes, start) else {
+            continue;
+        };
+        texts.push((name.to_string(), &source[start..end]));
+    }
+    let mut found = HashMap::new();
+    // Twice, so a list that spreads another one is read too.
+    for _ in 0..2 {
+        for (name, text) in &texts {
+            if found.contains_key(name) {
+                continue;
+            }
+            if let Some(list) = resolve_list(text, &found) {
+                found.insert(name.clone(), list);
+            }
+        }
+    }
+    found
 }
 
 fn top_consts(source: &str) -> HashMap<String, String> {
@@ -477,10 +768,9 @@ impl<'a> Parsed<'a> {
             return None;
         }
         let flat = cur.split_whitespace().collect::<Vec<_>>().join(" ");
-        let brief: String = flat.chars().take(40).collect();
-        let dots = if flat.chars().count() > 40 { "…" } else { "" };
+        let verb = if setting == Setting::Tools { "are" } else { "is" };
         Some(format!(
-            "{label} is computed by code ({brief}{dots}); replacing it with text needs an explicit overwrite"
+            "{label} {verb} computed by code and cannot be replaced with a plain value here: {flat}"
         ))
     }
 }
@@ -639,7 +929,7 @@ fn edge_text(from: &str, to: &str) -> String {
 
 fn agent_entry(indent: &str, id: &str, model: &str, session: &str) -> String {
     format!(
-        "{id}: agent({{\n{indent}  agent: \"claude\",\n{indent}  model: {},\n{indent}  session: {},\n{indent}  allowedTools: [],\n{indent}  prompt: \"Describe what this step should do.\",\n{indent}}}),",
+        "{id}: agent({{\n{indent}  agent: \"claude\",\n{indent}  model: {},\n{indent}  session: {},\n{indent}  allowedTools: [],\n{indent}  prompt: () => \"Describe what this step should do.\",\n{indent}}}),",
         quote(model),
         quote(session)
     )
@@ -648,7 +938,31 @@ fn agent_entry(indent: &str, id: &str, model: &str, session: &str) -> String {
 /// Steps in run order: follow edges from startAt, then the rest in file order.
 pub fn read_steps(source: &str) -> Result<Vec<Step>, String> {
     let p = parse(source)?;
-    Ok(p.order().into_iter().map(|i| p.step(&p.nodes[i])).collect())
+    let lists = top_const_lists(source);
+    Ok(p
+        .order()
+        .into_iter()
+        .map(|i| {
+            let node = &p.nodes[i];
+            let mut step = p.step(node);
+            // Tools named by a shared list (`allowedTools: WORK_TOOLS`) are that list.
+            if step.tools.is_none() {
+                step.tools = node
+                    .body
+                    .and_then(|body| Obj::new(body).get("allowedTools"))
+                    .and_then(|v| resolve_list(v, &lists));
+            }
+            step
+        })
+        .collect())
+}
+
+/// The code a step's tools are computed by, when they are neither a list nor a shared list.
+pub fn tools_code(source: &str, step: &str) -> Option<String> {
+    let p = parse(source).ok()?;
+    let body = p.node(step).ok()?.body?;
+    let v = Obj::new(body).get("allowedTools")?.trim();
+    resolve_list(v, &top_const_lists(source)).is_none().then(|| v.to_string())
 }
 
 /// The shared top-level const a step's value comes from (for example `MODEL`), when it uses one.
@@ -657,7 +971,80 @@ pub fn shared_const(source: &str, step: &str, setting: Setting) -> Option<String
     let p = parse(source).ok()?;
     let body = p.node(step).ok()?.body?;
     let v = Obj::new(body).get(key)?.trim();
+    if setting == Setting::Tools {
+        let named = !v.is_empty()
+            && v.bytes().all(ident_byte)
+            && top_const_lists(source).contains_key(v);
+        return named.then(|| v.to_string());
+    }
     p.const_of(v).map(|_| v.to_string())
+}
+
+/// Each step's harness: its `agent:` value, as written. A step with no `agent` key is left out.
+pub fn harnesses(source: &str) -> HashMap<String, String> {
+    let Ok(p) = parse(source) else {
+        return HashMap::new();
+    };
+    p.nodes
+        .iter()
+        .filter_map(|n| {
+            let v = Obj::new(n.body?).get("agent")?;
+            Some((n.id.clone(), string_lit(v).unwrap_or_else(|| v.trim().to_string())))
+        })
+        .collect()
+}
+
+/// The text with the workflow's own `name:` changed from `old` to `new`. A name that is not
+/// `old`, or that code computes, stays as it is.
+pub fn rename_workflow(source: &str, old: &str, new: &str) -> String {
+    let Ok(p) = parse(source) else {
+        return source.to_string();
+    };
+    let Some(v) = p.root.get("name") else {
+        return source.to_string();
+    };
+    if string_lit(v).as_deref() != Some(old) {
+        return source.to_string();
+    }
+    let so = off(source, v);
+    apply(source, vec![Edit { start: so, end: so + v.len(), text: quote(new) }])
+        .unwrap_or_else(|_| source.to_string())
+}
+
+/// Set a step's harness: its `agent:` key. `pi`, or nothing, takes the key out, which is how
+/// the file says a Pi step. A harness that code computes is refused. Tool names are not
+/// respelled here; the caller writes the step's tools into the text this gives back.
+pub fn set_harness(source: &str, step: &str, harness: &str) -> Result<String, String> {
+    let p = parse(source)?;
+    let node = p.node(step)?;
+    let body = node.body()?;
+    let o = Obj::new(body);
+    let name = harness.trim();
+    let remove = name.is_empty() || name == "pi";
+    match o.get("agent") {
+        Some(cur) => {
+            if string_lit(cur).is_none() {
+                return Err(
+                    "code sets this step's harness; change it in the workflow file".to_string()
+                );
+            }
+            let vo = off(source, cur);
+            let vend = vo + cur.len();
+            if remove {
+                let (s, e) = remove_range(source, key_start(source, vo), vend);
+                return apply(source, vec![Edit { start: s, end: e, text: String::new() }]);
+            }
+            apply(source, vec![Edit { start: vo, end: vend, text: quote(name) }])
+        }
+        None => {
+            if remove {
+                return Ok(source.to_string());
+            }
+            let value = quote(name);
+            let edit = insert_key(source, &o, body, |_| format!("agent: {value}"));
+            apply(source, vec![edit])
+        }
+    }
 }
 
 fn setting_key(setting: Setting) -> &'static str {
@@ -672,6 +1059,7 @@ fn setting_key(setting: Setting) -> &'static str {
 
 /// Text for Model, Session, CallLimit and Prompt; an empty value removes an optional key.
 /// Refuses a Code value unless `overwrite_code`. Every byte outside the one value stays as it is.
+/// A prompt is always written as a function, the only form pi-workflows takes.
 /// Changing a model that comes from a shared const writes the literal on this step only.
 pub fn set_setting(
     source: &str,
@@ -713,8 +1101,13 @@ pub fn set_setting(
                 let (s, e) = remove_range(source, key_start(source, vo), vend);
                 return apply(source, vec![Edit { start: s, end: e, text: String::new() }]);
             }
-            let mut text = if setting == Setting::Prompt && arrow_body(cur).and_then(plain_lit).is_some() {
-                format!("() => {new}")
+            let mut text = if setting == Setting::Prompt {
+                // A plain-text arrow keeps its own head (`() =>`, `(ctx) =>`); a bare string or
+                // code becomes `() => "text"`.
+                match arrow_body(cur).filter(|body| plain_lit(body).is_some()) {
+                    Some(body) => format!("{}{new}", &cur[..off(cur, body)]),
+                    None => format!("() => {new}"),
+                }
             } else {
                 new
             };
@@ -727,6 +1120,7 @@ pub fn set_setting(
             if remove {
                 return Ok(source.to_string());
             }
+            let new = if setting == Setting::Prompt { format!("() => {new}") } else { new };
             let edit = insert_key(source, &o, body, |_| format!("{key}: {new}"));
             apply(source, vec![edit])
         }
@@ -734,6 +1128,18 @@ pub fn set_setting(
 }
 
 pub fn set_tools(source: &str, step: &str, tools: &[String]) -> Result<String, String> {
+    set_tools_over(source, step, tools, false)
+}
+
+/// As `set_tools`. Tools that come from a shared list (`WORK_TOOLS`) are written as a list on
+/// this step only, and the shared list stays. Tools that code computes are refused unless
+/// `overwrite_code`.
+pub fn set_tools_over(
+    source: &str,
+    step: &str,
+    tools: &[String],
+    overwrite_code: bool,
+) -> Result<String, String> {
     let p = parse(source)?;
     let node = p.node(step)?;
     let body = node.body()?;
@@ -744,8 +1150,11 @@ pub fn set_tools(source: &str, step: &str, tools: &[String]) -> Result<String, S
     );
     let edit = match o.get("allowedTools") {
         Some(cur) => {
-            if let Some(reason) = p.code_reason(Setting::Tools, cur) {
-                return Err(reason);
+            let readable = resolve_list(cur, &top_const_lists(source)).is_some();
+            if !overwrite_code && !readable {
+                if let Some(reason) = p.code_reason(Setting::Tools, cur) {
+                    return Err(reason);
+                }
             }
             let vo = off(source, cur);
             let text = if keyed(source, vo) {
@@ -758,6 +1167,72 @@ pub fn set_tools(source: &str, step: &str, tools: &[String]) -> Result<String, S
         None => insert_key(source, &o, body, |_| format!("allowedTools: {list}")),
     };
     apply(source, vec![edit])
+}
+
+#[cfg(test)]
+mod shared_tool_list_tests {
+    use super::*;
+
+    const SHARED: &str = r#"const WORK_TOOLS = ["Read", "Grep", "Bash(rg:*)"];
+export default defineWorkflow({
+  name: "demo",
+  startAt: "scout",
+  nodes: {
+    scout: agent({ agent: "claude", allowedTools: WORK_TOOLS, prompt: () => "Find it." }),
+    build: agent({ agent: "claude", allowedTools: [...WORK_TOOLS, "Edit"], prompt: () => "Build it." }),
+  },
+  edges: [],
+});
+"#;
+
+    fn tools_of(source: &str, id: &str) -> Option<Vec<String>> {
+        let steps = read_steps(source).expect("steps");
+        steps.into_iter().find(|step| step.id == id).expect("the step").tools
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn tools_from_a_shared_list_are_read_and_changed_on_one_step() {
+        assert_eq!(tools_of(SHARED, "scout"), Some(names(&["Read", "Grep", "Bash(rg:*)"])));
+        assert_eq!(
+            tools_of(SHARED, "build"),
+            Some(names(&["Read", "Grep", "Bash(rg:*)", "Edit"]))
+        );
+        assert_eq!(
+            shared_const(SHARED, "scout", Setting::Tools).as_deref(),
+            Some("WORK_TOOLS")
+        );
+        assert_eq!(tools_code(SHARED, "scout"), None);
+
+        let changed = set_tools(SHARED, "scout", &names(&["Read"])).expect("a shared list is changed");
+        assert!(changed.contains("allowedTools: [\"Read\"]"), "{changed}");
+        // The shared list and the other step stay as they were.
+        assert!(
+            changed.contains("const WORK_TOOLS = [\"Read\", \"Grep\", \"Bash(rg:*)\"];"),
+            "{changed}"
+        );
+        assert_eq!(
+            tools_of(&changed, "build"),
+            Some(names(&["Read", "Grep", "Bash(rg:*)", "Edit"]))
+        );
+        assert_eq!(shared_const(&changed, "scout", Setting::Tools), None);
+    }
+
+    #[test]
+    fn tools_computed_by_code_are_named_in_a_whole_sentence_and_replaced_only_when_asked() {
+        let source = SHARED.replace("allowedTools: WORK_TOOLS", "allowedTools: pickTools(\"scout\")");
+        assert_eq!(tools_of(&source, "scout"), None);
+        assert_eq!(tools_code(&source, "scout").as_deref(), Some("pickTools(\"scout\")"));
+        let reason = set_tools(&source, "scout", &names(&["Read"])).expect_err("code is kept");
+        assert!(reason.starts_with("the tools are computed by code"), "{reason}");
+        assert!(reason.ends_with("pickTools(\"scout\")"), "{reason}");
+        let changed =
+            set_tools_over(&source, "scout", &names(&["Read"]), true).expect("asked to replace");
+        assert_eq!(tools_of(&changed, "scout"), Some(names(&["Read"])));
+    }
 }
 
 /// Inserts an agent step after `after` (None: first) and joins the edges around it.
@@ -1152,9 +1627,86 @@ export default defineWorkflow({
     fn code_values_need_an_overwrite() {
         assert!(set_setting(FIXTURE, "scout", Setting::Prompt, "hi", false).is_err());
         let out = set_setting(FIXTURE, "scout", Setting::Prompt, "hi", true).unwrap();
+        // The text is written as a function; pi-workflows refuses a bare string.
+        assert!(out.contains("prompt: () => \"hi\""), "{out}");
         let steps = read_steps(&out).unwrap();
         assert_eq!(steps[0].prompt, SettingValue::Literal("hi".into()));
         assert_eq!(steps[1].prompt, SettingValue::Literal("Write the diff.".into()));
+    }
+
+    #[test]
+    fn a_bare_string_prompt_is_rewritten_as_a_function() {
+        let bare = FIXTURE.replacen("prompt: () => \"Write the diff.\"", "prompt: \"Write the diff.\"", 1);
+        assert_ne!(bare, FIXTURE);
+        let out = set_setting(&bare, "build", Setting::Prompt, "New text", false).unwrap();
+        assert_eq!(
+            out,
+            FIXTURE.replacen("() => \"Write the diff.\"", "() => \"New text\"", 1)
+        );
+    }
+
+    #[test]
+    fn a_plain_text_arrow_with_a_parameter_reads_as_text_and_keeps_its_head() {
+        let src = set_prompt_code(FIXTURE, "build", "(ctx) => \"Plain.\"").unwrap();
+        assert_eq!(
+            read_steps(&src).unwrap()[1].prompt,
+            SettingValue::Literal("Plain.".into())
+        );
+        let out = set_setting(&src, "build", Setting::Prompt, "New", false).unwrap();
+        assert!(out.contains("prompt: (ctx) => \"New\""), "{out}");
+    }
+
+    #[test]
+    fn prompt_code_is_written_back_as_code() {
+        let out = set_prompt_code(FIXTURE, "build", "(ctx) => scoutPrompt(ctx, false)").unwrap();
+        assert_eq!(
+            out,
+            FIXTURE.replacen("() => \"Write the diff.\"", "(ctx) => scoutPrompt(ctx, false)", 1)
+        );
+        assert!(matches!(read_steps(&out).unwrap()[1].prompt, SettingValue::Code(_)));
+        // A comment at the end does not swallow the comma after the value.
+        let out = set_prompt_code(FIXTURE, "build", "() => buildIt() // zz").unwrap();
+        assert!(out.contains("prompt: () => buildIt() // zz\n"), "{out}");
+        assert_eq!(read_steps(&out).unwrap().len(), read_steps(FIXTURE).unwrap().len());
+        assert!(set_prompt_code(FIXTURE, "build", "  ").is_err());
+    }
+
+    const SCOUT_FN: &str = r#"function scoutPrompt(ctx: unknown, strict: boolean): string {
+  const rule = strict ? "Be strict; no }." : "";
+  return `Find the code. ${rule}`;
+}"#;
+
+    #[test]
+    fn the_function_a_code_prompt_calls_is_found_and_replaced() {
+        let expr = "(ctx) => scoutPrompt(ctx, false)";
+        let mut src = set_prompt_code(FIXTURE, "scout", expr).unwrap();
+        src.push('\n');
+        src.push_str(SCOUT_FN);
+        src.push('\n');
+        assert_eq!(
+            prompt_function(&src, expr),
+            Some(("scoutPrompt".to_string(), SCOUT_FN.to_string()))
+        );
+        assert_eq!(prompt_function(&src, "(ctx) => otherPrompt(ctx)"), None);
+        assert_eq!(prompt_function(&src, "(ctx) => scoutPrompt(ctx, false).trim()"), None);
+        let edited = SCOUT_FN.replace("Find the code.", "Find the tests.");
+        let out = set_function(&src, "scoutPrompt", &edited).unwrap();
+        assert_eq!(out, src.replace("Find the code.", "Find the tests."));
+        assert!(set_function(&src, "scoutPrompt", "").is_err());
+        assert!(set_function(&src, "missing", "function missing() {}").is_err());
+    }
+
+    #[test]
+    fn an_added_step_has_its_prompt_as_a_function() {
+        let out = add_agent_step(FIXTURE, Some("build"), "extra").unwrap();
+        assert_eq!(
+            out.matches("prompt: () =>").count(),
+            FIXTURE.matches("prompt: () =>").count() + 1,
+            "{out}"
+        );
+        let steps = read_steps(&out).unwrap();
+        let extra = steps.iter().find(|s| s.id == "extra").expect("the new step");
+        assert!(matches!(extra.prompt, SettingValue::Literal(_)));
     }
 
     #[test]

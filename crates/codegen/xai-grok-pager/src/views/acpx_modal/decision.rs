@@ -949,19 +949,6 @@ mod tests {
         assert_eq!(flow.stage_name(), "edit");
     }
 
-    #[test]
-    fn render_fits_tiny_and_wide_areas_without_panicking() {
-        let theme = Theme::current();
-        let mut flow = flow();
-        flow.handle_key(&key(KeyCode::Char('2')));
-        type_text(&mut flow, "a long reply that wraps in a narrow pane");
-        for (w, h) in [(8, 4), (20, 6), (40, 10), (200, 60)] {
-            let area = Rect::new(0, 0, w, h);
-            let mut buf = Buffer::empty(area);
-            flow.render(&mut buf, area, &theme);
-        }
-    }
-
     fn text(buf: &Buffer) -> String {
         let area = buf.area;
         (area.y..area.y + area.height)

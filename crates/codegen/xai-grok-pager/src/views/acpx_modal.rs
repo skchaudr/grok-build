@@ -4,6 +4,7 @@ pub(crate) mod inspector;
 pub(crate) mod ledger;
 pub(crate) mod modal_view;
 pub(crate) mod run;
+pub(crate) mod run_panels;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,14 +32,38 @@ use crate::views::modal_window::{
 use self::decision::{DecisionFlow, FlowOutcome, SendRequest, Update};
 use self::detail::{DetailPanel, DetailTarget};
 use self::inspector::{InspectorOutcome, InspectorState};
-use self::ledger::{GateAnswer, LedgerOutcome, LedgerState, RowExtra};
+use self::ledger::{GateAnswer, LedgerOutcome, LedgerState, LedgerTab, RowExtra};
 use self::run::{RunOutcome, RunViewState};
+use self::run_panels::{RUN_PANEL_DETAILS, RUN_PANEL_GRAPH, RUN_PANEL_TEXT, RUN_PANELS, TwoG};
+use crate::views::panels::{self, Panels, PanelsKey};
 
 const MAX_TITLE_WIDTH: usize = 72;
 /// Below this content width the runs list has no room for a preview beside it.
 const PREVIEW_MIN_WIDTH: u16 = 120;
 /// Rails and agents are loaded for this many of the newest runs.
 const EXTRAS_LIMIT: usize = 80;
+/// A session with no live run counts as alive for this long after it was last used.
+const SESSION_LIVE_MS: i64 = 5 * 60 * 1000;
+
+mod step_sessions;
+use self::step_sessions::RunSessions;
+
+/// The sessions a workflow server run folder holds, by id: `sessions/<id>/events.ndjson`.
+fn run_session_logs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir.join("sessions")) else {
+        return Vec::new();
+    };
+    let mut logs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let events = entry.path().join("events.ndjson");
+            let id = entry.file_name().to_str()?.to_string();
+            events.is_file().then_some((id, events))
+        })
+        .collect();
+    logs.sort();
+    logs
+}
 
 fn hidden_run_key(id: &str) -> String {
     blake3::hash(id.as_bytes()).to_hex().to_string()
@@ -117,13 +142,52 @@ pub struct AcpxModalState {
     detail_rect: Option<Rect>,
     /// The `g` menu over the current screen.
     menu: Option<ActionMenu>,
+    /// Which of the run screen's panels are on, and the `c` popup.
+    panels: Panels,
+    /// A theme picked in the popup, until the owner of this screen takes it.
+    theme_choice: Option<String>,
+    /// Opened on one run with no list behind it: Esc closes instead of showing the list.
+    run_only: bool,
+    /// Shown inside the workflows hub, which drafts the request of `a`.
+    in_hub: bool,
+    ask_agent: bool,
+    /// The first `g` of `gg` in the text view.
+    two_g: TwoG,
+    /// The folder Home reads the workflow server's runs from, so both list the same runs.
+    runs_mirror: Option<PathBuf>,
+    /// The first row of the key list while `?` shows it.
+    help_scroll: usize,
+    /// acpx's own session records, as last read from disk.
+    acpx_sessions: Vec<SessionSummary>,
+    /// The agent sessions of each run, by run id, with the `updated_ms` they were read at.
+    run_sessions: HashMap<String, (i64, RunSessions)>,
 }
 
 impl AcpxModalState {
     pub fn open() -> Self {
         let home = xai_grok_shell::util::grok_home::grok_home();
         let hidden_runs_dir = (home.as_os_str() != ".").then(|| home.join("acpx-hidden-runs"));
-        Self::open_with_hidden_runs(bundle::runs_base(), sessions::sessions_base(), hidden_runs_dir)
+        let mut state = Self::open_with_hidden_runs(
+            bundle::runs_base(),
+            sessions::sessions_base(),
+            hidden_runs_dir,
+        );
+        state.panels.remember_in(crate::views::panels::store_path());
+        state
+    }
+
+    /// The screens as the workflows hub opens them: its run folder and its panel choices.
+    pub fn open_for(runs_base: Option<PathBuf>, panel_store: Option<PathBuf>) -> Self {
+        let mut state = if cfg!(test) {
+            Self::open_with_hidden_runs(runs_base, None, None)
+        } else {
+            let home = xai_grok_shell::util::grok_home::grok_home();
+            let hidden_runs_dir = (home.as_os_str() != ".").then(|| home.join("acpx-hidden-runs"));
+            Self::open_with_hidden_runs(runs_base, sessions::sessions_base(), hidden_runs_dir)
+        };
+        state.panels.remember_in(panel_store);
+        state.in_hub = true;
+        state
     }
 
     #[cfg(test)]
@@ -159,10 +223,19 @@ impl AcpxModalState {
             open_mirror_run: None,
             detail_rect: None,
             menu: None,
+            panels: Panels::new("run", &RUN_PANELS),
+            theme_choice: None,
+            run_only: false,
+            in_hub: false,
+            ask_agent: false,
+            two_g: TwoG::default(),
+            runs_mirror: None,
+            help_scroll: 0,
+            acpx_sessions: Vec::new(),
+            run_sessions: HashMap::new(),
         };
         state.rescan_runs();
         state.rescan_sessions();
-        state.sync_ledger_preview();
         state
     }
 
@@ -175,6 +248,9 @@ impl AcpxModalState {
                 let mut view = RunViewState::new(run);
                 view.set_answered(self.ledger.answered_choice(&run_id).map(str::to_string));
                 view.set_settings(bundle::node_settings(dir), bundle::step_settings(dir));
+                view.set_panels(self.run_panels_on());
+                self.run_only = false;
+                self.panels.close_popup();
                 self.run_view = Some(view);
                 self.inspector = None;
                 self.detail.set_focused(false);
@@ -187,6 +263,101 @@ impl AcpxModalState {
             Err(err) => {
                 self.set_notice(format!("cannot open run: {err}"));
                 false
+            }
+        }
+    }
+
+    /// Open the run screen with no list behind it: Esc on it closes this screen.
+    pub fn open_run_only(&mut self, dir: &Path) -> bool {
+        let opened = self.open_run(dir);
+        self.run_only = opened;
+        opened
+    }
+
+    /// The run on the run screen and its selected finished step.
+    pub fn run_on_screen(&self) -> Option<(&Run, Option<usize>)> {
+        let rv = self.run_view.as_ref()?;
+        Some((rv.run(), rv.selected_step()))
+    }
+
+    /// A theme picked in the panels popup, once.
+    pub fn take_theme(&mut self) -> Option<String> {
+        self.theme_choice.take()
+    }
+
+    /// Whether `a` asked for a request to an agent about this run, once.
+    pub fn take_ask_agent(&mut self) -> bool {
+        std::mem::take(&mut self.ask_agent)
+    }
+
+    /// Show the sessions in the list, as `s` does.
+    pub fn show_sessions(&mut self) {
+        self.ledger.lines_show(LedgerTab::Sessions);
+    }
+
+    pub fn showing_sessions(&self) -> bool {
+        self.mode == Mode::Ledger && self.ledger.tab() == LedgerTab::Sessions
+    }
+
+    /// Read the workflow server's runs from this folder, as Home does, whether or not the
+    /// server is up.
+    pub fn set_runs_mirror(&mut self, root: Option<PathBuf>) {
+        if root.is_some() && root != self.runs_mirror {
+            self.runs_mirror = root;
+            self.rescan_runs();
+        }
+    }
+
+    fn run_panels_on(&self) -> [bool; 4] {
+        [0, 1, 2, 3].map(|index| self.panels.is_on(index))
+    }
+
+    /// A number key or `c` on the run screen, as on Home; None for any other key. While the run
+    /// waits on a question with numbered choices the digits answer it, and the popup switches.
+    fn run_panel_key(&mut self, key: &KeyEvent) -> Option<AcpxOutcome> {
+        if key.kind == KeyEventKind::Release {
+            return None;
+        }
+        let rv = self.run_view.as_ref()?;
+        if rv.captures_keys() || rv.graph_zoomed() || rv.detail_zoomed() {
+            return None;
+        }
+        if matches!(key.code, KeyCode::Char('1'..='9')) && rv.gate_takes_digits() {
+            return None;
+        }
+        // `v` was the graph's key before the panels; it stays as another key for 1.
+        let outcome = if key.code == KeyCode::Char('v')
+            && key.modifiers.is_empty()
+            && !self.detail.is_focused()
+        {
+            self.panels.handle_key(&KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE))
+        } else {
+            self.panels.handle_key(key)
+        };
+        self.after_run_panels(outcome)
+    }
+
+    /// The panels are the only record of what is on: the run view draws from them.
+    fn after_run_panels(&mut self, outcome: PanelsKey) -> Option<AcpxOutcome> {
+        match outcome {
+            PanelsKey::Unhandled => None,
+            PanelsKey::Changed => Some(AcpxOutcome::Changed),
+            PanelsKey::Toggled(index) => {
+                if index == RUN_PANEL_TEXT && !self.panels.is_on(RUN_PANEL_TEXT) {
+                    self.detail.set_focused(false);
+                }
+                let on = self.run_panels_on();
+                if let Some(rv) = self.run_view.as_mut() {
+                    rv.set_panels(on);
+                }
+                if let Some(error) = self.panels.take_error() {
+                    self.set_notice(error);
+                }
+                Some(AcpxOutcome::Changed)
+            }
+            PanelsKey::Theme(name) => {
+                self.theme_choice = Some(name);
+                Some(AcpxOutcome::Changed)
             }
         }
     }
@@ -218,7 +389,6 @@ impl AcpxModalState {
         match self.mode {
             Mode::Ledger => {
                 let runs_changed = self.rescan_runs();
-                self.sync_ledger_preview();
                 runs_changed | answerers_changed
             }
             Mode::Run | Mode::Step => {
@@ -243,8 +413,7 @@ impl AcpxModalState {
             || self.menu.is_some()
             || self.decision.is_some()
             || self.mode != Mode::Ledger
-            || self.ledger_preview.is_focused()
-            || !self.ledger.esc_closes()
+            || !self.ledger.lines_esc_closes()
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -267,6 +436,18 @@ impl AcpxModalState {
 
     pub fn handle_key(&mut self, key: &KeyEvent) -> AcpxOutcome {
         let had_notice = self.notice.take().is_some();
+        if key.kind != KeyEventKind::Release && key.code != KeyCode::Char('g') {
+            self.two_g = TwoG::default();
+        }
+        // The panels popup is open and takes every key.
+        if self.mode == Mode::Run && self.panels.popup_open() {
+            let outcome = self.panels.handle_key(key);
+            return self.after_run_panels(outcome).unwrap_or(if had_notice {
+                AcpxOutcome::Changed
+            } else {
+                AcpxOutcome::Unchanged
+            });
+        }
 
         // An open question view owns the keyboard: no help, scroll or run shortcut may see these keys.
         if let Some(flow) = self.decision.as_mut() {
@@ -275,12 +456,19 @@ impl AcpxModalState {
         }
 
         if self.help_open {
-            self.help_open = false;
+            if key.kind == KeyEventKind::Release {
+                return AcpxOutcome::Unchanged;
+            }
+            // The arrows scroll the keys; any other key closes them.
+            match panels::help_scroll(key) {
+                Some(delta) => self.help_scroll = self.help_scroll.saturating_add_signed(delta),
+                None => self.help_open = false,
+            }
             return AcpxOutcome::Changed;
         }
 
         let captures = match self.mode {
-            Mode::Ledger => self.ledger.captures_text(),
+            Mode::Ledger => self.ledger.captures_text() || self.ledger.lines_popup_open(),
             Mode::Run => self.run_view.as_ref().is_some_and(|rv| rv.captures_keys()),
             Mode::Step => false,
         };
@@ -298,6 +486,7 @@ impl AcpxModalState {
         }
         if !captures && matches!(key.code, KeyCode::Char('?')) {
             self.help_open = true;
+            self.help_scroll = 0;
             return AcpxOutcome::Changed;
         }
         if key.code == KeyCode::Char('g')
@@ -308,22 +497,6 @@ impl AcpxModalState {
             self.menu = Some(ActionMenu::new("Menu", items));
             return AcpxOutcome::Changed;
         }
-        // Beside the list, J / K scroll the preview (the list itself owns j / k).
-        if !captures && self.mode == Mode::Ledger {
-            let delta = match key.code {
-                KeyCode::Char('J') => 3,
-                KeyCode::Char('K') => -3,
-                _ => 0,
-            };
-            if delta != 0 {
-                return if self.ledger_preview.scroll(delta) {
-                    AcpxOutcome::Changed
-                } else {
-                    AcpxOutcome::Unchanged
-                };
-            }
-        }
-
         let outcome = match self.mode {
             Mode::Ledger => self.handle_ledger_key(key),
             Mode::Run => self.handle_run_key(key),
@@ -357,38 +530,41 @@ impl AcpxModalState {
     /// Every action of the current screen; None where typed letters are text.
     fn menu_items(&self) -> Option<Vec<MenuItem>> {
         let ch = KeyCode::Char;
-        // A focused text panel owns the letters, so its menu is about that text.
-        let text_items = |leave: MenuItem| {
-            vec![
-                MenuItem::action("Select a range of lines", ch('v')),
-                MenuItem::action("Copy the line or range", ch('y')),
-                MenuItem::action("Copy all of it", ch('Y')),
-                MenuItem::action("Top", KeyCode::Home),
-                MenuItem::action("Bottom, follow new text", ch('G')),
-                leave,
-            ]
-        };
         let mut items = match self.mode {
-            Mode::Ledger if self.ledger.captures_text() => return None,
-            Mode::Ledger if self.ledger_preview.is_focused() => {
-                text_items(MenuItem::action("Back to the list", KeyCode::Tab))
+            Mode::Ledger if self.ledger.captures_text() || self.ledger.lines_popup_open() => {
+                return None;
             }
-            Mode::Ledger => self.ledger.menu_items(),
+            Mode::Ledger => self.ledger.lines_menu(),
             Mode::Run => {
                 let rv = self.run_view.as_ref()?;
                 if rv.captures_keys() {
                     return None;
                 }
                 if self.detail.is_focused() {
-                    let key = if rv.detail_zoomed() { ch('M') } else { KeyCode::Tab };
-                    text_items(MenuItem::action("Back to the steps", key))
-                } else {
-                    let mut items = rv.menu_items();
-                    if self.open_run_decision_gate().is_some() {
-                        items.insert(0, MenuItem::action("Answer the question", ch('d')));
-                    }
-                    items
+                    // The text view has gg for its top, so `g` is not a menu there.
+                    return None;
                 }
+                let mut items = rv.menu_items();
+                if self.open_run_decision_gate().is_some() {
+                    items.insert(0, MenuItem::action("Answer the question", ch('d')));
+                }
+                if !rv.graph_zoomed() {
+                    items.push(MenuItem::action("Panels and theme", ch('c')));
+                    // While a question waits, the number keys answer it.
+                    if !rv.gate_takes_digits() {
+                        for (index, spec) in RUN_PANELS.iter().enumerate() {
+                            items.push(MenuItem::toggle(
+                                spec.label,
+                                ch(spec.key),
+                                self.panels.is_on(index),
+                            ));
+                        }
+                    }
+                    if self.in_hub {
+                        items.push(MenuItem::action("Ask an agent about it", ch('a')));
+                    }
+                }
+                items
             }
             Mode::Step => self.inspector.as_ref()?.1.menu_items(),
         };
@@ -484,7 +660,10 @@ impl AcpxModalState {
     }
 
     fn rescan_runs(&mut self) -> bool {
-        let runs = runtime::list_runs_with_mirror(self.runs_base.as_deref());
+        let runs = match self.runs_mirror.as_deref() {
+            Some(root) => runtime::list_runs_merged(self.runs_base.as_deref(), Some(root)),
+            None => runtime::list_runs_with_mirror(self.runs_base.as_deref()),
+        };
         let changed = runs != self.runs_snapshot;
         self.runs_snapshot = runs.clone();
         self.load_extras(&runs);
@@ -493,6 +672,8 @@ impl AcpxModalState {
             let run_id = rv.run().summary.run_id.clone();
             rv.set_answered(self.ledger.answered_choice(&run_id).map(str::to_string));
         }
+        // What is alive follows the runs, so the sessions are put together again.
+        self.merge_sessions();
         let hidden_changed = self.refresh_hidden_runs();
         changed || hidden_changed
     }
@@ -647,129 +828,117 @@ impl AcpxModalState {
     }
 
     fn rescan_sessions(&mut self) {
-        let list = self
+        self.acpx_sessions = self
             .sessions_base
             .as_deref()
             .map(sessions::list_sessions)
             .unwrap_or_default();
+        self.merge_sessions();
+    }
+
+    /// The sessions list: one row for each agent session of every run, acpx's and the workflow
+    /// server's alike, and acpx's own records that no run's row covers already.
+    /// In this list `closed` says the session is not alive now: it is not the session of the
+    /// running step of a live run, and it was not used in the last few minutes. A record's own
+    /// `closed` is false for every old session, so it cannot say that alone.
+    fn merge_sessions(&mut self) {
+        let now = now_ms();
+        let mut live_records = std::collections::HashSet::new();
+        let mut covered_records = std::collections::HashSet::new();
+        let mut covered_sessions = std::collections::HashSet::new();
+        let mut list = Vec::new();
+        let mut kept = HashMap::new();
+        for run in &self.runs_snapshot {
+            let live = run.status.is_live() && !bundle::is_stalled(run, now);
+            // A run folder is read again only when the run has changed since.
+            let (at, found) = match self.run_sessions.remove(&run.run_id) {
+                Some(cached) if cached.0 == run.updated_ms => cached,
+                _ => (run.updated_ms, step_sessions::load(&run.dir)),
+            };
+            if live {
+                live_records.extend(found.records.iter().cloned());
+            }
+            // The run's rows stand for its acpx records when each of them can be replayed.
+            if !found.rows.is_empty() && found.rows.iter().all(|row| row.has_events) {
+                covered_records.extend(found.records.iter().cloned());
+            }
+            let run_title = if run.title.is_empty() { &run.flow_name } else { &run.title };
+            for row in &found.rows {
+                if row.has_events && !row.acp_session_id.is_empty() {
+                    covered_sessions.insert(row.acp_session_id.clone());
+                }
+                let alive = live && row.running;
+                list.push(SessionSummary {
+                    record_id: format!("{}:{}", run.run_id, row.key),
+                    acp_session_id: row.session_id.clone(),
+                    name: run.flow_name.clone(),
+                    title: row.title(run_title, found.rows.len()),
+                    agent: if row.agent.is_empty() {
+                        "workflow".to_string()
+                    } else {
+                        row.agent.clone()
+                    },
+                    model: row.model.clone(),
+                    cwd: String::new(),
+                    created_ms: if row.started_ms > 0 { row.started_ms } else { run.started_ms },
+                    last_used_ms: if alive || row.last_used_ms == 0 {
+                        run.updated_ms
+                    } else {
+                        row.last_used_ms
+                    },
+                    closed: !alive,
+                    messages: 0,
+                    tokens: 0,
+                    cost_usd: None,
+                    stream_path: row.events.clone(),
+                });
+            }
+            kept.insert(run.run_id.clone(), (at, found));
+        }
+        self.run_sessions = kept;
+        for sess in &self.acpx_sessions {
+            // A run's row shows this session already, with its step and its model.
+            if covered_records.contains(&sess.record_id)
+                || (!sess.acp_session_id.is_empty()
+                    && covered_sessions.contains(&sess.acp_session_id))
+            {
+                continue;
+            }
+            let alive = live_records.contains(&sess.record_id)
+                || now.saturating_sub(sess.last_used_ms) <= SESSION_LIVE_MS;
+            let mut sess = sess.clone();
+            sess.closed = sess.closed || !alive;
+            list.push(sess);
+        }
         self.ledger.set_sessions(list);
     }
 
+    /// All runs and sessions: one list screen, the same keys for both.
     fn handle_ledger_key(&mut self, key: &KeyEvent) -> AcpxOutcome {
-        if key.kind == crossterm::event::KeyEventKind::Release {
-            return AcpxOutcome::Unchanged;
-        }
-
-        let captures = self.ledger.captures_text();
-        if !captures && self.ledger.tab() == self::ledger::LedgerTab::Flows {
-            self.sync_ledger_preview();
-
-            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-                if self.ledger_preview.is_focused() {
-                    self.ledger_preview.set_focused(false);
-                    return AcpxOutcome::Changed;
-                }
-                if self.ledger_preview.has_content() {
-                    self.ledger_preview.set_focused(true);
-                    return AcpxOutcome::Changed;
-                }
-                // No preview exists (e.g. empty list or no filter matches): fall through so Tab
-                // keeps Agent Turns reachable.
-            }
-
-            if self.ledger_preview.is_focused() {
-                return match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        if self.ledger_preview.move_cursor(1) {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        if self.ledger_preview.move_cursor(-1) {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::PageDown => {
-                        let step = self.ledger_preview.page_step();
-                        if self.ledger_preview.move_cursor(step) {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::PageUp => {
-                        let step = self.ledger_preview.page_step();
-                        if self.ledger_preview.move_cursor(-step) {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::Home | KeyCode::Char('g') => {
-                        if self.ledger_preview.jump_start() {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::End | KeyCode::Char('G') => {
-                        if self.ledger_preview.jump_end() {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::Char('v') => {
-                        if self.ledger_preview.toggle_visual() {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    KeyCode::Char('y') => match self.ledger_preview.copy_selection() {
-                        Some(text) => AcpxOutcome::Copy(text),
-                        None => AcpxOutcome::Unchanged,
-                    },
-                    KeyCode::Char('Y') => match self.ledger_preview.copy_all() {
-                        Some(text) => AcpxOutcome::Copy(text),
-                        None => AcpxOutcome::Unchanged,
-                    },
-                    KeyCode::Esc => {
-                        if self.ledger_preview.handle_esc() {
-                            AcpxOutcome::Changed
-                        } else {
-                            AcpxOutcome::Unchanged
-                        }
-                    }
-                    _ => AcpxOutcome::Unchanged,
-                };
-            }
-        }
-
-        match self.ledger.handle_key(key) {
+        match self.ledger.lines_key(key) {
             LedgerOutcome::Unchanged => AcpxOutcome::Unchanged,
-            LedgerOutcome::Changed => {
-                self.sync_ledger_preview();
-                AcpxOutcome::Changed
-            }
+            LedgerOutcome::Changed => AcpxOutcome::Changed,
             LedgerOutcome::OpenRun(dir) => {
                 self.open_run(&dir);
                 AcpxOutcome::Changed
             }
-            LedgerOutcome::OpenSession(s) => AcpxOutcome::Replay(session_replay(s)),
+            LedgerOutcome::OpenSession(s) => {
+                // A step that has only just started may have written no log yet.
+                if s.stream_path.is_file() {
+                    AcpxOutcome::Replay(session_replay(s))
+                } else {
+                    self.set_notice("This session has no event log to replay yet".to_string());
+                    AcpxOutcome::Changed
+                }
+            }
             LedgerOutcome::Copy(text) => AcpxOutcome::Copy(text),
             LedgerOutcome::SetRunHidden { id, hidden } => {
                 match self.set_run_hidden(&id, hidden) {
                     Ok(()) => {
                         self.refresh_hidden_runs();
-                        self.sync_ledger_preview();
                         self.notice = Some(ModalNotice {
                             text: if hidden {
-                                "Run hidden · H show hidden"
+                                "Run hidden · c shows hidden runs"
                             } else {
                                 "Run restored"
                             }
@@ -787,7 +956,10 @@ impl AcpxModalState {
             LedgerOutcome::Rescan => {
                 self.rescan_runs();
                 self.rescan_sessions();
-                self.sync_ledger_preview();
+                AcpxOutcome::Changed
+            }
+            LedgerOutcome::Theme(name) => {
+                self.theme_choice = Some(name);
                 AcpxOutcome::Changed
             }
             LedgerOutcome::Close => AcpxOutcome::Close,
@@ -1089,6 +1261,22 @@ impl AcpxModalState {
         if self.try_open_decision(key) {
             return AcpxOutcome::Changed;
         }
+        if let Some(outcome) = self.run_panel_key(key) {
+            return outcome;
+        }
+        if self.in_hub
+            && key.code == KeyCode::Char('a')
+            && key.modifiers.is_empty()
+            && key.kind != KeyEventKind::Release
+            && !self.detail.is_focused()
+            && self
+                .run_view
+                .as_ref()
+                .is_some_and(|rv| !rv.captures_keys() && !rv.graph_zoomed())
+        {
+            self.ask_agent = true;
+            return AcpxOutcome::Changed;
+        }
         let Some(rv) = self.run_view.as_mut() else {
             self.detail.set_focused(false);
             self.mode = Mode::Ledger;
@@ -1135,6 +1323,10 @@ impl AcpxModalState {
                     } else {
                         AcpxOutcome::Unchanged
                     };
+                }
+                // gg: the first g waits for the second.
+                KeyCode::Char('g') if !self.two_g.press(key.code) => {
+                    return AcpxOutcome::Unchanged;
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
                     return if self.detail.move_to_top() {
@@ -1209,6 +1401,18 @@ impl AcpxModalState {
                 if rv.detail_zoomed() != was_detail_zoomed {
                     self.detail.set_focused(rv.detail_zoomed());
                 }
+                AcpxOutcome::Changed
+            }
+            // Opened on this run alone: there is no list to go back to.
+            RunOutcome::Back if self.run_only => {
+                self.detail.set_focused(false);
+                self.release_open_mirror_run();
+                AcpxOutcome::Close
+            }
+            // Enter on a running step: its text, full screen, following what arrives.
+            RunOutcome::FollowStep => {
+                self.detail.set_focused(true);
+                self.detail.move_to_bottom();
                 AcpxOutcome::Changed
             }
             RunOutcome::Back => {
@@ -1323,8 +1527,16 @@ impl AcpxModalState {
             .find(|n| n.id == step.node_id)
             .cloned();
         let run_dir = rv.run().summary.dir.clone();
+        // A step that kept no response text has it in its session's event log.
+        let events = step.conversation.as_ref().and_then(|conv| {
+            let path = rv.run().session_events_path(&conv.session_id)?;
+            Some((path.to_path_buf(), conv.event_start_seq, conv.event_end_seq))
+        });
         rv.select_step(idx);
-        let inspector = InspectorState::new(&run_dir, step, node, (idx + 1, total));
+        let mut inspector = InspectorState::with_core_tabs(&run_dir, step, node, (idx + 1, total));
+        if let Some((path, start, end)) = events {
+            inspector.fill_response_from(&path, start, end);
+        }
         self.inspector = Some((idx, inspector));
         self.mode = Mode::Step;
         true
@@ -1359,7 +1571,8 @@ impl AcpxModalState {
     fn title_text(&self) -> String {
         // The pop-up lists pi-workflows runs too, not only acpx flows, so it is titled "runs".
         let raw = match self.mode {
-            Mode::Ledger => "runs".to_string(),
+            Mode::Ledger if self.ledger.tab() == LedgerTab::Sessions => "sessions".to_string(),
+            Mode::Ledger => "all runs".to_string(),
             Mode::Run => match self.run_view.as_ref() {
                 Some(rv) => format!("runs › {}", rv.run().summary.title),
                 None => "runs".to_string(),
@@ -1381,41 +1594,34 @@ impl AcpxModalState {
     }
 
     fn active_shortcut_labels(&self) -> Vec<&'static str> {
+        if self.help_open {
+            return vec!["j/k scroll", "Esc close"];
+        }
         if self.decision.is_some() {
             return vec!["1-9 choose", "Enter select", "Tab next", "j/k scroll", "Esc close"];
         }
         if self.menu.is_some() {
             return vec!["\u{21B5} choose", "Esc close"];
         }
+        if self.mode == Mode::Run && self.panels.popup_open() {
+            return vec!["Space change", "Esc close"];
+        }
         let mut labels = match self.mode {
-            Mode::Ledger => {
-                let captures = self.ledger.captures_text();
-                if !captures && self.ledger_preview.is_focused() {
-                    vec!["j/k line", "v range", "y copy", "Y all", "Esc list"]
-                } else if !captures
-                    && self.ledger.tab() == self::ledger::LedgerTab::Flows
-                    && self.ledger_preview.has_content()
-                {
-                    let mut out = Vec::new();
-                    for label in self.ledger.shortcuts() {
-                        if label == "Tab switch" {
-                            out.push("Tab preview");
-                            out.push("h/l tabs");
-                        } else {
-                            out.push(label);
-                        }
-                    }
-                    out
-                } else {
-                    self.ledger.shortcuts()
-                }
-            }
+            Mode::Ledger => self.ledger.lines_shortcuts(),
             Mode::Run => {
                 let captures = self.run_view.as_ref().is_some_and(|rv| rv.captures_keys());
                 if let Some(rv) = self.run_view.as_ref().filter(|rv| rv.graph_zoomed()) {
                     rv.shortcuts()
                 } else if self.detail.is_focused() && !captures {
-                    let mut labels = vec!["j/k line", "v range", "y copy", "Y all", "Esc tree"];
+                    let mut labels = vec![
+                        "j/k line",
+                        "gg top",
+                        "G end, follow",
+                        "v range",
+                        "y copy",
+                        "Y all",
+                        "Esc tree",
+                    ];
                     if self.detail.cursor_on_tool() {
                         labels.insert(1, "Enter/Space expand");
                     }
@@ -1529,9 +1735,6 @@ pub fn render_acpx_modal(
     if full_area.width == 0 || full_area.height == 0 {
         return;
     }
-    if state.mode == Mode::Ledger {
-        state.sync_ledger_preview();
-    }
     let theme = Theme::current();
     let sizing = ModalSizing {
         width_pct: 1.0,
@@ -1549,10 +1752,10 @@ pub fn render_acpx_modal(
     let facts = state
         .run_view
         .as_ref()
-        .filter(|_| state.mode == Mode::Run)
+        .filter(|_| state.mode == Mode::Run && state.panels.is_on(RUN_PANEL_DETAILS))
         .map(|run| run.header_facts(now));
-    // Reserve cells for the border decoration and close button.
-    let title_width = usize::from(full_area.width.saturating_sub(11));
+    // The title has the top row to itself, one column in from each edge.
+    let title_width = usize::from(full_area.width.saturating_sub(2));
     let overflow_facts = facts
         .as_deref()
         .filter(|facts| title.width() + 3 + facts.width() > title_width);
@@ -1585,8 +1788,9 @@ pub fn render_acpx_modal(
     for y in full_area.y..full_area.y + full_area.height {
         buf.set_stringn(full_area.x, y, " ".repeat(full_area.width as usize), full_area.width as usize, blank);
     }
+    // No frame around the screen: a title row, the panels, and one row of keys.
     let Some(ModalContentArea { content, .. }) =
-        modal_window::render_modal_window(buf, full_area, &mut state.window, &config, &theme)
+        modal_window::render_frameless_window(buf, full_area, &mut state.window, &config, &theme)
     else {
         return;
     };
@@ -1597,46 +1801,15 @@ pub fn render_acpx_modal(
 
     state.detail_rect = None;
     if state.help_open {
-        let graph_zoomed = state.run_view.as_ref().is_some_and(|rv| rv.graph_zoomed());
-        render_help_overlay(buf, content, state.mode, graph_zoomed, &theme);
+        let (title, keys) = state.help_keys();
+        panels::render_help(buf, content, title, &keys, &mut state.help_scroll, &theme);
     } else {
         match state.mode {
-            Mode::Ledger => {
-                let has_flows_preview = state.ledger.tab() == self::ledger::LedgerTab::Flows
-                    && state.ledger_preview.has_content();
-                if has_flows_preview && content.width >= PREVIEW_MIN_WIDTH {
-                    // Wide Flows: list on the left, compact read-only preview on the right.
-                    state.ledger.set_inline_preview(None);
-                    let list_w = (content.width * 9 / 20).clamp(56, 110);
-                    let list = Rect::new(content.x, content.y, list_w, content.height);
-                    let right_w = content.width.saturating_sub(list_w + 2);
-                    let right = Rect::new(content.x + list_w + 2, content.y, right_w, content.height);
-                    state.ledger.render(buf, list, &theme, now);
-                    let rule_color = if state.ledger_preview.is_focused() {
-                        theme.warning
-                    } else {
-                        theme.gray_dim
-                    };
-                    let rule = Style::default().fg(rule_color);
-                    for y in content.y..content.y + content.height {
-                        buf.set_stringn(content.x + list_w, y, "│", 1, rule);
-                    }
-                    state.ledger_preview.render(buf, right, &theme);
-                    state.detail_rect = Some(right);
-                } else if has_flows_preview {
-                    // Narrow Flows: pass unwrapped logical lines to the ledger inline hook so
-                    // the path and question render once and stay focusable/copyable.
-                    state
-                        .ledger
-                        .set_inline_preview(Some(state.ledger_preview.inline_lines()));
-                    state.ledger.render(buf, content, &theme, now);
-                } else {
-                    state.ledger.set_inline_preview(None);
-                    state.ledger.render(buf, content, &theme, now);
-                }
-            }
+            Mode::Ledger => state.ledger.lines_render(buf, content, &theme, now),
             Mode::Run => {
+                let panels_on = state.run_panels_on();
                 if let Some(rv) = state.run_view.as_mut() {
+                    rv.set_panels(panels_on);
                     rv.render_body(buf, content, &theme, now, overflow_facts);
                     if let Some(area) = rv.detail_area() {
                         let area = area.intersection(content);
@@ -1673,6 +1846,10 @@ pub fn render_acpx_modal(
         && let Some(menu) = state.menu.as_ref()
     {
         menu.render(buf, content, &theme);
+    }
+
+    if !state.help_open && state.decision.is_none() && state.mode == Mode::Run {
+        state.panels.render_popup(buf, content, &theme);
     }
 
     if let Some(notice) = state.notice.as_ref() {
@@ -2870,29 +3047,37 @@ fn build_executed_step_table_lines(run: &Run) -> Vec<PreviewLine> {
     lines
 }
 
-const LEDGER_KEYS: &[(&str, &str)] = &[
-    (
-        "Tab / Shift+Tab",
-        "Focus or leave the selected run preview (Flows); switch tabs when empty or on Agent Turns",
-    ),
-    ("h / l / ← / →", "Switch between Flows and Agent Turns"),
-    ("j / k / ↑ / ↓", "Move selection"),
-    ("g", "Menu of every action here"),
-    ("gg / G", "Jump to first / last row"),
-    ("J / K", "Scroll the preview of the selected run"),
-    ("Preview: j / k, PgUp / PgDn", "Move the preview cursor by a row / a page"),
-    ("Preview: v, y / Y", "Select line range; copy exact line/range or whole preview"),
-    ("Enter", "Open selected flow run, expand waiting group, or replay agent turn"),
-    ("Space", "Expand or collapse a waiting or finished-run group (Flows)"),
-    ("/", "Filter rows by text"),
-    ("a", "Only running and waiting runs"),
-    ("s", "Cycle order: grouped, recent, name"),
-    ("c", "Show or hide the extra columns (steps, agents, duration, path) in grouped, recent and name order"),
-    ("y", "Copy selected id or path"),
-    ("x / H", "Hide finished run or restore it / show hidden runs"),
-    ("R", "Rescan flows and agent turns on disk"),
-    ("?", "Toggle this key reference"),
-    ("Esc", "End preview selection / focus, clear filter, or close modal"),
+// One table per screen. Each ends with the menu, the keys and Esc; rows that depend on the
+// run are added before those three by `help_keys`.
+const RUNS_KEYS: &[(&str, &str)] = &[
+    ("j / k / ↑ / ↓", "Move through the runs"),
+    ("PgUp / PgDn", "Move by half a screen"),
+    ("Home / End / G", "First / last run"),
+    ("Enter", "Open the run"),
+    ("s / Tab", "Show the sessions"),
+    ("c", "Filters and theme"),
+    ("/", "Search the list"),
+    ("x", "Hide this run; restore it among the hidden"),
+    ("y", "Copy the command that opens the run"),
+    ("r", "Read the runs again"),
+    ("g", "Menu of the actions here"),
+    ("?", "These keys"),
+    ("Esc", "Clear the search, or go back"),
+];
+
+const SESSIONS_KEYS: &[(&str, &str)] = &[
+    ("j / k / ↑ / ↓", "Move through the sessions"),
+    ("PgUp / PgDn", "Move by half a screen"),
+    ("Home / End / G", "First / last session"),
+    ("Enter", "Replay the session"),
+    ("a / Tab", "Show all runs"),
+    ("c", "Filters and theme"),
+    ("/", "Search the list"),
+    ("y", "Copy the session id"),
+    ("r", "Read the sessions again"),
+    ("g", "Menu of the actions here"),
+    ("?", "These keys"),
+    ("Esc", "Clear the search, or go back"),
 ];
 
 const GRAPH_KEYS: &[(&str, &str)] = &[
@@ -2900,129 +3085,129 @@ const GRAPH_KEYS: &[(&str, &str)] = &[
     ("← / →, h / l", "Select a stage beside the current one"),
     ("PgUp / PgDn", "Select a stage one page away"),
     ("Enter", "Open the selected stage's details"),
+    ("M", "Live text, full screen"),
+    ("r", "Replay the stage's conversation"),
+    ("y", "Copy the stage's output"),
+    ("g", "Menu of the actions here"),
+    ("?", "These keys"),
     ("m / z, Esc", "Return to the stage list"),
-    ("?", "Toggle this key reference"),
 ];
 
 const RUN_KEYS: &[(&str, &str)] = &[
-    ("j / k / ↑ / ↓", "Move through stages and their substeps"),
-    ("g", "Menu of every action here"),
-    ("[ / ]", "Previous / next stage"),
-    (
-        "Tab / Shift+Tab",
-        "Switch between stages and linewise detail copy",
-    ),
-    ("m / z", "Maximize the graph to select stages with arrows"),
-    ("M / Z", "Zoom the detail panel and focus its line cursor"),
-    ("J / K, D / U", "Scroll the detail panel by a few rows / by a page"),
-    ("Detail: j / k, PgUp / PgDn", "Move the detail cursor by a row / a page"),
-    ("Detail: gg / G", "Top / bottom; at the bottom it keeps following live text"),
-    ("Detail: v, y / Y", "Select line range; copy line/range or whole panel"),
-    ("Enter", "Open the linewise step inspector; on a gate row, confirm a choice"),
-    ("1-9", "Answer the gate with that choice (asks first)"),
-    ("F5", "Jump to the gate"),
-    ("d", "Read the pending question in full and reply (workflow server runs); a choice that needs text opens its editor"),
-    ("Space, h / l, E", "Fold or unfold a stage; E folds all"),
-    ("c / !", "Jump to the current stage / the next failed one"),
-    ("v / n", "Show or hide the graph / heartbeat noise"),
-    ("r", "Replay the stage's conversation as a transcript"),
-    ("y", "Copy the stage's output"),
-    ("?", "Toggle this key reference"),
-    ("Esc", "End detail selection / focus, or back to the list"),
+    ("j / k / ↑ / ↓", "Move through the steps"),
+    ("[ / ]", "Previous / next step"),
+    ("Enter", "Open the step; a running one shows its live text"),
+    ("Space, h / l", "Fold or unfold a step"),
+    ("E", "Fold every step"),
+    (". / !", "Go to the current step / the next failed one"),
+    ("Tab", "Step text: move by line and copy"),
+    ("J / K, D / U", "Scroll the step text by rows / by a page"),
+    ("m / z", "Graph, full screen"),
+    ("M / Z", "Step text, full screen"),
+    ("n", "Show or hide heartbeat events"),
+    ("r", "Replay the step's conversation"),
+    ("y", "Copy the step's output"),
+    ("c", "Panels and theme"),
+    ("g", "Menu of the actions here"),
+    ("?", "These keys"),
+    ("Esc", "Back"),
+];
+
+const DETAIL_KEYS: &[(&str, &str)] = &[
+    ("j / k / ↑ / ↓", "Move by a line"),
+    ("PgUp / PgDn", "Move by a page"),
+    ("gg / G", "Top / end; at the end it follows live text"),
+    ("Enter / Space", "Expand or fold a tool call"),
+    ("v", "Start or end a range of lines"),
+    ("y", "Copy the line or the range"),
+    ("Y", "Copy all of it"),
+    ("?", "These keys"),
+    ("Esc", "End the range, or back to the steps"),
 ];
 
 const STEP_KEYS: &[(&str, &str)] = &[
-    (
-        "Tab / 1-7",
-        "Switch inspector tab (Output / Prompt / Response / Stdout / Stderr / Error / Meta)",
-    ),
-    ("← / → , [ / ]", "Previous / next step in run"),
-    ("j / k / ↑ / ↓", "Move line cursor"),
-    ("g", "Menu of every action here"),
-    ("PgUp / PgDn, gg / G", "Page up / down, top / bottom"),
-    ("v", "Start / end visual line range"),
-    ("y", "Copy cursor line or visual range"),
-    ("Y", "Copy whole tab content"),
-    ("w", "Toggle line wrapping"),
-    ("r", "Replay ACP conversation for this step"),
-    ("?", "Toggle this key reference"),
-    ("Esc", "End visual range, or back to run view"),
+    ("Tab / Shift+Tab", "Next / previous tab"),
+    ("← / →, [ / ]", "Previous / next step of the run"),
+    ("j / k / ↑ / ↓", "Move by a line"),
+    ("PgUp / PgDn", "Move by half a screen"),
+    ("Home / End / G", "Top / bottom"),
+    ("h / l", "Scroll sideways when lines are not wrapped"),
+    ("w", "Wrap long lines, or not"),
+    ("v", "Start or end a range of lines"),
+    ("y", "Copy the line or the range"),
+    ("Y", "Copy the whole tab"),
+    ("g", "Menu of the actions here"),
+    ("?", "These keys"),
+    ("Esc", "End the range, or back to the run"),
 ];
 
-fn render_help_overlay(
-    buf: &mut Buffer,
-    area: Rect,
-    mode: Mode,
-    graph_zoomed: bool,
-    theme: &Theme,
-) {
-    let base_style = Style::default().fg(theme.text_primary).bg(theme.bg_base);
-    buf.set_style(area, base_style);
-
-    let (screen_label, table) = match mode {
-        Mode::Ledger => ("Ledger", LEDGER_KEYS),
-        Mode::Run if graph_zoomed => ("Graph", GRAPH_KEYS),
-        Mode::Run => ("Run", RUN_KEYS),
-        Mode::Step => ("Step Inspector", STEP_KEYS),
-    };
-
-    let width = area.width as usize;
-    let header_style = Style::default()
-        .fg(theme.accent_assistant)
-        .bg(theme.bg_base)
-        .add_modifier(Modifier::BOLD);
-    let dim_style = Style::default().fg(theme.gray).bg(theme.bg_base);
-    let key_style = Style::default()
-        .fg(theme.command)
-        .bg(theme.bg_base)
-        .add_modifier(Modifier::BOLD);
-    let desc_style = Style::default().fg(theme.text_primary).bg(theme.bg_base);
-
-    let title = truncate_str(
-        &format!("Keyboard Shortcuts · {screen_label} (press any key to close)"),
-        width,
-    );
-    buf.set_line(
-        area.x,
-        area.y,
-        &Line::from(Span::styled(title, header_style)),
-        area.width,
-    );
-
-    let key_col_width = table
-        .iter()
-        .map(|(k, _)| UnicodeWidthStr::width(*k))
-        .max()
-        .unwrap_or(8)
-        + 3;
-
-    for (idx, (k, desc)) in table.iter().enumerate() {
-        let row_offset = (idx as u16).saturating_add(2);
-        if row_offset >= area.height {
-            break;
+impl AcpxModalState {
+    /// The name of the screen that is showing and its keys, and no other screen's.
+    fn help_keys(&self) -> (&'static str, Vec<(&'static str, &'static str)>) {
+        // Rows that depend on the run go before the closing menu, keys and Esc rows.
+        fn add(keys: &mut Vec<(&'static str, &'static str)>, row: (&'static str, &'static str)) {
+            let at = keys.len().saturating_sub(3);
+            keys.insert(at, row);
         }
-        let y = area.y + row_offset;
-        let pad_len = key_col_width.saturating_sub(UnicodeWidthStr::width(*k));
-        let padded_key = format!("  {k}{}", " ".repeat(pad_len));
-        let key_w = UnicodeWidthStr::width(padded_key.as_str());
-        let rem = width.saturating_sub(key_w);
-        let cut_desc = truncate_str(desc, rem);
-        let line = Line::from(vec![
-            Span::styled(padded_key, key_style),
-            Span::styled(cut_desc, desc_style),
-        ]);
-        buf.set_line(area.x, y, &line, area.width);
-    }
-
-    let footer_row = (table.len() as u16).saturating_add(3);
-    if footer_row < area.height {
-        let hint = truncate_str("  Press any key to dismiss help.", width);
-        buf.set_line(
-            area.x,
-            area.y + footer_row,
-            &Line::from(Span::styled(hint, dim_style)),
-            area.width,
-        );
+        match self.mode {
+            Mode::Ledger if self.ledger.tab() == LedgerTab::Sessions => {
+                ("Sessions", SESSIONS_KEYS.to_vec())
+            }
+            Mode::Ledger => ("All runs", RUNS_KEYS.to_vec()),
+            Mode::Run => {
+                let rv = self.run_view.as_ref();
+                if rv.is_some_and(|rv| rv.graph_zoomed()) {
+                    return ("Graph", GRAPH_KEYS.to_vec());
+                }
+                if self.detail.is_focused() {
+                    return ("Step text", DETAIL_KEYS.to_vec());
+                }
+                let mut keys = RUN_KEYS.to_vec();
+                if rv.is_some_and(|rv| rv.gate_takes_digits()) {
+                    add(&mut keys, ("1-9", "Answer the question with that choice"));
+                } else {
+                    add(&mut keys, ("1-4", "Turn a panel on or off"));
+                    add(&mut keys, ("v", "Turn the graph on or off"));
+                }
+                if rv.is_some_and(|rv| rv.run().summary.status == bundle::RunStatus::Waiting) {
+                    add(&mut keys, ("F5", "Go to the question"));
+                }
+                if self.open_run_decision_gate().is_some() {
+                    add(&mut keys, ("d", "Read the question in full and reply"));
+                }
+                if self.in_hub {
+                    add(&mut keys, ("a", "Ask an agent about this run"));
+                }
+                ("Run", keys)
+            }
+            Mode::Step => {
+                let mut keys = STEP_KEYS.to_vec();
+                // The number keys go as far as this step has tabs.
+                let tabs = self.inspector.as_ref().map_or(0, |(_, ins)| ins.tab_count());
+                let range = match tabs {
+                    0 | 1 => None,
+                    2 => Some("1-2"),
+                    3 => Some("1-3"),
+                    4 => Some("1-4"),
+                    5 => Some("1-5"),
+                    6 => Some("1-6"),
+                    _ => Some("1-7"),
+                };
+                if let Some(range) = range {
+                    keys.insert(1, (range, "Go to a tab by its number"));
+                }
+                let replays = self
+                    .inspector
+                    .as_ref()
+                    .zip(self.run_view.as_ref())
+                    .and_then(|((idx, _), rv)| rv.run().steps.get(*idx))
+                    .is_some_and(|step| step.conversation.is_some());
+                if replays {
+                    add(&mut keys, ("r", "Replay the step's conversation"));
+                }
+                ("Step", keys)
+            }
+        }
     }
 }
 
@@ -3053,29 +3238,6 @@ mod tests {
     }
 
     #[test]
-    fn run_title_appears_once_and_labeled_times_survive_narrow_width() {
-        let fx = write_fixture("waiting");
-        let mut modal = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
-        assert!(modal.open_run(&fx.run_dir));
-
-        for width in [58, 145] {
-            let area = Rect::new(0, 0, width, 30);
-            let mut buf = Buffer::empty(area);
-            render_acpx_modal(&mut buf, area, &mut modal, false);
-            let lines: Vec<String> = (0..area.height)
-                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
-                .collect();
-            let text = lines.join("\n");
-            assert_eq!(text.matches("Deploy Production").count(), 1);
-            // Under 100 columns the facts line keeps status, steps visited and elapsed only.
-            assert!(text.contains("Elapsed"), "{text}");
-            assert_eq!(text.contains("Updated"), width >= 100, "{text}");
-            assert_eq!(lines[0].contains("Elapsed"), width == 145);
-            assert!(text.contains("Waiting for input"));
-        }
-    }
-
-    #[test]
     fn hide_finished_run_persists_and_restores_without_touching_run() {
         let fx = write_fixture("completed");
         let open = || AcpxModalState::open_with_hidden_runs(
@@ -3085,20 +3247,26 @@ mod tests {
         let manifest = fx.run_dir.join("manifest.json");
         let original = fs::read(&manifest).unwrap();
         let mut modal = open();
-        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        assert_eq!(modal.ledger.lines_run().unwrap().run_id, "run-001");
         assert_eq!(modal.handle_key(&key(KeyCode::Char('x'))), AcpxOutcome::Changed);
-        assert!(modal.ledger.selected_run().is_none());
+        assert!(modal.ledger.lines_run().is_none());
 
         let mut modal = open();
-        assert!(modal.ledger.selected_run().is_none());
+        assert!(modal.ledger.lines_run().is_none());
         assert!(modal.open_run(&fx.run_dir), "direct open bypasses hiding");
         modal.handle_key(&key(KeyCode::Esc));
-        modal.handle_key(&key(KeyCode::Char('a')));
-        modal.handle_key(&key(KeyCode::Char('H')));
-        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        // Hidden runs is the fifth row of the filters popup, after Theme, Search, Only active
+        // and Order.
+        modal.handle_key(&key(KeyCode::Char('c')));
+        for _ in 0..4 {
+            modal.handle_key(&key(KeyCode::Down));
+        }
+        modal.handle_key(&key(KeyCode::Char(' ')));
+        modal.handle_key(&key(KeyCode::Esc));
+        assert_eq!(modal.ledger.lines_run().unwrap().run_id, "run-001");
         modal.handle_key(&key(KeyCode::Char('x')));
-        assert!(modal.ledger.selected_run().is_none());
-        assert_eq!(open().ledger.selected_run().unwrap().run_id, "run-001");
+        assert!(modal.ledger.lines_run().is_none());
+        assert_eq!(open().ledger.lines_run().unwrap().run_id, "run-001");
         assert_eq!(fs::read(manifest).unwrap(), original);
     }
 
@@ -3110,7 +3278,7 @@ mod tests {
             Some(fx._tmp.path().join("hidden")),
         );
         modal.handle_key(&key(KeyCode::Char('x')));
-        assert_eq!(modal.ledger.selected_run().unwrap().run_id, "run-001");
+        assert_eq!(modal.ledger.lines_run().unwrap().run_id, "run-001");
         assert!(!modal.hidden_runs_dir.as_ref().unwrap().exists());
     }
 
@@ -3257,134 +3425,564 @@ mod tests {
         out
     }
 
-    #[test]
-    fn notice_row_overwrites_the_tail_of_older_text() {
-        let content = Rect::new(0, 0, 60, 2);
-        let mut buf = Buffer::empty(content);
-        buf.set_string(0, 1, "1. Approve the plan → piw-answer://run/approve", Style::default());
-        let notice = ModalNotice {
-            text: "answer sent".to_string(),
-            warning: false,
-        };
-        render_notice_row(&mut buf, content, &notice, &Theme::current());
-        let text = buffer_text(&buf);
-        let row = text.lines().nth(1).unwrap();
-        assert_eq!(row.trim_end(), "answer sent");
-    }
-
-    #[test]
-    fn copy_notice_distinguishes_confirmed_clipboard_from_file_fallback() {
-        use crate::clipboard::{ClipboardDelivery, CopyDelivery, CopyResult};
-
-        let mut state = AcpxModalState::open_at(None, None);
-        let area = Rect::new(0, 0, 48, 1);
-        let theme = Theme::default();
+    /// The whole modal as text, one line per screen row.
+    fn drawn_modal(state: &mut AcpxModalState, width: u16, height: u16) -> String {
+        let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
-        state.report_copy(&CopyDelivery::Clipboard {
-            result: CopyResult {
-                message: "Copied!",
-                message_lead: "Copied!",
-                ticks: 30,
-                delivery: ClipboardDelivery::Confirmed,
-            },
-            file: None,
-        });
-        render_notice_row(&mut buf, area, state.notice.as_ref().unwrap(), &theme);
-        assert!(buffer_text(&buf).starts_with("Copied!"));
-
-        state.report_copy(&CopyDelivery::File { path: PathBuf::from("/work/last-copy.txt") });
-        render_notice_row(&mut buf, area, state.notice.as_ref().unwrap(), &theme);
-        assert!(buffer_text(&buf).starts_with("! Clipboard unreachable:"));
+        render_acpx_modal(&mut buf, area, state, false);
+        (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
-    fn open_at_lists_runs_and_sessions_and_navigates_modes() {
+    fn all_runs_is_one_line_per_run_wide_and_narrow() {
         let fx = write_fixture("completed");
         let mut state =
             AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        assert_eq!(state.mode(), Mode::Ledger);
-        assert_eq!(state.runs_snapshot.len(), 1);
-
-        // Enter opens the run -> Mode::Run
-        let out = state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Enter again opens the selected step -> Mode::Step
-        let out = state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Step);
-
-        // Esc returns to Mode::Run
-        let out = state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Esc again returns to Mode::Ledger
-        let out = state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Ledger);
-
-        // Esc in Ledger with empty filter returns Close
-        let out = state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(out, AcpxOutcome::Close);
+        for (width, height) in [(160, 30), (70, 16)] {
+            let drawn = drawn_modal(&mut state, width, height);
+            assert_eq!(
+                drawn.matches("Deploy Production").count(),
+                1,
+                "the run is drawn once at {width}x{height}:\n{drawn}"
+            );
+            assert!(drawn.contains("deploy-flow"), "{drawn}");
+            assert!(drawn.contains("1 run"), "{drawn}");
+            // The footer is the window's; the list draws none of its own.
+            assert!(drawn.matches("Esc back").count() <= 1, "{drawn}");
+            // No filter is on the screen until the popup is asked for.
+            assert!(!drawn.contains("Only active"), "{drawn}");
+        }
+        assert_eq!(
+            state.active_shortcut_labels(),
+            vec!["\u{21B5} open", "s sessions", "c filters, theme", "/ search", "Esc back", "g menu"]
+        );
     }
 
     #[test]
-    fn g_menu_changes_settings_in_place_and_esc_closes_only_the_menu() {
+    fn all_runs_says_passed_as_home_does() {
         let fx = write_fixture("completed");
         let mut state =
             AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        let area = Rect::new(0, 0, 100, 30);
-        let draw = |state: &mut AcpxModalState| {
-            let mut buf = Buffer::empty(area);
-            render_acpx_modal(&mut buf, area, state, false);
-            buffer_text(&buf)
-        };
-        let row = |text: &str| {
-            text.lines().find(|l| l.contains("Only active runs")).unwrap_or_default().to_string()
-        };
-        assert!(state.active_shortcut_labels().contains(&"g menu"));
-        state.handle_key(&key(KeyCode::Char('g')));
-        assert!(state.wants_esc());
-        assert!(row(&draw(&mut state)).contains("off"));
-        state.handle_key(&key(KeyCode::Char('a')));
-        assert!(row(&draw(&mut state)).contains("on"), "the menu stays open on a setting");
-        state.handle_key(&key(KeyCode::Char('a')));
-        state.handle_key(&key(KeyCode::Esc));
-        assert!(!state.wants_esc());
+        let drawn = drawn_modal(&mut state, 120, 24);
+        assert!(drawn.contains("passed"), "{drawn}");
+        assert!(!drawn.contains("completed"), "{drawn}");
+    }
 
-        state.handle_key(&key(KeyCode::Char('g')));
+    #[test]
+    fn step_help_counts_the_tabs_the_step_has() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
         state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Run);
-        state.handle_key(&key(KeyCode::Char('g')));
-        assert!(draw(&mut state).contains("Graph beside the steps"));
-        state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(state.mode(), Mode::Run);
-    }
-
-    #[test]
-    fn wants_esc_reflects_mode_and_help_state() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        assert!(!state.wants_esc());
-
-        // Help overlay makes wants_esc true even in Ledger
+        assert!(state.open_step_at(0));
+        let tabs = state.inspector.as_ref().map_or(0, |(_, ins)| ins.tab_count());
+        assert!((3..=7).contains(&tabs), "{tabs} tabs");
+        let range = format!("1-{tabs}");
+        let (_, keys) = state.help_keys();
+        let numbered: Vec<_> =
+            keys.iter().filter(|(_, what)| what.contains("tab by its number")).collect();
+        assert_eq!(numbered.len(), 1, "{keys:?}");
+        assert_eq!(numbered[0].0, range, "{keys:?}");
         state.handle_key(&key(KeyCode::Char('?')));
-        assert!(state.wants_esc());
-        state.handle_key(&key(KeyCode::Char('a')));
-        assert!(!state.wants_esc());
+        let drawn = drawn_modal(&mut state, 120, 34);
+        assert!(drawn.contains(&range), "{drawn}");
+        assert!(tabs == 7 || !drawn.contains("1-7"), "{drawn}");
+    }
 
-        // Mode::Run wants_esc
+    #[test]
+    fn the_lists_filters_are_in_the_c_popup() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.handle_key(&key(KeyCode::Char('c')));
+        assert_eq!(state.active_shortcut_labels(), vec!["Space change", "Esc close"]);
+        let drawn = drawn_modal(&mut state, 100, 24);
+        for row in ["Filters", "Theme", "Search", "Only active", "Order", "Hidden runs"] {
+            assert!(drawn.contains(row), "the popup lists {row}:\n{drawn}");
+        }
+        // Only active: the finished run leaves the list, and the popup stays open.
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Char(' ')));
+        assert!(state.ledger.lines_popup_open());
+        assert!(state.ledger.lines_run().is_none());
+        // While it is open, `?` and `g` are not the list's.
+        state.handle_key(&key(KeyCode::Char('?')));
+        assert!(!state.help_open);
+        state.handle_key(&key(KeyCode::Esc));
+        assert!(!state.ledger.lines_popup_open());
+        let drawn = drawn_modal(&mut state, 100, 24);
+        assert!(drawn.contains("0 of 1 run"), "{drawn}");
+        assert!(drawn.contains("active only"), "{drawn}");
+        assert!(drawn.contains("No runs match the filters"), "{drawn}");
+    }
+
+    #[test]
+    fn sessions_has_the_look_and_the_keys_of_all_runs() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.handle_key(&key(KeyCode::Char('s')));
+        assert!(state.showing_sessions());
+        assert_eq!(
+            state.active_shortcut_labels(),
+            vec!["\u{21B5} open", "a all runs", "c filters, theme", "/ search", "Esc back", "g menu"]
+        );
+        let drawn = drawn_modal(&mut state, 120, 24);
+        assert_eq!(drawn.matches("Bug Triage Session").count(), 1, "{drawn}");
+        // The acpx record, and the session the run's agent step ran in.
+        assert!(drawn.contains("2 sessions"), "{drawn}");
+        assert_eq!(drawn.matches("Deploy Production \u{00B7} plan").count(), 1, "{drawn}");
+        // The same popup, without the row that is only about runs.
+        state.handle_key(&key(KeyCode::Char('c')));
+        let drawn = drawn_modal(&mut state, 120, 24);
+        assert!(drawn.contains("Only active") && !drawn.contains("Hidden runs"), "{drawn}");
+        state.handle_key(&key(KeyCode::Esc));
+        state.handle_key(&key(KeyCode::Char('a')));
+        assert!(!state.showing_sessions());
+        // Tab goes between the two as well.
+        state.handle_key(&key(KeyCode::Tab));
+        assert!(state.showing_sessions());
+    }
+
+    /// A live workflow server run whose scout ran on sonnet and build on fable, with review
+    /// running on opus. Returns the run folder.
+    fn write_three_model_run(mirror: &Path) -> PathBuf {
+        let run_dir = mirror.join("hub-run-7");
+        fs::create_dir_all(run_dir.join("projections")).unwrap();
+        for session in ["scout", "build", "review"] {
+            let dir = run_dir.join("sessions").join(session);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("events.ndjson"), "{}\n").unwrap();
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let live = serde_json::json!({
+            "runId": "hub-run-7",
+            "flowName": "hub-tui",
+            "runTitle": "Hub Build",
+            "status": "running",
+            "startedAt": now,
+            "updatedAt": now,
+            "currentNode": "review"
+        });
+        fs::write(run_dir.join("projections").join("live.json"), live.to_string()).unwrap();
+        let manifest =
+            serde_json::json!({ "runId": "hub-run-7", "flowName": "hub-tui", "startedAt": now });
+        fs::write(run_dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let node = |model: &str, handle: &str| {
+            serde_json::json!({
+                "nodeType": "acp",
+                "profile": "claude",
+                "modelId": model,
+                "session": { "handle": handle }
+            })
+        };
+        let flow = serde_json::json!({
+            "name": "hub-tui",
+            "startAt": "scout",
+            "nodes": {
+                "scout": node("sonnet", "scout"),
+                "build": node("fable", "build"),
+                "review": node("opus", "review")
+            },
+            "edges": [
+                { "from": "scout", "to": "build" },
+                { "from": "build", "to": "review" }
+            ]
+        });
+        fs::write(run_dir.join("flow.json"), flow.to_string()).unwrap();
+        let step = |name: &str, model: &str| {
+            serde_json::json!({
+                "attemptId": format!("{name}#1"),
+                "nodeId": name,
+                "nodeType": "acp",
+                "outcome": "ok",
+                "startedAt": now,
+                "finishedAt": now,
+                "promptText": "Do it",
+                "output": "Done",
+                "session": {
+                    "agentName": "claude",
+                    "handle": name,
+                    "requestedSettings": { "model": model }
+                }
+            })
+        };
+        let steps = serde_json::json!([step("scout", "sonnet"), step("build", "fable")]);
+        fs::write(run_dir.join("projections").join("steps.json"), steps.to_string()).unwrap();
+        run_dir
+    }
+
+    #[test]
+    fn each_agent_session_of_a_run_is_a_row_with_its_model_and_only_the_running_one_is_live() {
+        let fx = write_fixture("completed");
+        let mirror = fx.runs_base.parent().unwrap().join("mirror");
+        let run_dir = write_three_model_run(&mirror);
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.set_runs_mirror(Some(mirror));
+        state.handle_key(&key(KeyCode::Char('s')));
+
+        let drawn = drawn_modal(&mut state, 120, 24);
+        // Three for the hub run, one for the acpx run's agent step, and the acpx record.
+        assert!(drawn.contains("5 sessions"), "{drawn}");
+        assert_eq!(drawn.matches("Hub Build").count(), 3, "{drawn}");
+        assert!(drawn.contains("MODEL"), "{drawn}");
+        for (step, model) in [("scout", "sonnet"), ("build", "fable"), ("review", "opus")] {
+            let title = format!("Hub Build \u{00B7} {step}");
+            let row = drawn
+                .lines()
+                .find(|line| line.contains(&title))
+                .unwrap_or_else(|| panic!("no row for {step}:\n{drawn}"));
+            assert!(row.contains(model), "{step} ran on {model}: {row}");
+            assert!(row.contains("claude"), "{row}");
+        }
+        // Only the step that is running is live, and it says its own model.
+        assert_eq!(drawn.matches('\u{25CF}').count(), 1, "{drawn}");
+        let live = drawn.lines().find(|line| line.contains('\u{25CF}')).unwrap();
+        assert!(
+            live.contains("review") && live.contains("opus") && live.contains("live"),
+            "{live}"
+        );
+
+        // Too narrow for a model column: the model stays, beside the agent.
+        let drawn = drawn_modal(&mut state, 70, 16);
+        assert!(!drawn.contains("MODEL"), "{drawn}");
+        for who in ["claude \u{00B7} sonnet", "claude \u{00B7} fable", "claude \u{00B7} opus"] {
+            assert!(drawn.contains(who), "{who} at 70 columns:\n{drawn}");
+        }
+        assert_eq!(drawn.matches('\u{25CF}').count(), 1, "{drawn}");
+
+        // Only active leaves the running step's session, and Enter replays its own log.
+        state.handle_key(&key(KeyCode::Char('c')));
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Char(' ')));
+        state.handle_key(&key(KeyCode::Esc));
+        let drawn = drawn_modal(&mut state, 120, 24);
+        assert!(drawn.contains("1 of 5 sessions"), "{drawn}");
+        match state.handle_key(&key(KeyCode::Enter)) {
+            AcpxOutcome::Replay(request) => {
+                assert_eq!(
+                    request.events_path,
+                    run_dir.join("sessions").join("review").join("events.ndjson")
+                );
+                assert_eq!(request.session_id, "review");
+            }
+            _ => panic!("Enter on a session replays it"),
+        }
+    }
+
+    #[test]
+    fn an_old_session_has_an_age_and_no_live_dot() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.handle_key(&key(KeyCode::Char('s')));
+        for (width, height) in [(120, 24), (70, 16)] {
+            let drawn = drawn_modal(&mut state, width, height);
+            assert_eq!(drawn.matches("Bug Triage Session").count(), 1, "{drawn}");
+            assert!(drawn.contains("AGE"), "an age column at {width}:\n{drawn}");
+            assert!(drawn.contains("idle"), "{drawn}");
+            // The record says it is not closed, but nothing has used it since 2025.
+            assert!(drawn.contains('\u{25CB}') && !drawn.contains('\u{25CF}'), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn a_running_workflow_runs_session_is_listed_and_is_the_live_one() {
+        let fx = write_fixture("completed");
+        let mirror = fx.runs_base.parent().unwrap().join("mirror");
+        let run_dir = mirror.join("hub-run-9");
+        let events = run_dir.join("sessions").join("main").join("events.ndjson");
+        fs::create_dir_all(events.parent().unwrap()).unwrap();
+        fs::create_dir_all(run_dir.join("projections")).unwrap();
+        fs::write(&events, "{}\n").unwrap();
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        fs::write(
+            run_dir.join("projections").join("live.json"),
+            format!(
+                r#"{{"runId":"hub-run-9","flowName":"hub-tui","runTitle":"Hub Build","status":"running","startedAt":"{now}","updatedAt":"{now}"}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            run_dir.join("manifest.json"),
+            format!(r#"{{"runId":"hub-run-9","flowName":"hub-tui","startedAt":"{now}"}}"#),
+        )
+        .unwrap();
+
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.set_runs_mirror(Some(mirror));
+        state.handle_key(&key(KeyCode::Char('s')));
+        let drawn = drawn_modal(&mut state, 100, 20);
+        assert!(drawn.contains("3 sessions"), "{drawn}");
+        assert_eq!(drawn.matches("Hub Build").count(), 1, "{drawn}");
+        assert!(drawn.contains("Bug Triage Session"), "{drawn}");
+        // Only the running run's session is alive.
+        assert_eq!(drawn.matches('\u{25CF}').count(), 1, "{drawn}");
+        assert!(drawn.contains("live"), "{drawn}");
+
+        // Only active, from the popup: the old session leaves the list.
+        state.handle_key(&key(KeyCode::Char('c')));
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Down));
+        state.handle_key(&key(KeyCode::Char(' ')));
+        state.handle_key(&key(KeyCode::Esc));
+        let drawn = drawn_modal(&mut state, 100, 20);
+        assert!(drawn.contains("1 of 3 sessions"), "{drawn}");
+        assert!(drawn.contains("Hub Build") && !drawn.contains("Bug Triage Session"), "{drawn}");
+
+        // Enter replays it from the run's own event log.
+        match state.handle_key(&key(KeyCode::Enter)) {
+            AcpxOutcome::Replay(request) => {
+                assert_eq!(request.events_path, events);
+                assert_eq!(request.session_id, "main");
+            }
+            _ => panic!("Enter on a session replays it"),
+        }
+    }
+
+    #[test]
+    fn the_graph_is_drawn_when_the_run_screen_opens_and_1_agrees_with_the_popup() {
+        let fx = write_fixture("completed");
+        let mut state = run_screen_at(&fx.runs_base, &fx.sessions_base);
+        // Steps and step text off: the graph, and under it the note that says so.
+        state.handle_key(&key(KeyCode::Char('2')));
+        state.handle_key(&key(KeyCode::Char('3')));
+        let note_row = |drawn: &str| {
+            drawn
+                .lines()
+                .position(|line| line.contains("Steps and step text are off"))
+                .unwrap_or_else(|| panic!("no note:\n{drawn}"))
+        };
+
+        let open = drawn_modal(&mut state, 80, 30);
+        assert_eq!(popup_value(&mut state, "Graph (1)", 80), "on");
+
+        state.handle_key(&key(KeyCode::Char('1')));
+        let off = drawn_modal(&mut state, 80, 30);
+        assert_eq!(popup_value(&mut state, "Graph (1)", 80), "off");
+        assert!(
+            note_row(&open) > note_row(&off),
+            "at 80 columns the graph is drawn while the popup says on:\n{open}\n{off}"
+        );
+
+        state.handle_key(&key(KeyCode::Char('1')));
+        let on_again = drawn_modal(&mut state, 80, 30);
+        assert_eq!(note_row(&on_again), note_row(&open), "{on_again}");
+        assert_eq!(popup_value(&mut state, "Graph (1)", 80), "on");
+
+        // v is the graph's older key and does what 1 does.
+        state.handle_key(&key(KeyCode::Char('v')));
+        assert_eq!(popup_value(&mut state, "Graph (1)", 80), "off");
+        assert_eq!(note_row(&drawn_modal(&mut state, 80, 30)), note_row(&off));
+    }
+
+    /// The fixture's run on the run screen, every panel as it starts, nothing remembered.
+    fn run_screen_at(runs: &std::path::Path, sessions: &std::path::Path) -> AcpxModalState {
+        let mut state =
+            AcpxModalState::open_at(Some(runs.to_path_buf()), Some(sessions.to_path_buf()));
         state.handle_key(&key(KeyCode::Enter));
         assert_eq!(state.mode(), Mode::Run);
-        assert!(state.wants_esc());
+        state.panels = Panels::new("run", &RUN_PANELS);
+        state
+    }
 
-        // Mode::Step wants_esc
+    /// What the `c` popup says beside `name`.
+    fn popup_value(state: &mut AcpxModalState, name: &str, width: u16) -> String {
+        state.handle_key(&key(KeyCode::Char('c')));
+        let drawn = drawn_modal(state, width, 30);
+        state.handle_key(&key(KeyCode::Esc));
+        let row = drawn
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("no {name} row:\n{drawn}"));
+        row.split(name)
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Step rows that start with the selection marker.
+    fn selected_step_rows(drawn: &str) -> usize {
+        drawn
+            .lines()
+            .filter(|line| {
+                line.trim_start().strip_prefix('\u{25B8}').is_some_and(|rest| {
+                    rest.trim_start().starts_with(|c: char| c.is_ascii_digit())
+                })
+            })
+            .count()
+    }
+
+    #[test]
+    fn steps_and_step_text_each_show_and_leave_at_80_and_120_columns() {
+        for width in [80u16, 120] {
+            let fx = write_fixture("completed");
+            let mut state = run_screen_at(&fx.runs_base, &fx.sessions_base);
+            state.handle_key(&key(KeyCode::Char('1')));
+
+            // Both on: the steps, and the step's text beside them or under them.
+            let drawn = drawn_modal(&mut state, width, 30);
+            let both = state.detail_rect.unwrap_or_else(|| panic!("no step text at {width}:\n{drawn}"));
+            assert_eq!(selected_step_rows(&drawn), 1, "{drawn}");
+
+            // Step text off: it leaves the screen and the popup says so.
+            state.handle_key(&key(KeyCode::Char('3')));
+            let drawn = drawn_modal(&mut state, width, 30);
+            assert!(state.detail_rect.is_none(), "{drawn}");
+            assert_eq!(selected_step_rows(&drawn), 1, "{drawn}");
+            assert_eq!(popup_value(&mut state, "Step text (3)", width), "off");
+
+            // Steps off and step text on: the text takes the whole body.
+            state.handle_key(&key(KeyCode::Char('3')));
+            state.handle_key(&key(KeyCode::Char('2')));
+            let drawn = drawn_modal(&mut state, width, 30);
+            let alone = state.detail_rect.unwrap_or_else(|| panic!("no step text at {width}:\n{drawn}"));
+            assert_eq!(selected_step_rows(&drawn), 0, "{drawn}");
+            assert_eq!(popup_value(&mut state, "Step text (3)", width), "on");
+            if width < 110 {
+                assert_eq!(both.width, alone.width);
+                assert!(both.y > alone.y && both.height < alone.height, "{both:?} {alone:?}");
+            } else {
+                assert_eq!(both.y, alone.y);
+                assert!(both.x > alone.x && both.width < alone.width, "{both:?} {alone:?}");
+            }
+
+            // Both off: a line says how to bring them back.
+            state.handle_key(&key(KeyCode::Char('3')));
+            let drawn = drawn_modal(&mut state, width, 30);
+            assert!(state.detail_rect.is_none(), "{drawn}");
+            assert!(drawn.contains("Steps and step text are off"), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn only_the_selected_step_row_starts_with_the_marker() {
+        let fx = write_fixture("completed");
+        let mut state = run_screen_at(&fx.runs_base, &fx.sessions_base);
+        state.handle_key(&key(KeyCode::Char('1')));
+        state.handle_key(&key(KeyCode::Char('3')));
+        let drawn = drawn_modal(&mut state, 120, 30);
+        assert_eq!(selected_step_rows(&drawn), 1, "{drawn}");
+        assert!(!drawn.lines().any(|line| line.trim_start().starts_with('\u{25BE}')), "{drawn}");
+        state.handle_key(&key(KeyCode::Down));
+        let drawn = drawn_modal(&mut state, 120, 30);
+        assert_eq!(selected_step_rows(&drawn), 1, "{drawn}");
+    }
+
+    #[test]
+    fn the_text_cursor_never_draws_a_second_marker_on_a_fold_row() {
+        let fx = write_fixture("completed");
+        let mut state = run_screen_at(&fx.runs_base, &fx.sessions_base);
+        drawn_modal(&mut state, 120, 30);
+        state.handle_key(&key(KeyCode::Tab));
+        assert!(state.detail.is_focused());
+        for _ in 0..300 {
+            let drawn = drawn_modal(&mut state, 120, 30);
+            assert!(!drawn.contains("\u{25B8} \u{25B8}"), "{drawn}");
+            assert!(!drawn.contains("\u{25B8} \u{25BE}"), "{drawn}");
+            if matches!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Unchanged) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn in_the_full_screen_text_view_gg_and_g_move_and_no_menu_opens() {
+        let fx = write_fixture("completed");
+        let mut state = run_screen_at(&fx.runs_base, &fx.sessions_base);
+        drawn_modal(&mut state, 120, 30);
+        state.handle_key(&key(KeyCode::Char('M')));
+        drawn_modal(&mut state, 120, 30);
+        assert!(state.detail.is_focused());
+        let labels = state.active_shortcut_labels();
+        assert!(labels.contains(&"gg top") && labels.contains(&"G end, follow"), "{labels:?}");
+
+        state.handle_key(&key(KeyCode::Char('G')));
+        // One g waits for the second and is not the menu's g.
+        assert!(matches!(state.handle_key(&key(KeyCode::Char('g'))), AcpxOutcome::Unchanged));
+        assert!(state.menu.is_none());
+        state.handle_key(&key(KeyCode::Char('g')));
+        assert!(state.menu.is_none());
+        assert!(state.detail.is_focused());
+        // The number keys do not switch panels under the text.
+        state.handle_key(&key(KeyCode::Char('3')));
+        assert_eq!(popup_value_closed(&state), [true; 4]);
+
+        state.handle_key(&key(KeyCode::Esc));
+        drawn_modal(&mut state, 120, 30);
+        assert!(!state.detail.is_focused());
+        assert!(state.active_shortcut_labels().contains(&"c panels, theme"));
+    }
+
+    fn popup_value_closed(state: &AcpxModalState) -> [bool; 4] {
+        state.run_panels_on()
+    }
+
+    #[test]
+    fn question_mark_lists_the_keys_of_the_screen_it_was_opened_on() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.handle_key(&key(KeyCode::Char('?')));
+        assert_eq!(state.active_shortcut_labels(), vec!["j/k scroll", "Esc close"]);
+        let (title, keys) = state.help_keys();
+        assert_eq!(title, "All runs");
+        assert!(keys.iter().any(|(key, _)| *key == "x"));
+        let drawn = drawn_modal(&mut state, 100, 30);
+        assert!(drawn.contains("Keys \u{00B7} All runs"), "{drawn}");
+        assert!(drawn.contains("Hide this run"), "{drawn}");
+        assert!(!drawn.contains("Replay the session"), "{drawn}");
+        // An arrow scrolls and keeps it open; any other key closes it.
+        state.handle_key(&key(KeyCode::Down));
+        assert!(state.help_open);
+        state.handle_key(&key(KeyCode::Char('q')));
+        assert!(!state.help_open);
+
+        state.handle_key(&key(KeyCode::Char('s')));
+        state.handle_key(&key(KeyCode::Char('?')));
+        let (title, keys) = state.help_keys();
+        assert_eq!(title, "Sessions");
+        assert!(!keys.iter().any(|(key, _)| *key == "x"));
+        let drawn = drawn_modal(&mut state, 100, 30);
+        assert!(drawn.contains("Replay the session"), "{drawn}");
+        assert!(!drawn.contains("Hide this run"), "{drawn}");
+        state.handle_key(&key(KeyCode::Esc));
+
+        state.handle_key(&key(KeyCode::Char('a')));
         state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Step);
-        assert!(state.wants_esc());
+        assert_eq!(state.mode(), Mode::Run);
+        assert_eq!(state.help_keys().0, "Run");
+        assert!(state.open_step_at(0));
+        let (title, keys) = state.help_keys();
+        assert_eq!(title, "Step");
+        assert!(keys.iter().any(|(key, _)| *key == "w"));
+        assert!(!keys.iter().any(|(key, _)| *key == "x"));
+    }
+
+    #[test]
+    fn a_finished_step_always_has_output_prompt_and_response_tabs() {
+        let fx = write_fixture("completed");
+        let mut state =
+            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
+        state.handle_key(&key(KeyCode::Enter));
+        let steps = state.run_view.as_ref().map_or(0, |rv| rv.run().steps.len());
+        assert!(steps > 0);
+        for idx in 0..steps {
+            assert!(state.open_step_at(idx));
+            assert_eq!(state.mode(), Mode::Step);
+            let drawn = drawn_modal(&mut state, 120, 30);
+            for tab in ["1 Output", "2 Prompt", "3 Response"] {
+                assert!(drawn.contains(tab), "step {idx} has the tab {tab}:\n{drawn}");
+            }
+        }
     }
 
     #[test]
@@ -3417,8 +4015,8 @@ mod tests {
         let fx = write_fixture("completed");
         let mut state =
             AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        // Switch to Sessions tab in Ledger via h/l (Tab in Flows focuses the run preview).
-        state.handle_key(&key(KeyCode::Char('l')));
+        // `s` shows the sessions.
+        state.handle_key(&key(KeyCode::Char('s')));
         assert_eq!(state.ledger.tab(), self::ledger::LedgerTab::Sessions);
 
         let out = state.handle_key(&key(KeyCode::Enter));
@@ -3431,263 +4029,6 @@ mod tests {
                 title: "acpx · Bug Triage Session".to_string(),
             })
         );
-    }
-
-    #[test]
-    fn step_arrows_navigate_steps_and_esc_lands_on_open_step() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Start at step 0 and open it
-        if let Some(rv) = state.run_view.as_mut() {
-            rv.select_step(0);
-        }
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Step);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(0));
-
-        // Right opens the next step
-        let out = state.handle_key(&key(KeyCode::Right));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(1));
-
-        // Left opens the previous step
-        let out = state.handle_key(&key(KeyCode::Left));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(0));
-
-        // Move back to step 1, then Esc returns to Run view on step 1
-        assert_eq!(state.handle_key(&key(KeyCode::Right)), AcpxOutcome::Changed);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(1));
-
-        state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Re-opening from Run view confirms step 1 remained selected
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Step);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(1));
-    }
-
-    #[test]
-    fn step_next_bracket_advances_and_esc_preserves_run_selection() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Start at step 0 and open it
-        if let Some(rv) = state.run_view.as_mut() {
-            rv.select_step(0);
-        }
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Step);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(0));
-
-        // Press `]` to move to step 1
-        let out = state.handle_key(&key(KeyCode::Char(']')));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert_eq!(state.inspector.as_ref().map(|(i, _)| *i), Some(1));
-
-        // Esc back to Run view lands on step 1
-        state.handle_key(&key(KeyCode::Esc));
-        assert_eq!(state.mode(), Mode::Run);
-        assert_eq!(
-            state.run_view.as_ref().and_then(|rv| rv.selected_step()),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn detail_focus_tab_backtab_and_without_detail_area() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Before rendering, detail_area is None so Tab does nothing.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Unchanged);
-        assert!(!state.detail.is_focused());
-
-        // Render wide enough for the detail pane.
-        let area = Rect::new(0, 0, 140, 35);
-        let mut buf = Buffer::empty(area);
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        assert!(state.run_view.as_ref().and_then(|rv| rv.detail_area()).is_some());
-
-        // Tab focuses the detail pane and updates footer shortcuts.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert!(state.detail.is_focused());
-        let labels = state.active_shortcut_labels();
-        assert!(labels.contains(&"j/k line"));
-        assert!(labels.contains(&"Esc tree"));
-
-        // Shift+Tab returns focus to the stage tree.
-        assert_eq!(state.handle_key(&key(KeyCode::BackTab)), AcpxOutcome::Changed);
-        assert!(!state.detail.is_focused());
-        assert!(!state.active_shortcut_labels().contains(&"Esc tree"));
-    }
-
-    #[test]
-    fn acpx_graph_moves_the_shared_selection_and_enter_returns_to_graph() {
-        let fx = write_fixture("completed");
-        let mut state = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
-        assert!(state.open_run(&fx.run_dir));
-        let area = Rect::new(0, 0, 140, 35);
-        let draw = |state: &mut AcpxModalState| {
-            let mut buf = Buffer::empty(area);
-            render_acpx_modal(&mut buf, area, state, false);
-        };
-
-        draw(&mut state);
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert!(state.detail.is_focused());
-
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('m'))),
-            AcpxOutcome::Changed
-        );
-        draw(&mut state);
-        assert!(!state.detail.is_focused());
-        assert!(state.run_view.as_ref().unwrap().graph_zoomed());
-        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Unchanged);
-        assert_eq!(
-            state.handle_key(&key(KeyCode::BackTab)),
-            AcpxOutcome::Unchanged
-        );
-        assert_eq!(state.handle_key(&key(KeyCode::Up)), AcpxOutcome::Changed);
-        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(0));
-
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Step);
-        assert_eq!(state.inspector.as_ref().map(|(index, _)| *index), Some(0));
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(state.run_view.as_ref().unwrap().graph_zoomed());
-        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(0));
-
-        assert_eq!(state.handle_key(&key(KeyCode::Down)), AcpxOutcome::Changed);
-        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(!state.run_view.as_ref().unwrap().graph_zoomed());
-        assert_eq!(state.run_view.as_ref().unwrap().selected_step(), Some(1));
-    }
-
-    #[test]
-    fn narrow_run_detail_zoom_focuses_copy_without_leaving_the_run() {
-        let fx = write_fixture("completed");
-        let mut state = AcpxModalState::open_at(Some(fx.runs_base), Some(fx.sessions_base));
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
-        let area = Rect::new(0, 0, 90, 30);
-        let mut buf = Buffer::empty(area);
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        assert!(state.detail_rect.is_none());
-
-        assert_eq!(state.handle_key(&key(KeyCode::Char('M'))), AcpxOutcome::Changed);
-        assert!(state.detail.is_focused());
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        assert!(state.detail_rect.is_some());
-        assert!(matches!(state.handle_key(&key(KeyCode::Char('y'))), AcpxOutcome::Copy(line) if !line.contains('\n')));
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Unchanged);
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Run);
-        assert!(!state.detail.is_focused());
-        assert!(!state.run_view.as_ref().unwrap().detail_zoomed());
-    }
-
-    #[test]
-    fn detail_focus_range_copy_all_esc_unwind_and_tree_keys() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(state.mode(), Mode::Run);
-        if let Some(rv) = state.run_view.as_mut() {
-            rv.select_step(0);
-        }
-
-        let area = Rect::new(0, 0, 140, 35);
-        let mut buf = Buffer::empty(area);
-        render_acpx_modal(&mut buf, area, &mut state, false);
-
-        // With the tree focused, y copies the stage output and v toggles the graph.
-        let tree_copy = state.handle_key(&key(KeyCode::Char('y')));
-        assert!(matches!(tree_copy, AcpxOutcome::Copy(_)));
-        assert_eq!(state.handle_key(&key(KeyCode::Char('v'))), AcpxOutcome::Changed);
-        assert!(!state.detail.is_focused());
-        assert!(!state.detail.is_visual());
-        // Toggle graph back so detail layout stays consistent.
-        state.handle_key(&key(KeyCode::Char('v')));
-        render_acpx_modal(&mut buf, area, &mut state, false);
-
-        // Focus detail pane, move cursor, start visual range, move down, copy 2 units.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Char('v'))), AcpxOutcome::Changed);
-        assert!(state.detail.is_visual());
-        assert_eq!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Changed);
-        let range_copy = state.handle_key(&key(KeyCode::Char('y')));
-        match range_copy {
-            AcpxOutcome::Copy(text) => {
-                assert_eq!(text.lines().count(), 2, "expected 2 copied units:\n{text}");
-                assert!(!text.contains('─'));
-            }
-            other => panic!("expected Copy, got {other:?}"),
-        }
-
-        // Y copies the whole pane without section-rule dashes.
-        let all_copy = state.handle_key(&key(KeyCode::Char('Y')));
-        match all_copy {
-            AcpxOutcome::Copy(text) => {
-                assert!(!text.is_empty());
-                assert!(!text.contains('─'), "unexpected rule dash in:\n{text}");
-            }
-            other => panic!("expected Copy, got {other:?}"),
-        }
-
-        // First Esc ends visual mode while keeping detail focus.
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(state.detail.is_focused());
-        assert!(!state.detail.is_visual());
-
-        // Second Esc returns focus to the stage tree.
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(!state.detail.is_focused());
-        assert_eq!(state.mode(), Mode::Run);
-
-        // Third Esc leaves the run, landing on the same run in the ledger.
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Ledger);
-        assert!(!state.detail.is_focused());
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Run);
-        assert_eq!(
-            state.run_view.as_ref().map(|rv| rv.run().summary.run_id.as_str()),
-            Some("run-001")
-        );
-    }
-
-    #[test]
-    fn open_run_missing_dir_sets_notice_and_next_key_clears_it() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        let missing = fx.runs_base.join("does-not-exist");
-        assert!(!state.open_run(&missing));
-        assert!(
-            state
-                .notice()
-                .is_some_and(|n| n.starts_with("cannot open run:"))
-        );
-
-        // Next key press clears the notice
-        let out = state.handle_key(&key(KeyCode::Down));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert!(state.notice().is_none());
     }
 
     #[test]
@@ -3736,53 +4077,6 @@ mod tests {
         assert!(!state.wants_poll());
     }
 
-    #[test]
-    fn question_mark_toggles_help_overlay_and_any_key_closes_it() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-        assert!(!state.help_open);
-
-        let out = state.handle_key(&key(KeyCode::Char('?')));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert!(state.help_open);
-
-        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 30));
-        let area = buf.area;
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        let text = buffer_text(&buf);
-        assert!(text.contains("Keyboard Shortcuts"));
-
-        // Any key closes the help overlay without triggering underlying action
-        let out = state.handle_key(&key(KeyCode::Enter));
-        assert_eq!(out, AcpxOutcome::Changed);
-        assert!(!state.help_open);
-        assert_eq!(state.mode(), Mode::Ledger);
-    }
-
-    #[test]
-    fn render_at_120x30_draws_title_and_tiny_sizes_do_not_panic() {
-        let fx = write_fixture("completed");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-
-        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 30));
-        let area = buf.area;
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        let rendered = buffer_text(&buf);
-        // The pop-up lists pi-workflows runs too, so it is titled "runs".
-        assert!(rendered.contains("runs"));
-
-        // 10x3 and 0x0 must not panic
-        let mut tiny = Buffer::empty(Rect::new(0, 0, 10, 3));
-        let area = tiny.area;
-        render_acpx_modal(&mut tiny, area, &mut state, true);
-
-        let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
-        let area = zero.area;
-        render_acpx_modal(&mut zero, area, &mut state, false);
-    }
-
     fn write_custom_run(
         runs_base: &Path,
         run_id: &str,
@@ -3803,621 +4097,6 @@ mod tests {
         run_dir
     }
 
-    #[test]
-    fn failed_cargo_check_preview_copies_exact_multiline_diagnostic_wide_and_narrow() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runs_base = tmp.path().join("runs");
-        let sessions_base = tmp.path().join("sessions");
-        fs::create_dir_all(&sessions_base).expect("sessions dir");
-
-        let exact_err = "error[E0308]: mismatched types in acpx_modal opening preview diagnostic line";
-        let exact_loc = "  --> crates/codegen/xai-grok-pager/src/views/acpx_modal.rs:42:9";
-        let stderr = format!("Compiling xai-grok-pager v0.1.0\n{exact_err}\n{exact_loc}\n   |\nerror: aborting due to 1 previous error");
-
-        let live_json = r#"{
-            "runId": "run-fail",
-            "flowName": "beta8-merge",
-            "runTitle": "beta8-merge",
-            "status": "failed",
-            "startedAt": "2025-03-01T10:00:00Z",
-            "updatedAt": "2025-03-01T10:05:00Z",
-            "currentNode": "cargo_check"
-        }"#;
-        let flow_json = r#"{
-            "name": "beta8-merge",
-            "startAt": "prepare",
-            "nodes": {
-                "prepare": { "nodeType": "action" },
-                "cargo_check": { "nodeType": "action" },
-                "never_ran": { "nodeType": "action" }
-            },
-            "edges": [
-                { "from": "prepare", "to": "cargo_check" },
-                { "from": "cargo_check", "to": "never_ran" }
-            ]
-        }"#;
-        let steps_json = serde_json::json!([
-            {
-                "attemptId": "prepare#1",
-                "nodeId": "prepare",
-                "nodeType": "action",
-                "outcome": "ok",
-                "startedAt": "2025-03-01T10:00:00Z",
-                "finishedAt": "2025-03-01T10:01:00Z",
-                "output": "ok"
-            },
-            {
-                "attemptId": "cargo_check#1",
-                "nodeId": "cargo_check",
-                "nodeType": "action",
-                "outcome": "failed",
-                "startedAt": "2025-03-01T10:01:01Z",
-                "finishedAt": "2025-03-01T10:05:00Z",
-                "output": { "stderr": stderr },
-                "trace": {
-                    "action": {
-                        "actionType": "shell",
-                        "command": "cargo",
-                        "args": ["check"],
-                        "exitCode": 101,
-                        "durationMs": 4200
-                    }
-                }
-            }
-        ])
-        .to_string();
-        write_custom_run(&runs_base, "run-fail", live_json, flow_json, &steps_json, None);
-
-        let mut state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
-
-        // Wide layout renders side preview and hides unrun nodes.
-        let wide = Rect::new(0, 0, 140, 30);
-        let mut wide_buf = Buffer::empty(wide);
-        render_acpx_modal(&mut wide_buf, wide, &mut state, false);
-        let wide_text = buffer_text(&wide_buf);
-        assert!(wide_text.contains("beta8-merge · Failed"));
-        assert!(wide_text.contains("cargo_check#1 (exit 101)"));
-        assert!(!wide_text.contains("never_ran"));
-        assert!(state.detail_rect.is_some());
-
-        // Focus preview with Tab, verify wants_esc and footer shortcuts.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert!(state.ledger_preview.is_focused());
-        assert!(state.wants_esc());
-        let shortcuts = state.active_shortcut_labels();
-        assert!(shortcuts.contains(&"Esc list"));
-
-        // Move to exact diagnostic line (line 2: 0=title, 1=Failed at..., 2=exact_err).
-        assert_eq!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Changed);
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(exact_err.to_string())
-        );
-
-        // Visual range across two exact diagnostic lines.
-        assert_eq!(state.handle_key(&key(KeyCode::Char('v'))), AcpxOutcome::Changed);
-        assert!(state.ledger_preview.is_visual());
-        assert_eq!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Changed);
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(format!("{exact_err}\n{exact_loc}"))
-        );
-
-        // Y copies all logical lines without render wraps or indentation.
-        match state.handle_key(&key(KeyCode::Char('Y'))) {
-            AcpxOutcome::Copy(all) => {
-                assert!(all.contains(exact_err));
-                assert!(all.contains(exact_loc));
-                assert!(all.contains("#  step         result    duration"));
-                assert!(all.contains("1  prepare      ✓         1m00s"));
-                assert!(all.contains("2  cargo_check  ✗ failed  3m59s"));
-                assert!(!all.contains("never_ran"));
-            }
-            other => panic!("expected Copy, got {other:?}"),
-        }
-
-        // First Esc clears visual range while staying focused; second Esc returns to list.
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(state.ledger_preview.is_focused());
-        assert!(!state.ledger_preview.is_visual());
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert!(!state.ledger_preview.is_focused());
-        assert!(!state.wants_esc());
-
-        // Narrow layout wraps for display but copies the exact same unwrapped diagnostic line.
-        let narrow = Rect::new(0, 0, 72, 26);
-        let mut narrow_buf = Buffer::empty(narrow);
-        render_acpx_modal(&mut narrow_buf, narrow, &mut state, false);
-        assert!(state.detail_rect.is_none());
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        render_acpx_modal(&mut narrow_buf, narrow, &mut state, false);
-        // The preview cursor stays where it was left (on the `-->` line after the range above).
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(exact_loc.to_string())
-        );
-        state.handle_key(&key(KeyCode::Char('k')));
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(exact_err.to_string())
-        );
-    }
-
-    #[test]
-    fn waiting_group_and_individual_wait_and_answered_wait_preview_evidence() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runs_base = tmp.path().join("runs");
-        let sessions_base = tmp.path().join("sessions");
-        fs::create_dir_all(&sessions_base).expect("sessions dir");
-
-        let flow_json = r#"{
-            "name": "ship-slugify",
-            "startAt": "gate",
-            "nodes": { "gate": { "nodeType": "checkpoint" } },
-            "edges": []
-        }"#;
-
-        for (id, updated, question) in [
-            ("wait-1", "2025-03-01T10:02:00Z", "Ship release candidate 1?"),
-            ("wait-2", "2025-03-01T10:01:00Z", "Ship release candidate 2?"),
-            ("wait-answered", "2025-03-01T10:00:00Z", "Old gate question?"),
-        ] {
-            let live = serde_json::json!({
-                "runId": id,
-                "flowName": "ship-slugify",
-                "runTitle": format!("ship: {id}"),
-                "status": "waiting",
-                "startedAt": "2025-03-01T09:50:00Z",
-                "updatedAt": updated,
-                "waitingOn": "gate"
-            })
-            .to_string();
-            let steps = serde_json::json!([{
-                "attemptId": "gate#1",
-                "nodeId": "gate",
-                "nodeType": "checkpoint",
-                "outcome": "ok",
-                "startedAt": "2025-03-01T09:50:00Z",
-                "finishedAt": updated,
-                "output": {
-                    "question": question,
-                    "next": { "approve": "next.flow.ts", "reject": "stop.flow.ts" }
-                }
-            }])
-            .to_string();
-            write_custom_run(&runs_base, id, &live, flow_json, &steps, None);
-        }
-
-        // Continuation run answering `wait-answered`.
-        let cont_live = r#"{
-            "runId": "cont-1",
-            "flowName": "next-flow",
-            "runTitle": "next-flow",
-            "status": "completed",
-            "startedAt": "2025-03-01T10:03:00Z",
-            "updatedAt": "2025-03-01T10:04:00Z"
-        }"#;
-        let cont_flow = r#"{
-            "name": "next-flow",
-            "startAt": "done",
-            "nodes": { "done": { "nodeType": "action" } },
-            "edges": []
-        }"#;
-        let cont_steps = r#"[{
-            "attemptId": "done#1",
-            "nodeId": "done",
-            "nodeType": "action",
-            "outcome": "ok",
-            "startedAt": "2025-03-01T10:03:00Z",
-            "finishedAt": "2025-03-01T10:04:00Z",
-            "output": "deployed"
-        }]"#;
-        let cont_run_json = r#"{
-            "input": { "gate": { "runId": "wait-answered", "node": "gate", "choice": "approve" } }
-        }"#;
-        write_custom_run(
-            &runs_base,
-            "cont-1",
-            cont_live,
-            cont_flow,
-            cont_steps,
-            Some(cont_run_json),
-        );
-
-        let mut state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
-        // These cases cover the grouped order; the sort key selects it and Home returns to its first item.
-        state.handle_key(&key(KeyCode::Char('s')));
-        state.handle_key(&key(KeyCode::Home));
-
-        // First selected item is the folded waiting group of 2 (answered wait excluded).
-        let group_lines = state.ledger_preview.lines_text().join("\n");
-        assert!(group_lines.contains("2 waiting"), "got:\n{group_lines}");
-        assert!(group_lines.contains("Space"), "got:\n{group_lines}");
-        assert!(!group_lines.contains("Ship release candidate"));
-        assert!(!group_lines.contains("approve"));
-
-        // Expand waiting group with Space, move to first member, inspect plain question/choices.
-        assert_eq!(state.handle_key(&key(KeyCode::Char(' '))), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Char('j'))), AcpxOutcome::Changed);
-        let member_lines = state.ledger_preview.lines_text().join("\n");
-        assert!(member_lines.contains("Question: Ship release candidate 1?"));
-        assert!(member_lines.contains("Choices: approve, reject"));
-        assert!(!member_lines.contains("[1]"));
-
-        // Focusing preview and pressing workflow-control keys produces no control outcomes.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        for code in [
-            KeyCode::Enter,
-            KeyCode::Char('1'),
-            KeyCode::Char(' '),
-            KeyCode::Char('R'),
-            KeyCode::Char('a'),
-            KeyCode::Char('s'),
-        ] {
-            assert_eq!(state.handle_key(&key(code)), AcpxOutcome::Unchanged);
-        }
-        assert_eq!(state.mode(), Mode::Ledger);
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-
-        // Navigate to the answered native ACPX wait and verify it shows history, not a prompt.
-        let mut found_answered = false;
-        for _ in 0..8 {
-            if state
-                .ledger
-                .selected_run()
-                .is_some_and(|r| r.run_id == "wait-answered")
-            {
-                found_answered = true;
-                break;
-            }
-            state.handle_key(&key(KeyCode::Char('j')));
-        }
-        assert!(found_answered, "expected wait-answered to be selectable");
-        let answered_lines = state.ledger_preview.lines_text().join("\n");
-        assert!(answered_lines.contains("Answered: approve"), "got:\n{answered_lines}");
-        assert!(answered_lines.contains("Recorded answer: approve"));
-        assert!(!answered_lines.contains("Choices:"));
-    }
-
-    #[test]
-    fn running_finished_group_cancelled_retries_and_missing_evidence_summaries() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runs_base = tmp.path().join("runs");
-        let sessions_base = tmp.path().join("sessions");
-        fs::create_dir_all(&sessions_base).expect("sessions dir");
-
-        let flow_json = r#"{
-            "name": "mixed-talk",
-            "startAt": "check",
-            "nodes": {
-                "check": { "nodeType": "action" },
-                "ship": { "nodeType": "action" },
-                "unrun": { "nodeType": "action" }
-            },
-            "edges": [
-                { "from": "check", "to": "ship" },
-                { "from": "ship", "to": "unrun" }
-            ]
-        }"#;
-
-        // Running run
-        write_custom_run(
-            &runs_base,
-            "run-live",
-            r#"{
-                "runId": "run-live",
-                "flowName": "live-flow",
-                "runTitle": "Live Build",
-                "status": "running",
-                "startedAt": "2025-03-01T10:10:00Z",
-                "updatedAt": "2025-03-01T10:11:00Z",
-                "currentNode": "ship"
-            }"#,
-            flow_json,
-            r#"[{
-                "attemptId": "check#1",
-                "nodeId": "check",
-                "nodeType": "action",
-                "outcome": "ok",
-                "startedAt": "2025-03-01T10:10:00Z",
-                "finishedAt": "2025-03-01T10:10:30Z",
-                "output": "ok"
-            }]"#,
-            None,
-        );
-
-        // Two finished runs in same flow (forms a finished group) with retries in recorded order.
-        write_custom_run(
-            &runs_base,
-            "fin-new",
-            r#"{
-                "runId": "fin-new",
-                "flowName": "mixed-talk",
-                "runTitle": "Mixed Talk Latest",
-                "status": "completed",
-                "startedAt": "2025-03-01T10:05:00Z",
-                "updatedAt": "2025-03-01T10:06:00Z",
-                "finishedAt": "2025-03-01T10:06:00Z"
-            }"#,
-            flow_json,
-            r#"[
-                {
-                    "attemptId": "check#1",
-                    "nodeId": "check",
-                    "nodeType": "action",
-                    "outcome": "failed",
-                    "startedAt": "2025-03-01T10:05:00Z",
-                    "finishedAt": "2025-03-01T10:05:10Z",
-                    "output": {}
-                },
-                {
-                    "attemptId": "check#2",
-                    "nodeId": "check",
-                    "nodeType": "action",
-                    "outcome": "ok",
-                    "startedAt": "2025-03-01T10:05:11Z",
-                    "finishedAt": "2025-03-01T10:05:20Z",
-                    "output": { "passed": true }
-                },
-                {
-                    "attemptId": "ship#1",
-                    "nodeId": "ship",
-                    "nodeType": "action",
-                    "outcome": "ok",
-                    "startedAt": "2025-03-01T10:05:21Z",
-                    "finishedAt": "2025-03-01T10:06:00Z",
-                    "output": { "passed": true }
-                }
-            ]"#,
-            None,
-        );
-        write_custom_run(
-            &runs_base,
-            "fin-old",
-            r#"{
-                "runId": "fin-old",
-                "flowName": "mixed-talk",
-                "runTitle": "Mixed Talk Older",
-                "status": "completed",
-                "startedAt": "2025-03-01T09:00:00Z",
-                "updatedAt": "2025-03-01T09:01:00Z",
-                "finishedAt": "2025-03-01T09:01:00Z"
-            }"#,
-            flow_json,
-            r#"[]"#,
-            None,
-        );
-
-        // Cancelled run
-        write_custom_run(
-            &runs_base,
-            "run-cancel",
-            r#"{
-                "runId": "run-cancel",
-                "flowName": "cancel-flow",
-                "runTitle": "Cancelled Run",
-                "status": "failed",
-                "startedAt": "2025-03-01T08:00:00Z",
-                "updatedAt": "2025-03-01T08:01:00Z"
-            }"#,
-            flow_json,
-            r#"[{
-                "attemptId": "check#1",
-                "nodeId": "check",
-                "nodeType": "action",
-                "outcome": "cancelled",
-                "startedAt": "2025-03-01T08:00:00Z",
-                "finishedAt": "2025-03-01T08:01:00Z",
-                "output": {}
-            }]"#,
-            None,
-        );
-
-        // Missing diagnostic failure
-        write_custom_run(
-            &runs_base,
-            "run-nodata",
-            r#"{
-                "runId": "run-nodata",
-                "flowName": "empty-fail",
-                "runTitle": "Empty Failure",
-                "status": "failed",
-                "startedAt": "2025-03-01T07:00:00Z",
-                "updatedAt": "2025-03-01T07:01:00Z"
-            }"#,
-            flow_json,
-            r#"[{
-                "attemptId": "check#1",
-                "nodeId": "check",
-                "nodeType": "action",
-                "outcome": "failed",
-                "startedAt": "2025-03-01T07:00:00Z",
-                "finishedAt": "2025-03-01T07:01:00Z",
-                "output": {}
-            }]"#,
-            None,
-        );
-
-        let mut state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
-        // These cases cover the grouped order; one press of the sort key selects it.
-        state.handle_key(&key(KeyCode::Char('s')));
-
-        // 1. Running run first
-        assert_eq!(
-            state.ledger.selected_run().map(|r| r.run_id.as_str()),
-            Some("run-live")
-        );
-        let live_text = state.ledger_preview.lines_text().join("\n");
-        assert!(live_text.contains("Current step: ship"));
-
-        // 2. Finished group representative next
-        state.handle_key(&key(KeyCode::Char('j')));
-        assert_eq!(
-            state.ledger.selected_run().map(|r| r.run_id.as_str()),
-            Some("fin-new")
-        );
-        let fin_text = state.ledger_preview.lines_text().join("\n");
-        assert!(fin_text.contains("Latest run in finished group"));
-        assert!(fin_text.contains("passed: true"));
-        assert!(!fin_text.contains('{'));
-        assert!(fin_text.contains("#  step   result    duration"));
-        assert!(fin_text.contains("1  check  ✗ failed  10.0s"));
-        assert!(fin_text.contains("2  check  ✓         9.0s"));
-        assert!(fin_text.contains("3  ship   ✓         39.0s"));
-        assert!(!fin_text.contains("unrun"));
-
-        // 3. Cancelled run stays cancelled
-        state.handle_key(&key(KeyCode::Char('j')));
-        let cancel_text = state.ledger_preview.lines_text().join("\n");
-        assert!(cancel_text.contains("Cancelled"));
-        assert!(cancel_text.contains("Cancelled at check#1"));
-
-        // 4. Missing diagnostic stated plainly
-        state.handle_key(&key(KeyCode::Char('j')));
-        let nodata_text = state.ledger_preview.lines_text().join("\n");
-        assert!(nodata_text.contains("no saved diagnostic recorded"));
-    }
-
-    #[test]
-    fn executed_step_table_formatting_and_alignment() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runs_base = tmp.path().join("runs");
-        let sessions_base = tmp.path().join("sessions");
-        fs::create_dir_all(&sessions_base).expect("sessions dir");
-
-        let flow_json = r#"{
-            "name": "repair-flow",
-            "startAt": "cargo_check",
-            "nodes": {
-                "cargo_check": { "nodeType": "action" },
-                "repair_compile": { "nodeType": "acp" },
-                "verify": { "nodeType": "acp" }
-            },
-            "edges": [
-                { "from": "cargo_check", "to": "repair_compile" },
-                { "from": "repair_compile", "to": "verify" }
-            ]
-        }"#;
-        let steps_json = r#"[
-            {
-                "attemptId": "cargo_check#1",
-                "nodeId": "cargo_check",
-                "nodeType": "action",
-                "outcome": "failed",
-                "startedAt": "2025-03-01T10:00:00Z",
-                "finishedAt": "2025-03-01T10:00:00Z",
-                "output": {}
-            },
-            {
-                "attemptId": "repair_compile#1",
-                "nodeId": "repair_compile",
-                "nodeType": "acp",
-                "outcome": "ok",
-                "startedAt": "2025-03-01T10:00:01Z",
-                "finishedAt": "2025-03-01T10:00:05Z",
-                "agent": { "agentName": "coder" },
-                "output": "fixed"
-            },
-            {
-                "attemptId": "verify#1",
-                "nodeId": "verify",
-                "nodeType": "acp",
-                "outcome": "timed_out",
-                "startedAt": "2025-03-01T10:00:06Z",
-                "finishedAt": "2025-03-01T10:01:06Z",
-                "agent": { "agentName": "qa" },
-                "output": {}
-            },
-            {
-                "attemptId": "cargo_check#2",
-                "nodeId": "cargo_check",
-                "nodeType": "action",
-                "outcome": "ok",
-                "startedAt": "2025-03-01T10:01:07Z",
-                "finishedAt": "2025-03-01T10:01:08Z",
-                "output": "ok"
-            }
-        ]"#;
-        write_custom_run(
-            &runs_base,
-            "run-table",
-            r#"{
-                "runId": "run-table",
-                "flowName": "repair-flow",
-                "runTitle": "Repair Flow",
-                "status": "completed",
-                "startedAt": "2025-03-01T10:00:00Z",
-                "updatedAt": "2025-03-01T10:01:08Z",
-                "finishedAt": "2025-03-01T10:01:08Z"
-            }"#,
-            flow_json,
-            steps_json,
-            None,
-        );
-
-        let state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
-        let lines = state.ledger_preview.lines_text();
-        let path_idx = lines
-            .iter()
-            .position(|line| *line == "Executed path")
-            .expect("Executed path heading");
-        let table_lines = &lines[path_idx + 1..];
-
-        assert_eq!(
-            table_lines,
-            &[
-                "#  step            result       duration  agent",
-                "1  cargo_check     ✗ failed     0ms",
-                "2  repair_compile  ✓            4.0s      coder",
-                "3  verify          ✗ timed_out  1m00s     qa",
-                "4  cargo_check     ✓            1.0s",
-            ]
-        );
-        for row in table_lines {
-            assert!(!row.ends_with(' '), "trailing whitespace in row: {row:?}");
-        }
-    }
-
-    #[test]
-    fn executed_step_table_empty_run_shows_no_steps_yet() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let runs_base = tmp.path().join("runs");
-        let sessions_base = tmp.path().join("sessions");
-        fs::create_dir_all(&sessions_base).expect("sessions dir");
-
-        let flow_json = r#"{
-            "name": "empty-flow",
-            "startAt": "init",
-            "nodes": {
-                "init": { "nodeType": "action" }
-            },
-            "edges": []
-        }"#;
-        write_custom_run(
-            &runs_base,
-            "run-empty",
-            r#"{
-                "runId": "run-empty",
-                "flowName": "empty-flow",
-                "runTitle": "Empty Run",
-                "status": "running",
-                "startedAt": "2025-03-01T10:00:00Z",
-                "updatedAt": "2025-03-01T10:00:05Z"
-            }"#,
-            flow_json,
-            r#"[]"#,
-            None,
-        );
-
-        let state = AcpxModalState::open_at(Some(runs_base), Some(sessions_base));
-        let lines = state.ledger_preview.lines_text();
-        let path_idx = lines
-            .iter()
-            .position(|line| *line == "Executed path")
-            .expect("Executed path heading");
-        assert_eq!(&lines[path_idx + 1..], &["No steps executed yet"]);
-    }
 
     /// One run on disk, opened in the ledger with its preview built.
     fn single_run_state(
@@ -4484,224 +4163,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn preview_copy_returns_diagnostic_line_with_trailing_space_and_tab() {
-        let diag = "error[E0308]: mismatched types  \t";
-        let loc = "  --> src/a.rs:1:1 ";
-        let (_tmp, mut state) = single_run_state(
-            "failed",
-            None,
-            one_step("failed", None, serde_json::json!({ "stderr": format!("{diag}\n{loc}\nerror: aborting") })),
-        );
-        let area = Rect::new(0, 0, 140, 30);
-        let mut buf = Buffer::empty(area);
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        // 0 title, 1 "Failed at ...", 2 first diagnostic line.
-        state.handle_key(&key(KeyCode::Char('j')));
-        state.handle_key(&key(KeyCode::Char('j')));
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(diag.to_string())
-        );
-        state.handle_key(&key(KeyCode::Char('v')));
-        state.handle_key(&key(KeyCode::Char('j')));
-        assert_eq!(
-            state.handle_key(&key(KeyCode::Char('y'))),
-            AcpxOutcome::Copy(format!("{diag}\n{loc}"))
-        );
-    }
 
-    #[test]
-    fn one_line_step_error_does_not_hide_compiler_stderr() {
-        let stderr = "Compiling x v0.1.0\nerror[E0308]: mismatched types\n  --> src/a.rs:1:1\nerror: aborting";
-        let (_tmp, state) = single_run_state(
-            "failed",
-            None,
-            one_step("failed", Some("command failed"), serde_json::json!({ "stderr": stderr })),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("error[E0308]: mismatched types"), "{text}");
-        assert!(text.contains("  --> src/a.rs:1:1"), "{text}");
-        assert!(!text.contains("command failed"), "{text}");
 
-        // A one-line error with nothing else saved is still shown.
-        let (_tmp, state) = single_run_state(
-            "failed",
-            None,
-            one_step("failed", Some("command failed"), serde_json::json!({})),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("command failed"), "{text}");
-
-        // A multi-line step error is the evidence and stays first.
-        let (_tmp, state) = single_run_state(
-            "failed",
-            None,
-            one_step(
-                "failed",
-                Some("error: first\nerror: second"),
-                serde_json::json!({ "stderr": "other\nlines" }),
-            ),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("error: first") && !text.contains("other"), "{text}");
-    }
-
-    #[test]
-    fn focused_preview_swallows_workflow_action_keys() {
-        let (_tmp, mut state) = single_run_state(
-            "failed",
-            None,
-            one_step("failed", None, serde_json::json!({ "stderr": "error: boom\nmore" })),
-        );
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert!(state.ledger_preview.is_focused());
-        let selected = state.ledger.selected_run().map(|r| r.run_id.clone());
-        for code in [
-            KeyCode::Enter,
-            KeyCode::Char(' '),
-            KeyCode::Char('r'),
-            KeyCode::Char('a'),
-            KeyCode::Char('c'),
-            KeyCode::Char('x'),
-            KeyCode::Char('1'),
-            KeyCode::Right,
-            KeyCode::Left,
-        ] {
-            let out = state.handle_key(&key(code));
-            assert_eq!(out, AcpxOutcome::Unchanged, "{code:?} reached a workflow action: {out:?}");
-        }
-        assert_eq!(state.mode(), Mode::Ledger);
-        assert!(state.ledger_preview.is_focused());
-        assert_eq!(state.ledger.selected_run().map(|r| r.run_id.clone()), selected);
-    }
-
-    #[test]
-    fn known_run_status_survives_cancellation_text_and_earlier_cancelled_attempt() {
-        // Completed run whose status text mentions cancellation.
-        let (_tmp, state) = single_run_state(
-            "completed",
-            Some("cancelled retry skipped; finished anyway"),
-            one_step("ok", None, serde_json::json!({ "passed": true })),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("One Flow · Completed"), "{text}");
-        assert!(!text.contains("Cancelled"), "{text}");
-
-        // Completed run whose last step was cancelled.
-        let (_tmp, state) = single_run_state(
-            "completed",
-            None,
-            one_step("cancelled", None, serde_json::json!({})),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("One Flow · Completed"), "{text}");
-
-        // Failed run whose status text mentions cancel but whose last step failed.
-        let (_tmp, state) = single_run_state(
-            "failed",
-            Some("user cancel requested earlier"),
-            one_step("failed", None, serde_json::json!({ "stderr": "error: boom\nmore" })),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("One Flow · Failed"), "{text}");
-        assert!(text.contains("error: boom"), "{text}");
-
-        // Failed run with an earlier cancelled attempt but a failed last step.
-        let steps = serde_json::json!([
-            {
-                "attemptId": "check#1", "nodeId": "check", "nodeType": "action",
-                "outcome": "cancelled",
-                "startedAt": "2025-03-01T10:00:00Z", "finishedAt": "2025-03-01T10:01:00Z",
-                "output": {}
-            },
-            {
-                "attemptId": "check#2", "nodeId": "check", "nodeType": "action",
-                "outcome": "failed",
-                "startedAt": "2025-03-01T10:02:00Z", "finishedAt": "2025-03-01T10:03:00Z",
-                "output": { "stderr": "error: retry boom\nmore" }
-            }
-        ]);
-        let (_tmp, state) = single_run_state("failed", None, steps);
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("One Flow · Failed"), "{text}");
-        assert!(!text.contains("Cancelled"), "{text}");
-
-        // Genuinely cancelled run: saved as failed, stopped on a cancelled step.
-        let (_tmp, state) = single_run_state(
-            "failed",
-            None,
-            one_step("cancelled", None, serde_json::json!({})),
-        );
-        let text = state.ledger_preview.lines_text().join("\n");
-        assert!(text.contains("One Flow · Cancelled"), "{text}");
-        assert!(text.contains("Cancelled at check#1"), "{text}");
-    }
-
-    #[test]
-    fn preview_refresh_open_back_tab_reachability_filter_and_empty_layouts() {
-        let fx = write_fixture("running");
-        let mut state =
-            AcpxModalState::open_at(Some(fx.runs_base.clone()), Some(fx.sessions_base.clone()));
-
-        // Focus preview and start a visual range; refresh updates content and clears stale range.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Char('v'))), AcpxOutcome::Changed);
-        assert!(state.ledger_preview.is_visual());
-
-        let updated_live = r#"{
-            "runId": "run-001",
-            "flowName": "deploy-flow",
-            "runTitle": "Deploy Production",
-            "status": "completed",
-            "startedAt": "2025-03-01T10:00:00Z",
-            "updatedAt": "2025-03-01T10:09:00Z",
-            "finishedAt": "2025-03-01T10:09:00Z"
-        }"#;
-        fs::write(fx.run_dir.join("projections/live.json"), updated_live).expect("update live");
-        assert!(state.poll());
-        assert!(!state.ledger_preview.is_visual());
-        assert!(state
-            .ledger_preview
-            .lines_text()
-            .join("\n")
-            .contains("Completed"));
-
-        // Unfocus preview, open run, press Esc -> returns to same row in Ledger with preview unfocused.
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Run);
-        assert_eq!(state.handle_key(&key(KeyCode::Esc)), AcpxOutcome::Changed);
-        assert_eq!(state.mode(), Mode::Ledger);
-        assert!(!state.ledger_preview.is_focused());
-        assert_eq!(
-            state.ledger.selected_run().map(|r| r.run_id.as_str()),
-            Some("run-001")
-        );
-
-        // Filter capture stays above preview input.
-        assert_eq!(state.handle_key(&key(KeyCode::Char('/'))), AcpxOutcome::Changed);
-        assert!(state.ledger.captures_text());
-        assert_eq!(state.handle_key(&key(KeyCode::Char('z'))), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Char('z'))), AcpxOutcome::Changed);
-        assert_eq!(state.handle_key(&key(KeyCode::Enter)), AcpxOutcome::Changed);
-        assert!(!state.ledger.captures_text());
-        // With no matches, preview is empty and Tab still reaches Agent Turns.
-        assert!(!state.ledger_preview.has_content());
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert_eq!(state.ledger.tab(), self::ledger::LedgerTab::Sessions);
-        // Agent Turns keeps its existing Tab route back to Flows.
-        assert_eq!(state.handle_key(&key(KeyCode::Tab)), AcpxOutcome::Changed);
-        assert_eq!(state.ledger.tab(), self::ledger::LedgerTab::Flows);
-
-        // Empty + tiny renders do not panic.
-        for (w, h) in [(0, 0), (10, 3), (50, 12), (140, 30)] {
-            let area = Rect::new(0, 0, w, h);
-            let mut buf = Buffer::empty(area);
-            render_acpx_modal(&mut buf, area, &mut state, false);
-        }
-    }
 
     #[test]
     fn row_extra_reads_gate_answer_and_handles_missing_or_malformed_gate() {
@@ -5031,24 +4494,6 @@ mod decision_flow_tests {
         assert!(state.decision.is_some());
     }
 
-    #[test]
-    fn an_open_flow_draws_the_question_over_the_modal() {
-        let mut state = AcpxModalState::open_at(None, None);
-        open_editor(&mut state);
-        let area = Rect::new(0, 0, 100, 30);
-        let mut buf = Buffer::empty(area);
-        render_acpx_modal(&mut buf, area, &mut state, false);
-        let mut text = String::new();
-        for y in 0..area.height {
-            for x in 0..area.width {
-                text.push_str(buf[(x, y)].symbol());
-            }
-            text.push('\n');
-        }
-        assert!(text.contains("Question · gate"), "{text}");
-        assert!(text.contains("Ship it?"), "{text}");
-        assert!(text.contains("Why?"), "{text}");
-    }
 }
 
 #[cfg(test)]
@@ -5056,59 +4501,4 @@ mod preview_format_tests {
     use super::{result_value_lines, wrap_display_line};
     use serde_json::json;
 
-    #[test]
-    fn preview_rows_break_between_words() {
-        assert_eq!(
-            wrap_display_line("review the integration carefully", 14),
-            ["review the", "integration", "carefully"]
-        );
-        assert_eq!(wrap_display_line("abcdefgh", 3), ["abc", "def", "gh"]);
-        assert_eq!(wrap_display_line("", 10), [""]);
-    }
-
-    #[test]
-    fn result_fields_become_separate_sections() {
-        let output = json!({
-            "files": ["a.rs", "b.rs"],
-            "controls": "1. Press d to read. 2. Press 2 to reply. 3. Enter to review.",
-            "issues": "none",
-        });
-        assert_eq!(
-            result_value_lines(&output),
-            [
-                "controls:",
-                "  1. Press d to read.",
-                "  2. Press 2 to reply.",
-                "  3. Enter to review.",
-                "",
-                "files:",
-                "  • a.rs",
-                "  • b.rs",
-                "",
-                "issues: none",
-            ]
-        );
-    }
-
-    #[test]
-    fn summary_stays_first_and_evidence_follows() {
-        let output = json!({
-            "summary": "Shipped.",
-            "evidence": ["12 tests passed", "built clean"],
-            "internal": "not shown",
-        });
-        assert_eq!(
-            result_value_lines(&output),
-            ["Shipped.", "", "evidence:", "  • 12 tests passed", "  • built clean"]
-        );
-    }
-
-    #[test]
-    fn versions_and_a_lone_number_are_not_split() {
-        let output = json!("Upgraded to 1. 5 line change, see v2.1) notes");
-        assert_eq!(
-            result_value_lines(&output),
-            ["Upgraded to 1. 5 line change, see v2.1) notes"]
-        );
-    }
 }

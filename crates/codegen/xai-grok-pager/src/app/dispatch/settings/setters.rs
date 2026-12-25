@@ -1900,6 +1900,12 @@ pub(in crate::app::dispatch) fn set_traces_views(app: &mut AppView, value: Strin
 /// State + cache + persist for `theme` commits.
 
 pub(in crate::app::dispatch) fn set_theme(app: &mut AppView, new: String) -> Vec<Effect> {
+    // A panels popup asks for its theme for this session only: it is shown and never written.
+    let session_name = crate::views::panels::session_theme(&new).map(str::to_owned);
+    let (new, session_only) = match session_name {
+        Some(name) => (name, true),
+        None => (new, false),
+    };
     let prev_owned = app
         .current_ui
         .theme
@@ -1916,6 +1922,9 @@ pub(in crate::app::dispatch) fn set_theme(app: &mut AppView, new: String) -> Vec
     };
     set_theme_inner(app, &new_canonical);
     refresh_open_settings_modals(app);
+    if session_only {
+        return vec![];
+    }
     tracing::info!(
         target: "settings",
         key = "theme",

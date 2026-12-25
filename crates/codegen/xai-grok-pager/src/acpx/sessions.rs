@@ -11,6 +11,8 @@ pub struct SessionSummary {
     pub name: String,
     pub title: String,
     pub agent: String,
+    /// The model the session ran on; empty when the source does not say (acpx's own records).
+    pub model: String,
     pub cwd: String,
     pub created_ms: i64,
     pub last_used_ms: i64,
@@ -219,6 +221,7 @@ fn parse_session_file(base: &Path, path: &Path) -> Option<SessionSummary> {
         name,
         title,
         agent,
+        model: String::new(),
         cwd,
         created_ms,
         last_used_ms,

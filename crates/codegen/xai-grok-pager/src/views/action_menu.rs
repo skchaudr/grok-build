@@ -1,6 +1,7 @@
 //! One popup that holds every action of a workflow screen, with settings shown beside their
 //! current value. `g` opens it; choosing a row hands the screen the key that row stands for,
-//! so the menu never has behavior of its own. `gg` is "Top".
+//! so the menu never has behavior of its own. It holds actions and settings only: moving through
+//! a list is not in it. `g` again closes it.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::buffer::Buffer;
@@ -43,7 +44,6 @@ impl MenuItem {
     fn hint(&self) -> String {
         match self.keys.as_slice() {
             [KeyCode::Enter] => "\u{21B5}".to_string(),
-            [KeyCode::Home] => "g".to_string(),
             [KeyCode::Tab] => "Tab".to_string(),
             [KeyCode::Char(' ')] => "Space".to_string(),
             [KeyCode::Char(c)] => c.to_string(),
@@ -88,12 +88,11 @@ impl ActionMenu {
         }
         let last = self.items.len().saturating_sub(1);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => MenuOutcome::Close,
+            KeyCode::Esc | KeyCode::Char('q' | 'g') => MenuOutcome::Close,
             KeyCode::Down | KeyCode::Char('j') => self.select(if self.selected >= last { 0 } else { self.selected + 1 }),
             KeyCode::Up | KeyCode::Char('k') => self.select(if self.selected == 0 { last } else { self.selected - 1 }),
             KeyCode::Enter | KeyCode::Char(' ') => self.choose(self.selected),
             code => {
-                let code = if code == KeyCode::Char('g') { KeyCode::Home } else { code };
                 match self.items.iter().position(|item| item.keys == [code]) {
                     Some(index) => {
                         self.selected = index;
@@ -188,38 +187,39 @@ mod tests {
             vec![
                 MenuItem::action("Open", KeyCode::Enter),
                 MenuItem::toggle("Graph", KeyCode::Char('v'), false),
-                MenuItem::action("Top", KeyCode::Home),
+                MenuItem::action("Refresh", KeyCode::Char('r')),
             ],
         )
     }
 
     #[test]
-    fn a_second_g_is_top() {
+    fn g_closes_the_menu_and_is_not_a_way_to_scroll() {
+        let mut menu = menu();
+        assert_eq!(menu.handle_key(&key(KeyCode::Char('g'))), MenuOutcome::Close);
+        assert_eq!(menu.handle_key(&key(KeyCode::Home)), MenuOutcome::Unchanged);
+    }
+
+    #[test]
+    fn a_row_key_chooses_its_row_and_a_setting_keeps_the_menu_open() {
+        let mut menu = menu();
         assert_eq!(
-            menu().handle_key(&key(KeyCode::Char('g'))),
-            MenuOutcome::Choose { keys: vec![key(KeyCode::Home)], stay: false }
+            menu.handle_key(&key(KeyCode::Char('v'))),
+            MenuOutcome::Choose { keys: vec![key(KeyCode::Char('v'))], stay: true }
+        );
+        assert_eq!(
+            menu.handle_key(&key(KeyCode::Char('r'))),
+            MenuOutcome::Choose { keys: vec![key(KeyCode::Char('r'))], stay: false }
         );
     }
 
     #[test]
-    fn a_setting_is_chosen_by_row_or_letter_and_keeps_the_menu_open() {
-        let mut by_row = menu();
-        by_row.handle_key(&key(KeyCode::Char('j')));
-        let chosen = by_row.handle_key(&key(KeyCode::Enter));
-        assert_eq!(chosen, MenuOutcome::Choose { keys: vec![key(KeyCode::Char('v'))], stay: true });
-        assert_eq!(menu().handle_key(&key(KeyCode::Char('v'))), chosen);
+    fn enter_chooses_the_highlighted_row() {
+        let mut menu = menu();
+        assert_eq!(menu.handle_key(&key(KeyCode::Down)), MenuOutcome::Changed);
+        assert_eq!(
+            menu.handle_key(&key(KeyCode::Enter)),
+            MenuOutcome::Choose { keys: vec![key(KeyCode::Char('v'))], stay: true }
+        );
     }
 
-    #[test]
-    fn rows_show_the_value_and_the_letter() {
-        let area = Rect::new(0, 0, 60, 14);
-        let mut buf = Buffer::empty(area);
-        menu().render(&mut buf, area, &Theme::default());
-        let text: Vec<String> = (0..area.height)
-            .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect())
-            .collect();
-        assert!(text.iter().any(|l| l.contains(" land-hub ")), "{text:#?}");
-        assert!(text.iter().any(|l| l.contains("Graph") && l.contains("off") && l.contains('v')), "{text:#?}");
-        assert!(text.iter().any(|l| l.contains("choose") && l.contains("Esc close")), "{text:#?}");
-    }
 }

@@ -335,7 +335,10 @@ impl Run {
     }
 
     pub fn progress(&self) -> (usize, usize) {
-        let distinct: HashSet<&str> = self.steps.iter().map(|s| s.node_id.as_str()).collect();
+        let mut distinct: HashSet<&str> = self.steps.iter().map(|s| s.node_id.as_str()).collect();
+        // The step the run is on counts: it is the one the graph marks.
+        distinct.extend(self.summary.current_node.as_deref());
+        distinct.extend(self.summary.waiting_on.as_deref());
         (distinct.len(), self.flow.nodes.len())
     }
 
@@ -1367,6 +1370,15 @@ pub fn step_settings(run_dir: &Path) -> HashMap<String, AgentSettings> {
 /// Running on paper, but nothing has written the run for 90 s: the acpx process is gone.
 pub fn is_stalled(summary: &RunSummary, now_ms: i64) -> bool {
     summary.status == RunStatus::Running && now_ms.saturating_sub(summary.updated_ms) > STALLED_AFTER_MS
+}
+
+/// A question that has waited this long with nothing written is no longer in progress.
+const OLD_WAIT_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Waiting on paper, but nothing has written the run for a day.
+pub fn is_old_wait(summary: &RunSummary, now_ms: i64) -> bool {
+    summary.status == RunStatus::Waiting
+        && now_ms.saturating_sub(summary.updated_ms) > OLD_WAIT_AFTER_MS
 }
 
 /// The flow file a run was started from (manifest.json, else projections/live.json).

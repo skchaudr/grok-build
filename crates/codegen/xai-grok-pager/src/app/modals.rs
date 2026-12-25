@@ -6065,5 +6065,9 @@ fn workbench_outcome(
         }
         WorkbenchOutcome::Replay(request) => InputOutcome::Action(Action::AcpxReplay(Box::new(request))),
         WorkbenchOutcome::Copy(text) => InputOutcome::Action(Action::AcpxCopy { text }),
+        // The popup stays open. The theme holds for the session; the config file is not written.
+        WorkbenchOutcome::SetTheme(name) => {
+            InputOutcome::Action(Action::SetTheme(crate::views::panels::for_session(&name)))
+        }
     }
 }

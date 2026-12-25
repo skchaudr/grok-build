@@ -47,6 +47,11 @@ pub enum LastResult {
 impl LastResult {
     /// `None` for a run whose status is not known.
     pub fn from_status(status: RunStatus) -> Option<Self> {
+        Self::of(&status)
+    }
+
+    /// As `from_status`, for a status that is only borrowed.
+    pub fn of(status: &RunStatus) -> Option<Self> {
         match status {
             RunStatus::Completed => Some(Self::Passed),
             RunStatus::Failed => Some(Self::Failed),
@@ -107,7 +112,9 @@ pub fn workflow_file_stem(file_name: &str) -> Option<&str> {
 pub fn discover(cwd: &Path, home: &Path) -> Vec<Entry> {
     let mut discovered = Vec::new();
     let mut seen_names = HashSet::new();
+    let mut seen_dirs = HashSet::new();
     for (dir, source) in search_dirs(cwd, home) {
+        seen_dirs.insert(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone()));
         for file_name in list_workflow_files(&dir) {
             let Some(name) = workflow_file_stem(&file_name) else {
                 continue;
@@ -125,7 +132,52 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Entry> {
             });
         }
     }
+    // Every repository in `<home>/repos`, one level deep (a repository's own worktrees are not
+    // walked). These are listed by path, so the same name can appear once per repository; the
+    // source is the repository's folder name.
+    let repos = home.join("repos");
+    for repo in list_repos(&repos) {
+        for dir in [
+            repos.join(&repo).join(".pi").join("workflows"),
+            repos.join(&repo).join("workflows"),
+        ] {
+            let files = list_workflow_files(&dir);
+            if files.is_empty()
+                || !seen_dirs.insert(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone()))
+            {
+                continue;
+            }
+            for file_name in files {
+                let Some(name) = workflow_file_stem(&file_name).filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                discovered.push(Entry {
+                    name: name.to_string(),
+                    path: dir.join(&file_name),
+                    source: repo.clone(),
+                    last_status: None,
+                    last_started_ms: None,
+                });
+            }
+        }
+    }
     discovered
+}
+
+/// Sorted names of the folders in `repos`. Hidden folders are left out; a link to a folder counts.
+fn list_repos(repos: &Path) -> Vec<String> {
+    let Ok(read_dir) = std::fs::read_dir(repos) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = read_dir
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
 }
 
 /// Sorted workflow file names in `dir`. A missing or unreadable directory
@@ -136,7 +188,12 @@ fn list_workflow_files(dir: &Path) -> Vec<String> {
     };
     let mut names: Vec<String> = read_dir
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            // A workflow linked in from a repository is a workflow too.
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() || (kind.is_symlink() && entry.path().is_file()))
+        })
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| workflow_file_stem(name).is_some())
         .collect();
@@ -170,10 +227,14 @@ pub fn filter(entries: &[Entry], query: &str) -> Vec<usize> {
 /// under `mirror`, newest first. Runs with no
 /// recorded flow path or an unknown status are left out.
 pub fn load_run_records(base: Option<&Path>, mirror: Option<&Path>) -> Vec<RunRecord> {
-    crate::piw::runtime::list_runs_merged(base, mirror)
-        .into_iter()
+    run_records(&crate::piw::runtime::list_runs_merged(base, mirror))
+}
+
+/// Run records for runs that are already listed, in the same order.
+pub fn run_records(runs: &[bundle::RunSummary]) -> Vec<RunRecord> {
+    runs.iter()
         .filter_map(|summary| {
-            let status = LastResult::from_status(summary.status)?;
+            let status = LastResult::of(&summary.status)?;
             let flow_path = bundle::flow_path(&summary.dir)?;
             Some(RunRecord {
                 flow_path,
@@ -188,13 +249,70 @@ pub fn load_run_records(base: Option<&Path>, mirror: Option<&Path>) -> Vec<RunRe
 /// A run matches an entry when its flow path equals the entry path, either as
 /// written or after the entry path is canonicalised. Not for render paths.
 pub fn apply_runs(entries: &mut [Entry], runs: &[RunRecord]) {
+    // Each run's flow path with links resolved, so a run started through a link matches the file
+    // it points at. Each distinct path is resolved once.
+    let mut resolved: std::collections::HashMap<&Path, Option<PathBuf>> =
+        std::collections::HashMap::new();
+    let real: Vec<Option<PathBuf>> = runs
+        .iter()
+        .map(|run| {
+            resolved
+                .entry(run.flow_path.as_path())
+                .or_insert_with(|| std::fs::canonicalize(&run.flow_path).ok())
+                .clone()
+        })
+        .collect();
     for entry in entries.iter_mut() {
         let canonical = std::fs::canonicalize(&entry.path).ok();
-        let found = runs.iter().find(|run| {
-            run.flow_path == entry.path || canonical.as_ref().is_some_and(|c| *c == run.flow_path)
-        });
+        let found = runs
+            .iter()
+            .zip(&real)
+            .find(|(run, real)| {
+                run.flow_path == entry.path
+                    || canonical
+                        .as_ref()
+                        .is_some_and(|c| *c == run.flow_path || real.as_ref() == Some(c))
+            })
+            .map(|(run, _)| run);
         entry.last_status = found.map(|run| run.status);
         entry.last_started_ms = found.map(|run| run.started_ms);
+    }
+}
+
+/// For the entries `apply_runs` left without a result: the newest run of the same name whose
+/// workflow file is not one of the listed files (the file has moved since, or the run kept no
+/// path). A run that belongs to a listed file is never lent to another repository's workflow
+/// of the same name. `runs` must be newest first. Not for render paths.
+pub fn apply_runs_by_name(entries: &mut [Entry], runs: &[bundle::RunSummary]) {
+    if entries.iter().all(|entry| entry.last_status.is_some()) {
+        return;
+    }
+    let mut listed: HashSet<PathBuf> = HashSet::new();
+    for entry in entries.iter() {
+        listed.insert(entry.path.clone());
+        if let Ok(real) = std::fs::canonicalize(&entry.path) {
+            listed.insert(real);
+        }
+    }
+    let unplaced: Vec<(&bundle::RunSummary, LastResult)> = runs
+        .iter()
+        .filter_map(|run| {
+            let status = LastResult::of(&run.status)?;
+            let placed = bundle::flow_path(&run.dir).is_some_and(|path| {
+                listed.contains(&path)
+                    || std::fs::canonicalize(&path).is_ok_and(|real| listed.contains(&real))
+            });
+            (!placed).then_some((run, status))
+        })
+        .collect();
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.last_status.is_none())
+    {
+        if let Some((run, status)) = unplaced.iter().find(|(run, _)| run.flow_name == entry.name) {
+            entry.last_status = Some(*status);
+            entry.last_started_ms = Some(run.started_ms);
+        }
     }
 }
 
