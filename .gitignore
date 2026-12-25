@@ -40,3 +40,4 @@ docs/beta8-upstream.diff
 
 # Haptic probe: keep the Swift source, drop the compiled Mach-O binary
 haptic-test/HapticTest
+aidlc/
