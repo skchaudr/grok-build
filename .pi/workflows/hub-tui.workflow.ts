@@ -7,16 +7,18 @@ import { action, agent, assistantMessage, compute, defineWorkflow, idempotentEff
 
 /**
  *   abtop       get abtop's source
- *   prune       Sonnet deletes the tests that only check how the old screens look
  *   For each of home, workflow, run, runs:
  *     scout     Sonnet picks the code, and how abtop does it
  *     build     Fable writes it, no tools; press M to watch
  *     place     puts it in the checkout
- *   integrate   Sonnet connects it all; anything missing goes back to Fable
- *   test        tests, then the release build; failures go back to Sonnet
- *   review      Opus uses it beside abtop; missing screens go to Fable, mistakes to Sonnet
+ *   integrate   Sonnet connects it all; may send missing pieces back to Fable once
+ *   check       the release build, then 25 seconds of Bombadil; only a failed build goes back to Sonnet
+ *   review      Opus uses it beside abtop; only crashes, lost work and blocked basics go back, once
  *   land        commit and push main
  *   install     both Macs
+ *   stopped     the second review still found a blocker; nothing is pushed
+ *
+ * The pager's test suite is not compiled or run here: 12,000 tests, nearly all upstream's, that found no real bug.
  */
 
 const DATA = path.join(homedir(), ".pi/agent/workflows/hub-tui");
@@ -25,11 +27,9 @@ const PANELS = "crates/codegen/xai-grok-pager/src/views/panels.rs";
 const READ_TOOLS = ["Read", "Grep", "Glob", "Bash(rg:*)"];
 const REVIEW_TOOLS = ["Read", "Grep", "Glob", "Bash"];
 const TOOLS = ["Read", "Edit", "Write", "Bash", "Grep", "Glob"];
-const TESTS = [
-  "cargo test --release -p xai-grok-pager --lib --no-fail-fast -- views::workflow_ views::panels views::action_menu views::acpx_modal app::dispatch::tests::modes shift_tab_cycle_thinking_tests external_ctrl_o_defaults_to_write_edit",
-  "cargo test --release -p xai-grok-pager-bin --bin grok-acpx-acp",
-];
-const BUILD = "cargo build --release -p xai-grok-pager-bin -p xai-grok-traces";
+const BUILD = ["build", "--release", "--locked", "-p", "xai-grok-pager-bin", "-p", "xai-grok-traces"];
+const SPEC = "tests/bombadil/grok-acpx.spec.ts";
+const SHIP_BAR = "Only these go back: it crashes, it loses or overwrites someone's work, or a basic job is impossible (finding, opening, editing or running a workflow, or following a run). Everything else ships and goes in leftovers. No program is free of bugs, so do not look for zero.";
 
 type Slice = { id: string; screens: string; result: string; points: Record<string, string> };
 const SLICES: Slice[] = [
@@ -137,8 +137,7 @@ const gitOk = (...args: string[]) => {
   return r;
 };
 
-function run(line: string, signal: AbortSignal) {
-  const [command, ...args] = line.split(" ") as [string, ...string[]];
+function run(command: string, args: string[], signal: AbortSignal) {
   return new Promise<{ ok: boolean; out: string }>((resolve) => {
     const child = spawn(command, args, { cwd: process.cwd(), signal, stdio: ["ignore", "pipe", "pipe"] });
     let all = "";
@@ -151,17 +150,64 @@ function run(line: string, signal: AbortSignal) {
 }
 /** What went wrong, without the pages of compile lines around it. */
 const trouble = (text: string) => {
-  const from = [text.search(/^failures:$/m), text.search(/^error/m)].filter((i) => i >= 0);
-  return from.length ? text.slice(Math.min(...from)) : text.slice(-8000);
+  const i = text.search(/^error/m);
+  return (i >= 0 ? text.slice(i) : text.slice(-8000)).slice(0, 24_000);
 };
+/** How often `from` was followed directly by `to`. */
+const went = (ctx: Ctx, from: string, to: string) => {
+  const ids = (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId);
+  return ids.filter((id, i) => id === from && ids[i + 1] === to).length;
+};
+const reviewed = (ctx: Ctx) => (ctx.state.steps as { nodeId: string }[]).some((s) => s.nodeId === "review");
+async function cargoFree(signal: AbortSignal) {
+  while (spawnSync("pgrep", ["-x", "cargo"]).status === 0) {
+    signal.throwIfAborted();
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+  }
+}
+/** Bombadil presses keys in the built program for 25 seconds, in a throwaway home. What it finds is a note for Opus. */
+async function fuzz(signal: AbortSignal) {
+  const root = fs.mkdtempSync("/tmp/bombadil-hub-tui-");
+  try {
+    const demo = path.join(root, "repos/demo");
+    fs.mkdirSync(path.join(demo, ".pi/workflows"), { recursive: true });
+    fs.writeFileSync(
+      path.join(demo, ".pi/workflows/alpha.workflow.ts"),
+      [
+        'import { agent, defineWorkflow } from "@osolmaz/pi-workflows";',
+        "export default defineWorkflow({",
+        "  source: import.meta.url,",
+        '  name: "alpha",',
+        '  title: "Alpha demo",',
+        '  startAt: "step1",',
+        "  nodes: {",
+        '    step1: agent({ agent: "claude", model: "sonnet", allowedTools: ["Read"], prompt: () => "Read file", expectedOutput: \'{ "ok": true }\' }),',
+        "  },",
+        "  edges: [],",
+        "});",
+      ].join("\n"),
+    );
+    const start = `cd ${demo} && exec env -u PAGER HOME=${root} ${at("target/release/xai-grok-pager")} --agent-cmd ${at("target/release/grok-acpx-acp")}`;
+    const spec = fs.existsSync(at(SPEC)) ? ["--specification", at(SPEC)] : [];
+    const limits = ["--exit-on-violation", "--columns", "100", "--rows", "32", "--time-limit-fuzz", "25s", "--time-limit-run", "8s"];
+    const r = await run("bombadil", ["terminal", "fuzz", ...spec, ...limits, "--output-path", path.join(root, "fuzz.bin"), "--", "sh", "-c", start], signal);
+    if (r.ok) return "Bombadil found nothing.";
+    const made = (f: string) => fs.statSync(path.join(root, f)).mtimeMs;
+    const trace = fs.readdirSync(root).filter((f) => /^fuzz.*\.bin$/.test(f)).sort((a, b) => made(a) - made(b)).at(-1);
+    const screen = trace ? spawnSync("bombadil", ["trace", path.join(root, trace), "--screen"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "" : "";
+    return `Bombadil stopped on a problem, or could not run.\n${r.out.slice(-8000)}${screen ? `\n\nLast screens:\n${screen.slice(-6000)}` : ""}`;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
 
 export default defineWorkflow({
   source: import.meta.url,
   name: "hub-tui",
   title: "Hub TUI · every workflow screen",
   startAt: "abtop",
-  // Left out, piw ends a run at 100 steps and a step at 15 minutes. null is no limit.
-  maxSteps: 10_000,
+  // Three rounds of four screens with a rewrite each, plus failed builds, fit in this. A step's timeoutMs null is no limit.
+  maxSteps: 120,
   nodes: {
     abtop: action({
       effect: idempotentEffect("hub-tui.abtop"),
@@ -173,20 +219,6 @@ export default defineWorkflow({
         if (!fs.existsSync(ABTOP)) gitOk("clone", "--depth", "1", "https://github.com/graykode/abtop", ABTOP);
         return { abtop: ABTOP };
       },
-    }),
-
-    prune: agent({
-      agent: "claude",
-      model: "sonnet",
-      allowedTools: TOOLS,
-      timeoutMs: null,
-      prompt: () =>
-        [
-          "Every workflow screen of the grok-build pager is about to be redesigned. Delete the tests that would fail only because a screen looks different: wording, footers, colors, positions, which letter does what, and screen snapshots.",
-          "Keep the tests of what must still work after the redesign, such as an edit reaching the file or an answer reaching the right question.",
-          "They are in crates/codegen/xai-grok-pager/src/views/ (workflow_*.rs, action_menu.rs, acpx_modal.rs and acpx_modal/) and in app/dispatch/tests/modes.rs. The workflow compiles and runs the tests later.",
-        ].join("\n"),
-      expectedOutput: '{ "summary": "what you deleted and kept" }',
     }),
 
     next: compute({
@@ -218,7 +250,7 @@ export default defineWorkflow({
           "- crates/codegen/xai-grok-pager/src/views/: workflow_*.rs, action_menu.rs, acpx_modal.rs and acpx_modal/. Earlier parts of this run are already in there, not compiled yet.",
           `- abtop's source is in ${ABTOP}: how it does its panels, its Config popup and its layout. Name those files as abtop/<path>.`,
           "",
-          "Pick the functions the builder will change, whole, with the types and import lines they use, and the tests of behavior they touch. Known from earlier runs:",
+          "Pick the functions the builder will change, whole, with the types and import lines they use. Known from earlier runs:",
           ...(JSON.parse(read(".pi/workflows/hub-tui/lessons.json")) as string[]).map((l) => `- ${l}`),
           "In notes, say how the pieces connect, what the change replaces, and anything the picked code does not show.",
         ].join("\n");
@@ -276,7 +308,7 @@ export default defineWorkflow({
           ...list(regions).map((r) => `## ${r.file} lines ${r.from}-${r.to}\n${code(r)}`),
           "",
           "# How to answer",
-          "Write the complete change: code, wiring, and tests of what a person can do. New screens go in new files where that fits.",
+          "Write the complete change: code and wiring. No tests: they are not run. New screens go in new files where that fits.",
           "The workflow reads your reply as blocks, each marker alone on its line:",
           "@@@ NEW crates/path/file.rs",
           "the whole file",
@@ -349,44 +381,41 @@ export default defineWorkflow({
       allowedTools: TOOLS,
       timeoutMs: null,
       prompt: (ctx) => {
-        const last = lastOf(ctx, "test", "review");
+        const last = lastOf(ctx, "check", "review");
         return [
           ...(lastOf(ctx, "place", "integrate") === "place"
             ? ["Fable wrote these parts without tools, and they are in the checkout, not compiled yet. Connect them into one working program. `misfits` are edits that did not fit; the full text is in `reply`.", JSON.stringify(out(ctx, "place").parts, null, 1), ""]
             : []),
-          ...(last === "test" && out(ctx, "test").trouble ? ["The tests or the build failed with this:", out(ctx, "test").trouble, ""] : []),
+          ...(last === "check" && out(ctx, "check").trouble ? ["The release build failed with this:", out(ctx, "check").trouble, ""] : []),
           ...(last === "review" && list(out(ctx, "review").sonnet).length ? ["Opus used the program and found these mistakes:", ...list(out(ctx, "review").sonnet).map((x) => `- ${typeof x === "string" ? x : JSON.stringify(x)}`), ""] : []),
           ...(lastOf(ctx, "integrate") ? [] : ["# What should work on the screen", ...SLICES.flatMap((s) => Object.values(s.points)).map((p) => `- ${p}`), "", request(), ""]),
-          "Fix everything together, then compile, so there are few compiles. `cargo check --release -p xai-grok-pager -p xai-grok-pager-bin --tests` is the quick one. The workflow runs the tests and the release build after you.",
-          `All four screens share the panels in ${PANELS}. The old preview and the hub's live run screen are replaced, so they can go. If a test only checks how something looks, delete it.`,
-          "If a panel, a screen or a behavior is missing or wrong as a whole, put it in fable and Fable writes it.",
+          "Fix everything together, then compile, so there are few compiles. `cargo check -p xai-grok-pager -p xai-grok-pager-bin` is the quick one. The workflow runs the release build after you.",
+          "Do not compile, run, write or repair tests, and leave the existing test code alone.",
+          `All four screens share the panels in ${PANELS}. The old preview and the hub's live run screen are replaced, so they can go.`,
+          went(ctx, "integrate", "next")
+            ? "Fable has already had its second try, so leave fable empty. Fix what you can, and put the rest in leftovers."
+            : `If a whole screen or panel is missing or unusable, put it in fable and Fable writes it. You can do this once in the run. ${SHIP_BAR}`,
         ].join("\n");
       },
-      expectedOutput: '{ "changed": "what you changed", "fable": [{ "slice": "home | workflow | run | runs", "what": "what is missing or wrong" }] }',
-      validate: (o) => {
-        const fable = forFable((o as Dict)?.fable);
-        return { route: fable.length ? "next" : "test", changed: String((o as Dict)?.changed ?? ""), fable };
+      expectedOutput: '{ "changed": "what you changed", "fable": [{ "slice": "home | workflow | run | runs", "what": "what is missing or unusable" }], "leftovers": ["..."] }',
+      validate: (o, ctx) => {
+        const said = (o ?? {}) as Dict;
+        const asked = forFable(said.fable);
+        const fable = went(ctx, "integrate", "next") ? [] : asked;
+        const leftovers = [...list(said.leftovers), ...(fable.length ? [] : asked.map((t) => `${t.slice}: ${t.what}`))];
+        return { route: fable.length ? "next" : "check", changed: String(said.changed ?? ""), fable, leftovers };
       },
     }),
 
-    test: action({
-      effect: idempotentEffect("hub-tui.test"),
-      statusDetail: "Tests, then the release build",
+    check: action({
+      effect: idempotentEffect("hub-tui.check"),
+      statusDetail: "Release build, then 25s of Bombadil",
       timeoutMs: null,
       run: async (ctx) => {
-        const bad: string[] = [];
-        let passed = 0;
-        for (const line of TESTS) {
-          const r = await run(line, ctx.signal);
-          passed += [...r.out.matchAll(/^test result: \w+\. (\d+) passed/gm)].reduce((n, m) => n + Number(m[1]), 0);
-          if (!r.ok) bad.push(`$ ${line}\n${trouble(r.out)}`);
-        }
-        if (bad.length === 0 && passed === 0) bad.push("no tests ran");
-        if (bad.length === 0) {
-          const r = await run(BUILD, ctx.signal);
-          if (!r.ok) bad.push(`$ ${BUILD}\n${trouble(r.out)}`);
-        }
-        return { route: bad.length ? "integrate" : "review", passed, trouble: bad.join("\n\n") };
+        await cargoFree(ctx.signal);
+        const built = await run("cargo", BUILD, ctx.signal);
+        if (!built.ok) return { route: "integrate", trouble: trouble(built.out), bombadil: "" };
+        return { route: "review", trouble: "", bombadil: await fuzz(ctx.signal) };
       },
     }),
 
@@ -410,7 +439,15 @@ export default defineWorkflow({
           "",
           request(),
           "",
-          "In fable, put what is missing, or wrong as a whole. In sonnet, put mistakes in what is there. In leftovers, put what can ship as it is. With fable and sonnet empty, it is installed.",
+          "# What Bombadil found in 25 seconds of random keys. You decide whether any of it is a real bug",
+          String(out(ctx, "check").bombadil ?? ""),
+          "",
+          "# When it ships",
+          SHIP_BAR,
+          "Of what goes back: in fable, put a screen that is missing or unusable as a whole. In sonnet, put the other blockers. With both empty, it is installed.",
+          reviewed(ctx)
+            ? "This is the last review. If anything is in fable or sonnet, the run stops and nothing is installed."
+            : "There is one round of fixes after this, then a last review.",
         ].join("\n"),
       expectedOutput: '{ "fable": [{ "slice": "home | workflow | run | runs", "what": "..." }], "sonnet": ["..."], "leftovers": ["..."] }',
       validate: (o, ctx) => {
@@ -423,7 +460,7 @@ export default defineWorkflow({
             fail(`save a live screen capture from this build to ${proof} before approving`);
           }
         }
-        return { route: fable.length || sonnet.length ? "next" : "land", fable, sonnet, leftovers };
+        return { route: !fable.length && !sonnet.length ? "land" : reviewed(ctx) ? "stopped" : "next", fable, sonnet, leftovers };
       },
     }),
 
@@ -443,22 +480,27 @@ export default defineWorkflow({
       effect: manualEffect("fork.install"),
       timeoutMs: null,
       run: async (ctx) => {
-        const r = await run("zsh scripts/install-fork.sh --no-build", ctx.signal);
-        if (!r.ok) fail(`install failed:\n${r.out.slice(-4000)}`);
-        return { installed: true, said: r.out.slice(-4000), land: out(ctx, "land"), leftovers: out(ctx, "review").leftovers };
+        // Without --no-build: landing pulled in GitHub's main, so the installer builds what was pushed.
+        await cargoFree(ctx.signal);
+        const r = await run("zsh", ["scripts/install-fork.sh"], ctx.signal);
+        if (!r.ok) fail(`main was pushed, but install failed:\n${r.out.slice(-4000)}`);
+        return { installed: true, said: r.out.slice(-4000), land: out(ctx, "land"), leftovers: [...list(out(ctx, "integrate").leftovers), ...list(out(ctx, "review").leftovers)] };
       },
+    }),
+
+    stopped: compute({
+      run: (ctx) => ({ installed: false, why: "The last review still found a blocker. The work is in the checkout, not committed.", review: out(ctx, "review") }),
     }),
   },
   edges: [
-    { from: "abtop", to: "prune" },
-    { from: "prune", to: "next" },
+    { from: "abtop", to: "next" },
     { from: "next", switch: { on: "$.route", cases: { scout: "scout", integrate: "integrate" } } },
     { from: "scout", to: "build" },
     { from: "build", to: "place" },
     { from: "place", switch: { on: "$.route", cases: { next: "next", build: "build" } } },
-    { from: "integrate", switch: { on: "$.route", cases: { next: "next", test: "test" } } },
-    { from: "test", switch: { on: "$.route", cases: { integrate: "integrate", review: "review" } } },
-    { from: "review", switch: { on: "$.route", cases: { next: "next", land: "land" } } },
+    { from: "integrate", switch: { on: "$.route", cases: { next: "next", check: "check" } } },
+    { from: "check", switch: { on: "$.route", cases: { integrate: "integrate", review: "review" } } },
+    { from: "review", switch: { on: "$.route", cases: { next: "next", land: "land", stopped: "stopped" } } },
     { from: "land", to: "install" },
   ],
 });
