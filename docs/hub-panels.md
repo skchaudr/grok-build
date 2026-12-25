@@ -12,9 +12,13 @@
 - "for some reason agents always thing 'stuff the screen with as much info as possible = better'"
 - "I particularly like the clean formatting of gtop, and abtop has a great popup panel that is used to toggle on and off settings with ease"
 - 2026-12-24, on the second Opus review, which turned on all six Home panels at 80x24 and reported them as "six slivers" next to abtop: "Wtf I wish I could street the workfflow, like did the Opus reviewer not look at abtop at all???? YEAH if you HAVE ALL panels on the screen, they are not going to all be nice and big"
+- 2026-12-24, on the run shipping only when the reviewer asks for no more fixes: "Also, I FUCKING HATE this idea of "No more fixes" NEVER IN THE HISTORY OF SOFTWARE HAS THERE EVER BEEN BUG FREE SOFTWARE"
 
 ## For the reviewer
 
+- The question is whether this is good enough to ship, not whether it has faults. It always will.
+- Send work back in `fable` or `sonnet` only if it crashes, loses or overwrites someone's work, or makes one of the main things impossible: finding, opening, editing or running a workflow, or following a run.
+- Every other mistake goes in `leftovers`, even an easy one. Leftovers ship and are fixed later.
 - Judge Home with its default panels on (1, 2 and 3). Small panels when all six are on is expected, not a fault.
 - Use abtop before comparing with it: switch its panels on and off, and open its Config popup. That review only captured its opening screen, with two panels showing.
 - Compare the same number of panels at the same size.
