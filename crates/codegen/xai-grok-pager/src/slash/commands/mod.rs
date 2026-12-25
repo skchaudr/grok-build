@@ -75,6 +75,7 @@ pub mod session_info;
 pub mod settings_cmd;
 pub mod share;
 pub mod tasks;
+pub mod glass;
 pub mod theme;
 pub mod timeline;
 pub mod acpx;
@@ -163,6 +164,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(multiline::MultilineCommand),
         Arc::new(compact_mode::CompactModeCommand),
         Arc::new(density::DensityCommand),
+        Arc::new(glass::GlassCommand),
         Arc::new(timestamps::TimestampsCommand),
         Arc::new(toggle_mouse_reporting::ToggleMouseReportingCommand),
         // Screen-mode switchers: visible only in the opposite mode.

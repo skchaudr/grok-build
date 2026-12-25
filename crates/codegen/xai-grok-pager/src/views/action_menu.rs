@@ -123,6 +123,7 @@ impl ActionMenu {
     }
 
     pub fn render(&self, buf: &mut Buffer, area: Rect, theme: &Theme) {
+        let theme = &theme.solid();
         let w = area.width.saturating_sub(2).min(MENU_W);
         let h = area.height.min(self.items.len() as u16 + 5);
         if w < 24 || h < 6 {

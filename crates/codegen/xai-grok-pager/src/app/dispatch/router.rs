@@ -87,7 +87,7 @@ use super::settings::setters::{
     set_contextual_hint_plan_mode, set_contextual_hint_send_now, set_contextual_hint_small_screen,
     set_contextual_hint_ssh_wrap, set_contextual_hint_undo, set_contextual_hint_word_select,
     set_ctrl_o_tool_expansion, set_default_model, set_default_selected_permission,
-    set_display_refresh_auto_cadence, set_follow_up_behavior, set_fork_secondary_model,
+    set_display_refresh_auto_cadence, set_follow_up_behavior, set_fork_secondary_model, set_glass,
     set_host_feature_bool, set_hunk_tracker_mode, set_invert_scroll, set_keep_text_selection,
     set_max_thoughts_width, set_model_slot, set_multiline_mode, set_page_flip_on_send,
     set_pi_ask_user_question_notifications, set_pi_at_search_hidden, set_pi_bash,
@@ -104,6 +104,7 @@ use super::settings::setters::{
     set_side_by_side_word_highlight, set_simple_mode, set_subagent_model_inheritance, set_theme,
     set_thinking_border_colors, set_thinking_stream_mode, set_timeline, set_timeline_haptics,
     set_timestamps, set_tool_call_density, set_tool_card_click_action, set_traces_views,
+    set_transcript_navigation,
     set_vim_mode, set_voice_capture_mode, set_voice_keybind_enabled,
     set_voice_stt_language, set_write_edit_hover_popups,
 };
@@ -448,6 +449,16 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::RevisePlan(text) => super::prompt::dispatch_revise_plan(app, text),
         Action::SubmitFollowUp(text) => dispatch_send_prompt_inner(app, text, false, true, true),
         Action::QueueFollowUp(text) => dispatch_queue_follow_up(app, text),
+        Action::SendSubagentMessage {
+            child_session_id,
+            text,
+            steer,
+        } => super::subagent_message::dispatch_send_subagent_message(
+            app,
+            child_session_id,
+            text,
+            steer,
+        ),
         Action::SendSlashCommandPreservingDraft(text) => {
             dispatch_send_prompt_inner(app, text, false, false, false)
         }
@@ -1418,6 +1429,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetSideBySideWordHighlight(v) => set_side_by_side_word_highlight(app, v),
         Action::SetCtrlOToolExpansion(v) => set_ctrl_o_tool_expansion(app, v),
         Action::SetToolCardClickAction(v) => set_tool_card_click_action(app, v),
+        Action::SetTranscriptNavigation(v) => set_transcript_navigation(app, v),
         Action::SetTimelineHaptics(v) => set_timeline_haptics(app, v),
         Action::SetPiBashRunDisplay(v) => set_pi_bash_run_display(app, v),
         Action::SetPiBashCommandFormat(v) => set_pi_bash_command_format(app, v),
@@ -1438,6 +1450,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetRenderMermaid(kind) => set_render_mermaid(app, kind),
         Action::SetCompactMode(v) => set_compact_mode(app, v),
         Action::SetTimestamps(v) => set_timestamps(app, v),
+        Action::SetGlass(v) => set_glass(app, v),
         Action::SetTimeline(v) => set_timeline(app, v),
         Action::SetPageFlipOnSend(v) => set_page_flip_on_send(app, v),
         Action::SetDashboardPreview(enabled) => {
@@ -2030,6 +2043,8 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::EditPromptExternal => super::external_editor::dispatch_edit_prompt_external(app),
         Action::OpenDashboard => dispatch_open_dashboard(app),
+        Action::ToggleSessionSidebar => super::session_sidebar::dispatch_toggle_session_sidebar(app),
+        Action::SessionSidebar(action) => super::session_sidebar::dispatch_session_sidebar(app, action),
         Action::ExitDashboard => dispatch_exit_dashboard(app),
         Action::DashboardAttach(id) => dispatch_dashboard_attach(app, id),
         Action::DashboardCloseSessionPicker => dispatch_dashboard_close_session_picker(app),

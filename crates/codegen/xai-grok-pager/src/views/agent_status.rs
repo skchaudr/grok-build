@@ -398,12 +398,12 @@ pub fn goal_status_line(
     let dim_style = Style::default().fg(theme.gray_dim).bg(theme.bg_base);
     // Paused goals use an inverted warning-colour chip so the chip background visually matches the modal's `theme.warning` status row
     let mut label_style = if goal.status.is_paused() {
-        Style::default().fg(theme.bg_base).bg(theme.warning)
+        Style::default().fg(theme.canvas()).bg(theme.warning)
     } else if matches!(
         goal.status,
         GoalDisplayStatus::Failed | GoalDisplayStatus::Interrupted
     ) {
-        Style::default().fg(theme.bg_base).bg(theme.accent_error)
+        Style::default().fg(theme.canvas()).bg(theme.accent_error)
     } else {
         Style::default().fg(theme.accent_plan).bg(theme.bg_base)
     };

@@ -25,6 +25,9 @@ impl AgentView {
         if let Some(outcome) = self.handle_scrollback_search_key(key) {
             return outcome;
         }
+        if let Some(outcome) = self.handle_line_mode_key(key, registry) {
+            return outcome;
+        }
         let viewer_has_input = self
             .block_viewer
             .as_ref()

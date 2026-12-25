@@ -303,6 +303,24 @@ Prefixes (only inside search mode):
 
 ---
 
+## Session list (`F6`)
+
+A narrow list at the left of the chat: `+ New Agent`, then every session
+grouped by project, each with its status and age. It stays open until you
+close it, and a restart keeps it open.
+
+- `F6` — open the list, or move the keyboard back to it. In the list, close it.
+- `↑` / `↓` (`k` / `j`), `PgUp` / `PgDn`, `Home` / `End` (`g` / `G`) — move. The
+  chat under the cursor loads after a short pause.
+- `Enter` — type in that chat.
+- `Esc` — return to the chat you came from.
+- Click a row to open it; the wheel scrolls the list.
+
+Below 80 columns the list and the chat take turns: `F6` shows the list alone,
+and `Enter` opens the selected chat.
+
+---
+
 ## Persistence
 
 Per-user preferences under `[dashboard]` in `~/.grok/config.toml`:
@@ -311,6 +329,7 @@ Per-user preferences under `[dashboard]` in `~/.grok/config.toml`:
 [dashboard]
 enabled = true
 grouping = "state"   # or "directory"
+sidebar = false      # the session list (F6)
 pinned   = ["top:<session_id>"]
 reorder  = ["top:<session_id>"]
 ```

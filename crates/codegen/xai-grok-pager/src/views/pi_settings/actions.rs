@@ -32,6 +32,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
     let action = match key {
         "compact_mode" => Action::SetCompactMode(new),
         "show_timestamps" => Action::SetTimestamps(new),
+        "glass" => Action::SetGlass(new),
         "show_timeline" => Action::SetTimeline(new),
         "pi_builtin_tools.read" => Action::SetPiBuiltinTool {
             tool: PiBuiltinTool::Read,
@@ -192,6 +193,7 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &str) -> Option<Ac
             _ => None,
         },
         "tool_card_click_action" => Some(Action::SetToolCardClickAction(choice.to_string())),
+        "transcript_navigation" => Some(Action::SetTranscriptNavigation(choice.to_string())),
         "timeline_haptics" => Some(Action::SetTimelineHaptics(choice.to_string())),
         "ctrl_o_tool_expansion" => Some(Action::SetCtrlOToolExpansion(choice.to_string())),
         "pi_eval" => match choice {

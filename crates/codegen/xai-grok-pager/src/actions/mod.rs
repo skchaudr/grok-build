@@ -130,6 +130,7 @@ pub enum ActionId {
 
     // Agent Dashboard
     OpenDashboard,
+    ToggleSessionSidebar,
     DashboardSelectNext,
     DashboardSelectPrev,
     DashboardTogglePin,

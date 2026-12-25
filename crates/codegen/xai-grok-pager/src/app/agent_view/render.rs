@@ -223,6 +223,7 @@ pub(crate) fn render_remote_tui_overlay_surface(
     theme: &Theme,
 ) -> Option<Rect> {
     let rect = remote_tui_overlay_rect(area, layout, lines.len())?;
+    let theme = &theme.solid();
     // Large overlays dim the surrounding frame like native pickers; small ones leave it readable.
     let spans_majority = u32::from(rect.width) * 2 > u32::from(area.width)
         && u32::from(rect.height) * 2 > u32::from(area.height);
@@ -835,14 +836,25 @@ impl AgentView {
                 self.card_esc_hint(),
             ]),
             KeyOwner::Pane => {
-                let mut hints = self.normal_pane_hints(registry, esc_owned_before_agent);
+                let mut hints = self
+                    .child_composer_hints(registry)
+                    .unwrap_or_else(|| self.normal_pane_hints(registry, esc_owned_before_agent));
                 // With no composer, the key that leaves for it reaches nothing.
                 if self.composer_route() == ComposerRoute::Hidden {
                     hints.retain(|hint| hint.label != "prompt");
                 }
                 // A trace view leads with the way back and, when others run, the way to the next one.
                 if self.trace_return.is_some() && self.active_subagent.is_none() {
-                    let mut lead = vec![HintItem::new(key!(Esc), "back")];
+                    // `v` opens the deck here, whichever way the chat is navigated.
+                    if self.trace_row.is_some() {
+                        hints.retain(|hint| !hint.keys.contains(&key!('v')));
+                    }
+                    // While lines are selected Esc clears them first, and their own hint says so.
+                    let mut lead = if self.line_selection_active() {
+                        Vec::new()
+                    } else {
+                        vec![HintItem::new(key!(Esc), "back")]
+                    };
                     if self.trace_next_live(false).is_some() {
                         lead.push(HintItem::new(key!(Tab), "next live"));
                     }
@@ -1034,6 +1046,12 @@ impl AgentView {
             self.scrollback_search.as_ref(),
             selected_has_trace,
         );
+        if self.active_pane == ActivePane::Scrollback
+            && self.scrollback_search.is_none()
+            && super::line_mode::lines_mode()
+        {
+            hints = self.line_mode_hints(hints, selected_supports_copy, esc_owned_before_agent);
+        }
         if (self.queue.is_visible() || !self.visible_queue_is_empty())
             && self.active_pane != ActivePane::Queue
             && !matches!(self.prompt_mode, PromptMode::EditingQueued { .. })
@@ -1646,7 +1664,9 @@ impl AgentView {
         // Above the strip: what the last jump, stop or steer did, or the steer line being typed.
         let trace_status = self.trace_status_line();
         let prompt_height = if self.composer_route() == ComposerRoute::Hidden {
-            crate::views::traces_modal::live_strip_rows(area.height, strip_others.len()) + u16::from(trace_status.is_some())
+            crate::views::traces_modal::live_strip_rows(area.height, strip_others.len())
+                + u16::from(trace_status.is_some())
+                + u16::from(self.no_messages_notice().is_some())
         } else {
             prompt_height
         };
@@ -2283,6 +2303,10 @@ impl AgentView {
             );
             let rewind_dim_from = self.rewind_dim_from_entry().or(inline_edit_dim_from);
             let sb_focused = self.active_pane == ActivePane::Scrollback && !overlay_focused;
+            let line_cursor = sb_focused && super::line_mode::lines_mode();
+            if line_cursor {
+                self.prepare_line_cursor();
+            }
             let search_highlight = if search_active {
                 self.scrollback_search
                     .as_ref()
@@ -2436,6 +2460,9 @@ impl AgentView {
                     buf,
                 );
             }
+            if line_cursor {
+                self.paint_line_cursor(buf, layout.scrollback_content, &theme);
+            }
             self.write_edit_hover_popup_frame = if self.write_edit_hover_popup_ready() {
                 agent::render_write_edit_hover_popup(
                     buf,
@@ -2463,6 +2490,7 @@ impl AgentView {
                 self.drag_selection.is_some() || self.block_drag_selection.is_some();
             if !any_drag_active
                 && !overlay_focused
+                && !line_cursor
                 && let Some(ref selection_box) = sb_output.selection_box
             {
                 selection_box.render(buf);
@@ -2912,6 +2940,7 @@ impl AgentView {
                             cancel_hovered: self.hit_cancel_button.hovered,
                             bg_hovered: self.hit_bg_button.hovered,
                             watching_hovered: self.hit_watching_cue.hovered,
+                            down_opens_subagent: self.down_opens_subagent(),
                         }),
                         has_running_execute,
                         message_interruptible_tool: self.is_message_interruptible_foreground_tool(),
@@ -3250,6 +3279,16 @@ impl AgentView {
         let mut prompt_cursor_pos: Option<(u16, u16)> = None;
         let mut prompt_post_flush: Option<crate::terminal::overlay::PostFlush> = None;
         if self.composer_route() == ComposerRoute::Hidden
+            && let Some(notice) = self.no_messages_notice()
+            && layout.prompt.height > 0
+        {
+            let width = layout.prompt.width.saturating_sub(4);
+            let line = Line::from(Span::styled(
+                crate::render::line_utils::truncate_str(notice, width as usize),
+                Style::default().fg(theme.gray).bg(theme.bg_base),
+            ));
+            buf.set_line(layout.prompt.x + 2, layout.prompt.y, &line, width);
+        } else if self.composer_route() == ComposerRoute::Hidden
             && (!strip_others.is_empty() || trace_status.is_some())
             && layout.prompt.height > 0
         {
@@ -4126,7 +4165,7 @@ impl AgentView {
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
         if self.trace_help() {
-            let hints = crate::views::traces_modal::trace_view_hints();
+            let hints = crate::views::traces_modal::trace_view_hints(super::line_mode::lines_mode());
             crate::views::traces_modal::render_help(buf, area, "Trace view keys", &hints, &theme);
         }
         match self.shortcuts_bar_content(registry, esc_owned_before_agent) {
@@ -4153,6 +4192,9 @@ impl AgentView {
                     .render(layout.shortcuts, buf);
             }
         }
+        // Everything from here on is drawn over the chat, so under glass it keeps an opaque background.
+        let _solid = crate::theme::glass::solid_scope();
+        let theme = theme.solid();
         let line_viewer_toast = self.active_toast_message().map(|s| s.to_string());
         let is_plan_viewer = self.is_plan_viewer();
         let has_plan_comments = !self.plan_comments.is_empty();
@@ -4335,7 +4377,7 @@ impl AgentView {
             let input_bar_active = viewer.list_state.input_mode().is_some();
             if !(plan_prompt_focused || casual_commenting || viewer.fullscreen && input_bar_active)
             {
-                ShortcutsBar::new(&viewer_hints).render(layout.shortcuts, buf);
+                ShortcutsBar::new(&viewer_hints).render_on_page(layout.shortcuts, buf);
             }
             self.pane_areas = layout.pane_areas();
             let viewer_cursor = if plan_prompt_focused || self.is_casual_commenting() {
@@ -4511,7 +4553,7 @@ impl AgentView {
                 prompt_post_flush = Some(clear.into());
             }
             let hints = vec![HintItem::new(key!(Esc), "close")];
-            ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+            ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             self.pane_areas = layout.pane_areas();
             return (None, prompt_post_flush);
         }
@@ -4554,7 +4596,7 @@ impl AgentView {
                 HintItem::new(key!(Left), "back"),
                 HintItem::new(key!(Right), "fwd"),
             ];
-            ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+            ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             self.pane_areas = layout.pane_areas();
             return (None, prompt_post_flush);
         }
@@ -4612,7 +4654,7 @@ impl AgentView {
                 HintItem::new(key!(Esc), "quit"),
                 HintItem::new(key!(' '), "fire"),
             ];
-            ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+            ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             self.pane_areas = layout.pane_areas();
             return (None, prompt_post_flush);
         }
@@ -4646,7 +4688,7 @@ impl AgentView {
                 );
             }
             let hints = self.current_shortcut_hints(registry, esc_owned_before_agent);
-            ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+            ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             self.pane_areas = layout.pane_areas();
             return (None, prompt_post_flush);
         }
@@ -4871,7 +4913,7 @@ impl AgentView {
                 }
             }
             let hints = viewer.shortcuts_hints();
-            ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+            ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             self.pane_areas = layout.pane_areas();
             return (prompt_cursor_pos, prompt_post_flush);
         }
@@ -4968,10 +5010,10 @@ impl AgentView {
                     HintItem::new(key!(Enter), "submit"),
                     HintItem::new(key!(Esc), "cancel"),
                 ];
-                ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+                ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             } else if modal_state.pending_action.is_some() {
                 let hints = vec![HintItem::new(key!(Esc), "dismiss")];
-                ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+                ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             } else if modal_state.picker_state.search_active
                 && !modal_state.is_managed_connectors_wait()
             {
@@ -4979,7 +5021,7 @@ impl AgentView {
                     HintItem::new(key!(Esc), "clear search"),
                     HintItem::new(key!(Enter), "keep filter"),
                 ];
-                ShortcutsBar::new(&hints).render(layout.shortcuts, buf);
+                ShortcutsBar::new(&hints).render_on_page(layout.shortcuts, buf);
             }
             self.pane_areas = layout.pane_areas();
             return (None, crate::terminal::overlay::clear().map(Into::into));

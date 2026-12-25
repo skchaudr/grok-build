@@ -159,6 +159,7 @@ pub(crate) mod pi_tree;
 mod key_owner;
 pub(crate) use key_owner::{BlockingCard, EscStep, KeyOwner};
 mod kept_plan;
+mod line_mode;
 mod links;
 mod media;
 mod modals;
@@ -196,11 +197,16 @@ mod side_panel;
 pub(crate) use side_panel::paint_ask_answer;
 mod trace_view;
 mod role;
-pub(crate) use role::{AgentRole, ChildLink, ComposerRoute, ViewSurface};
+pub use role::ChildMessageRoute;
+pub(crate) use role::{AgentRole, ChildHost, ChildLink, ComposerRoute, ViewSurface};
 mod selection;
 mod session;
 mod session_mode;
 mod shell_completion;
+pub(crate) mod subagent_messages;
+pub use subagent_messages::ChildMessageOutcome;
+mod subagent_reach;
+pub(crate) use subagent_reach::RUNNING_SUBAGENTS_LIST;
 mod subagent_takeover;
 #[cfg(test)]
 mod task_icon_mouse_tests;
@@ -817,6 +823,8 @@ pub struct AgentView {
     /// Per-agent mirror of the server-authoritative shared prompt queue
     /// (`AppView::shared_prompt_queues[sid]`), kept in sync by `handle_queue_changed` and the immediate-send path. The queue pane renders the union of this and the local `pending_prompts`; the edit handlers read it to route remove/reorder by origin. Empty unless a plain prompt was queued server-side while a turn was running.
     pub shared_queue: Vec<crate::app::prompt_queue::QueueEntryWire>,
+    /// The message on its way to this child, when this view is a subagent's. See `subagent_messages.rs`.
+    pub(crate) child_message: subagent_messages::ChildMessageState,
     /// True when this session was opened via `session/load` (session picker resume, `/resume`, or a leader dashboard roster attach) rather than created locally, i.e. this client is *viewing* a session it did not start. While set, the ACP gate adopts the prompt id of incoming live
     /// `session/update` deltas (the driver's turn) instead of dropping them, so the viewer renders the in-flight (and subsequent) turns live. This must NOT be applied to a locally-created driver, whose post-rewind stale-chunk drops rely on the strict prompt-id match. Cleared in `maybe_drain_queue` the moment this client sends its own prompt
     /// ("takes the wheel"), and re-derived per turn from [`Self::self_originated_prompt_ids`] in the ACP gate / turn-start shim:
@@ -2192,6 +2200,7 @@ fn resolve_action(action_id: Option<ActionId>) -> Option<InputOutcome> {
         | ActionId::Rewind
         | ActionId::KillBgTask
         | ActionId::OpenDashboard
+        | ActionId::ToggleSessionSidebar
         | ActionId::DashboardSelectNext
         | ActionId::DashboardSelectPrev
         | ActionId::DashboardTogglePin

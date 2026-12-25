@@ -314,6 +314,8 @@ pub fn paint_picker(area: Rect, buf: &mut Buffer, picker: &MachinePicker) {
         height: height.max(4),
     };
     Clear.render(rect, buf);
+    let theme = crate::theme::Theme::current();
+    buf.set_style(rect, Style::default().fg(theme.text_primary).bg(theme.canvas()));
     paint_picker_block(rect, buf, picker);
 }
 

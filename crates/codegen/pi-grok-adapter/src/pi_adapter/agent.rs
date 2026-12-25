@@ -243,7 +243,9 @@ impl acp::Agent for PiAgent {
                 "delivery": delivery,
             })
             .to_string();
-            self.run_bridge_command(SUBAGENT_SEND_COMMAND, &args).await?;
+            // Immediate, so the answer does not wait for the parent's own turn to end.
+            self.run_immediate_bridge_command(SUBAGENT_SEND_COMMAND, &args)
+                .await?;
             return Ok(prompt_response(acp::StopReason::EndTurn, None));
         }
 

@@ -367,7 +367,7 @@ pub(super) fn render_ledger(buf: &mut Buffer, area: Rect, state: &mut TracesModa
     for tab in 0..=SOURCES.len() {
         let label = tab_source(tab).map_or("All", source_label);
         let style = if tab == state.source_tab {
-            Style::default().fg(theme.bg_base).bg(tab_source(tab).map_or(theme.accent_user, |s| source_color(s, theme))).add_modifier(Modifier::BOLD)
+            Style::default().fg(theme.canvas()).bg(tab_source(tab).map_or(theme.accent_user, |s| source_color(s, theme))).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.text_secondary)
         };
@@ -756,7 +756,7 @@ pub(super) fn render_trajectory(buf: &mut Buffer, area: Rect, state: &mut Traces
     } else {
         let chip = format!(" {} ", source_label(&session.source));
         let cw = chip.width() as u16;
-        buf.set_span(area.x, area.y, &Span::styled(chip.as_str(), Style::default().fg(theme.bg_base).bg(source_color(&session.source, theme)).add_modifier(Modifier::BOLD)), cw);
+        buf.set_span(area.x, area.y, &Span::styled(chip.as_str(), Style::default().fg(theme.canvas()).bg(source_color(&session.source, theme)).add_modifier(Modifier::BOLD)), cw);
         let title_w = area.width.saturating_sub(cw + 1) as usize;
         buf.set_span(area.x + cw + 1, area.y, &Span::styled(truncate_str(&clean_name(&session), title_w).as_str(), Style::default().fg(theme.text_primary).add_modifier(Modifier::BOLD)), title_w as u16);
 

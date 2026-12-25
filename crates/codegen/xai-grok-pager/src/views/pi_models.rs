@@ -1699,6 +1699,7 @@ fn render_confirmation(buf: &mut Buffer, area: Rect, state: &PiModelsModalState,
     let y = area.y + area.height.saturating_sub(height) / 2;
     let rect = Rect::new(x, y, width, height);
     Clear.render(rect, buf);
+    buf.set_style(rect, Style::default().bg(theme.canvas()));
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.fuzzy_accent))

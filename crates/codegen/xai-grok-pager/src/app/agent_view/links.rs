@@ -36,14 +36,9 @@ impl AgentView {
             self.highlighted_link_idx = None;
             return;
         }
+        let from_cursor = self.first_link_from_line_cursor(forward);
         self.highlighted_link_idx = Some(match self.highlighted_link_idx {
-            None => {
-                if forward {
-                    0
-                } else {
-                    count - 1
-                }
-            }
+            None => from_cursor.unwrap_or(if forward { 0 } else { count - 1 }),
             Some(cur) => {
                 if forward {
                     (cur + 1) % count

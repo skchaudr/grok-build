@@ -150,6 +150,13 @@ impl QueuedPromptEntry {
             .find(|l| !l.is_empty())
             .unwrap_or("")
             .to_string();
+        // A subagent's own queue holds messages from several senders, so each row names its sender.
+        let first_line = match crate::app::agent_view::subagent_messages::sender_label(wire) {
+            Some(sender) if mutation == QueueMutation::ReadOnly => {
+                format!("{sender} \u{b7} {first_line}")
+            }
+            _ => first_line,
+        };
         let line_count = wire.text.lines().count();
         let kind = kind_from_wire(&wire.kind);
         let capabilities = ServerRowCapabilities::for_pane(&wire.kind, mutation);

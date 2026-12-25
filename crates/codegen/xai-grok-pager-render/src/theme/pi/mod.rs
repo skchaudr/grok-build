@@ -6,11 +6,13 @@
 //! Grok built-in aliases (`dark` / `light`).
 
 pub(crate) mod color;
+mod curated;
 mod load;
 mod map;
 mod registry;
 mod schema;
 
+pub use curated::curated_themes;
 pub use load::{
     LoadError, load_from_path, load_from_str, load_theme_palette, load_theme_palette_from_str,
 };

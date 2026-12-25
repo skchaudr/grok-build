@@ -941,6 +941,14 @@ impl AgentView {
                 }) = self.active_modal.as_mut()
                 {
                     let query = state.query().to_owned();
+                    // The theme list opens short; a search covers every Pi theme.
+                    if matches!(command.as_str(), "theme" | "t") {
+                        *original_items = self.prompt.slash_controller.suggest_command_args(
+                            command,
+                            &query,
+                            &self.session.models,
+                        );
+                    }
                     if matches!(command.as_str(), "model" | "m") && args_query.is_empty() {
                         // Keep the model picker aligned with Pi TUI: fuzzyFilter
                         // ranks all matching rows instead of requiring the raw
@@ -1003,6 +1011,11 @@ impl AgentView {
             ArgPickerStep::Selected(item) => {
                 if matches!(selection, ArgPickerSelection::LargePaste) {
                     return self.resolve_large_paste_choice(item.insert_text == "file");
+                }
+                if matches!(selection, ArgPickerSelection::OpenSubagent) {
+                    self.active_modal = None;
+                    self.open_subagent_fullscreen(item.insert_text);
+                    return InputOutcome::Changed;
                 }
                 if matches!(selection, ArgPickerSelection::ToggleScopedModel) {
                     if item.insert_text.eq_ignore_ascii_case("all") {
@@ -1100,6 +1113,24 @@ impl AgentView {
                     };
                     restore(self, settings);
                     return InputOutcome::Action(action);
+                }
+                if item.insert_text == crate::slash::commands::theme::ALL_PI_THEMES {
+                    let query = item.insert_text.trim_end();
+                    let all: Vec<_> = self
+                        .prompt
+                        .slash_controller
+                        .suggest_command_args(&command_clone, query, &self.session.models)
+                        .into_iter()
+                        .filter(|row| row.match_text.starts_with(query))
+                        .collect();
+                    if let Some(ActiveModal::ArgPicker { items, state, .. }) =
+                        self.active_modal.as_mut()
+                    {
+                        *items = all;
+                        *state = crate::views::picker::PickerState::input_active();
+                        state.set_query(query);
+                    }
+                    return InputOutcome::Changed;
                 }
                 let chains_to_effort = matches!(command_clone.as_str(), "model" | "m")
                     && item.insert_text.ends_with(char::is_whitespace);
@@ -2761,6 +2792,13 @@ impl AgentView {
         theme: Theme,
         compact: bool,
     ) {
+        // Screens that take the whole window are pages: glass applies to them, and their own popups stay opaque.
+        let is_page = matches!(
+            self.active_modal,
+            Some(ActiveModal::Acpx { .. } | ActiveModal::Workbench { .. } | ActiveModal::Traces { .. })
+        );
+        let _solid = (!is_page).then(crate::theme::glass::solid_scope);
+        let theme = if is_page { theme } else { theme.solid() };
         if let Some(ref mut active_modal) = self.active_modal {
             use crate::views::modal_window::{
                 self as mw, ModalSizing, ModalWindowConfig, Shortcut,
@@ -2779,7 +2817,8 @@ impl AgentView {
                 window,
                 ..
             } = active_modal
-                && command == "large-paste"
+                && (command == "large-paste"
+                    || command == crate::app::agent_view::RUNNING_SUBAGENTS_LIST)
             {
                 let appearance = self.scrollback.appearance().clone();
                 let layout_cfg = &appearance.scrollback.layout;

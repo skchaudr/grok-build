@@ -16,6 +16,7 @@ pub use xai_grok_shared::ui_config::ThinkingStreamMode;
 pub use xai_grok_shared::ui_config::TimelineHapticStrength;
 pub use xai_grok_shared::ui_config::ToolCallDensity;
 pub use xai_grok_shared::ui_config::ToolCardClickAction;
+pub use xai_grok_shared::ui_config::TranscriptNavigation;
 use xai_grok_shared::ui_config::UiConfig;
 
 use super::execute_header_content::ExecuteHeaderContent;
@@ -1041,6 +1042,32 @@ pub fn set_tool_card_click_action(value: ToolCardClickAction) {
     TOOL_CARD_CLICK_ACTION_LOADED.with(|l| l.set(true));
 }
 
+// -- Transcript navigation ---------------------------------------------------
+
+thread_local! {
+    static TRANSCRIPT_NAVIGATION_CURRENT: Cell<TranscriptNavigation> = const { Cell::new(TranscriptNavigation::Lines) };
+    static TRANSCRIPT_NAVIGATION_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn load_transcript_navigation() -> TranscriptNavigation {
+    TRANSCRIPT_NAVIGATION_LOADED.with(|loaded| {
+        if !loaded.get() {
+            let value = load_str_from_effective_config("transcript_navigation")
+                .as_deref()
+                .and_then(TranscriptNavigation::from_canonical)
+                .unwrap_or_default();
+            TRANSCRIPT_NAVIGATION_CURRENT.with(|c| c.set(value));
+            loaded.set(true);
+        }
+    });
+    TRANSCRIPT_NAVIGATION_CURRENT.with(|c| c.get())
+}
+
+pub fn set_transcript_navigation(value: TranscriptNavigation) {
+    TRANSCRIPT_NAVIGATION_CURRENT.with(|c| c.set(value));
+    TRANSCRIPT_NAVIGATION_LOADED.with(|l| l.set(true));
+}
+
 // -- Thinking stream mode ----------------------------------------------------
 
 thread_local! {
@@ -1161,9 +1188,15 @@ pub fn set_render_mermaid(value: RenderMermaid) {
     RENDER_MERMAID_LOADED.with(|l| l.set(true));
 }
 
+/// Set the glass switch from the config on disk, for a view that runs without the app and so never calls [`prime`].
+pub fn load_glass_from_config() {
+    crate::theme::glass::set_enabled(load_bool_from_effective_config("glass", false));
+}
+
 /// Seed all caches from the live `UiConfig` at startup so subsequent `load*()` calls never hit disk on the render hot path.
 pub fn prime(ui: &UiConfig) {
     set(ui.compact_mode);
+    crate::theme::glass::set_enabled(ui.glass.unwrap_or(false));
     set_timestamps(ui.show_timestamps.unwrap_or(TIMESTAMPS_DEFAULT));
     set_show_timeline(ui.show_timeline_enabled());
     set_page_flip_on_send(ui.page_flip_on_send_enabled());
@@ -1202,6 +1235,12 @@ pub fn prime(ui: &UiConfig) {
         ui.tool_card_click_action
             .as_deref()
             .and_then(ToolCardClickAction::from_canonical)
+            .unwrap_or_default(),
+    );
+    set_transcript_navigation(
+        ui.transcript_navigation
+            .as_deref()
+            .and_then(TranscriptNavigation::from_canonical)
             .unwrap_or_default(),
     );
     set_thinking_stream_mode(

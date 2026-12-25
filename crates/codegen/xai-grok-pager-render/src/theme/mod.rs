@@ -10,6 +10,7 @@
 pub mod cache;
 pub mod color_support;
 pub mod env_appearance;
+pub mod glass;
 mod grokday;
 mod groknight;
 pub mod md_style;
@@ -95,6 +96,22 @@ pub enum ThemeKind {
     Dayfox = 26,
     KanagawaLotus = 27,
     KansoPearl = 28,
+    Nord = 29,
+    CatppuccinMocha = 30,
+    Nightfox = 31,
+    Terafox = 32,
+    TokyoNightDark = 33,
+    SerendipitySunset = 34,
+    VercelDark = 35,
+    X96f = 36,
+    AyuGlassMirage = 37,
+    DarkGlass = 38,
+    NordLight = 39,
+    CatppuccinLatte = 40,
+    RosePineDawn = 41,
+    TokyoNightLight = 42,
+    SerendipityMorning = 43,
+    V0Light = 44,
     /// Follow system appearance. Disk stores `"auto"`; `cache::CURRENT` holds only the resolved concrete kind. Excluded from [`ALL`].
     Auto = 4,
 }
@@ -129,6 +146,22 @@ impl ThemeKind {
         ThemeKind::Dayfox,
         ThemeKind::KanagawaLotus,
         ThemeKind::KansoPearl,
+        ThemeKind::Nord,
+        ThemeKind::CatppuccinMocha,
+        ThemeKind::Nightfox,
+        ThemeKind::Terafox,
+        ThemeKind::TokyoNightDark,
+        ThemeKind::SerendipitySunset,
+        ThemeKind::VercelDark,
+        ThemeKind::X96f,
+        ThemeKind::AyuGlassMirage,
+        ThemeKind::DarkGlass,
+        ThemeKind::NordLight,
+        ThemeKind::CatppuccinLatte,
+        ThemeKind::RosePineDawn,
+        ThemeKind::TokyoNightLight,
+        ThemeKind::SerendipityMorning,
+        ThemeKind::V0Light,
         ThemeKind::Terminal,
     ];
 
@@ -205,6 +238,22 @@ impl ThemeKind {
             Self::Dayfox => "dayfox",
             Self::KanagawaLotus => "kanagawa-lotus",
             Self::KansoPearl => "kanso-pearl",
+            Self::Nord => "nord",
+            Self::CatppuccinMocha => "catppuccin-mocha",
+            Self::Nightfox => "nightfox",
+            Self::Terafox => "terafox",
+            Self::TokyoNightDark => "tokyo-night-dark",
+            Self::SerendipitySunset => "serendipity-sunset",
+            Self::VercelDark => "vercel-dark",
+            Self::X96f => "0x96f",
+            Self::AyuGlassMirage => "ayu-glass-mirage",
+            Self::DarkGlass => "dark-glass",
+            Self::NordLight => "nord-light",
+            Self::CatppuccinLatte => "catppuccin-latte",
+            Self::RosePineDawn => "rosepine-dawn",
+            Self::TokyoNightLight => "tokyo-night-light",
+            Self::SerendipityMorning => "serendipity-morning",
+            Self::V0Light => "v0-light",
             Self::Terminal => "terminal",
             Self::Auto => "auto",
         }
@@ -239,7 +288,23 @@ impl ThemeKind {
             | Self::FleetLight
             | Self::Dayfox
             | Self::KanagawaLotus
-            | Self::KansoPearl => true,
+            | Self::KansoPearl
+            | Self::Nord
+            | Self::CatppuccinMocha
+            | Self::Nightfox
+            | Self::Terafox
+            | Self::TokyoNightDark
+            | Self::SerendipitySunset
+            | Self::VercelDark
+            | Self::X96f
+            | Self::AyuGlassMirage
+            | Self::DarkGlass
+            | Self::NordLight
+            | Self::CatppuccinLatte
+            | Self::RosePineDawn
+            | Self::TokyoNightLight
+            | Self::SerendipityMorning
+            | Self::V0Light => true,
             // Reset plus named ANSI-16 entries only — nothing to quantize.
             Self::Terminal => false,
             // Auto is resolved to a concrete theme before rendering.
@@ -283,6 +348,22 @@ impl ThemeKind {
             Self::Dayfox => &[],
             Self::KanagawaLotus => &[],
             Self::KansoPearl => &[],
+            Self::Nord => &["nord-dark"],
+            Self::CatppuccinMocha => &["catppuccin", "mocha"],
+            Self::Nightfox => &[],
+            Self::Terafox => &[],
+            Self::TokyoNightDark => &[],
+            Self::SerendipitySunset => &["serendipity"],
+            Self::VercelDark => &["vercel"],
+            Self::X96f => &["x96f"],
+            Self::AyuGlassMirage => &["ayu-mirage"],
+            Self::DarkGlass => &[],
+            Self::NordLight => &[],
+            Self::CatppuccinLatte => &["latte"],
+            Self::RosePineDawn => &["rose-pine-dawn"],
+            Self::TokyoNightLight => &["tokyo-day"],
+            Self::SerendipityMorning => &[],
+            Self::V0Light => &["v0"],
             Self::Terminal => &["terminal-default", "transparent", "native"],
             Self::Auto => &["system"],
         }
@@ -360,6 +441,22 @@ pub fn display_name_for_canonical(value: &str) -> &str {
         "dayfox" => "Dayfox",
         "kanagawa-lotus" => "Kanagawa Lotus",
         "kanso-pearl" => "Kanso Pearl",
+        "nord" => "Nord",
+        "catppuccin-mocha" => "Catppuccin Mocha",
+        "nightfox" => "Nightfox",
+        "terafox" => "Terafox",
+        "tokyo-night-dark" => "Tokyo Night Dark",
+        "serendipity-sunset" => "Serendipity Sunset",
+        "vercel-dark" => "Vercel Dark",
+        "0x96f" => "0x96f",
+        "ayu-glass-mirage" => "Ayu Glass Mirage",
+        "dark-glass" => "Dark Glass",
+        "nord-light" => "Nord Light",
+        "catppuccin-latte" => "Catppuccin Latte",
+        "rosepine-dawn" => "Rose Pine Dawn",
+        "tokyo-night-light" => "Tokyo Night Light",
+        "serendipity-morning" => "Serendipity Morning",
+        "v0-light" => "V0 Light",
         "terminal" => "Terminal",
         other => other,
     }
@@ -465,6 +562,7 @@ impl Theme {
     pub fn current() -> Self {
         let level = color_support::detect();
         if cache::terminal_native_locked() {
+            glass::forget();
             return Self::terminal_default().quantized(level);
         }
         let base = if let Some(custom) = cache::custom() {
@@ -473,6 +571,7 @@ impl Theme {
             let kind = cache::current_kind();
             // Before polarity adaptations: contrast boost and ANSI16 overrides would paint opaque bgs over `Reset`.
             if kind.is_terminal_native() {
+                glass::forget();
                 return Self::terminal().quantized(level);
             }
             match kind {
@@ -503,6 +602,22 @@ impl Theme {
                 ThemeKind::Dayfox => Self::dayfox(),
                 ThemeKind::KanagawaLotus => Self::kanagawa_lotus(),
                 ThemeKind::KansoPearl => Self::kanso_pearl(),
+                ThemeKind::Nord => Self::nord(),
+                ThemeKind::CatppuccinMocha => Self::catppuccin_mocha(),
+                ThemeKind::Nightfox => Self::nightfox(),
+                ThemeKind::Terafox => Self::terafox(),
+                ThemeKind::TokyoNightDark => Self::tokyo_night_dark(),
+                ThemeKind::SerendipitySunset => Self::serendipity_sunset(),
+                ThemeKind::VercelDark => Self::vercel_dark(),
+                ThemeKind::X96f => Self::x96f(),
+                ThemeKind::AyuGlassMirage => Self::ayu_glass_mirage(),
+                ThemeKind::DarkGlass => Self::dark_glass(),
+                ThemeKind::NordLight => Self::nord_light(),
+                ThemeKind::CatppuccinLatte => Self::catppuccin_latte(),
+                ThemeKind::RosePineDawn => Self::rosepine_dawn(),
+                ThemeKind::TokyoNightLight => Self::tokyo_night_light(),
+                ThemeKind::SerendipityMorning => Self::serendipity_morning(),
+                ThemeKind::V0Light => Self::v0_light(),
                 // Handled by the early return above.
                 ThemeKind::Terminal => Self::terminal(),
                 // Auto is resolved to a concrete theme before being stored; if reached, fall back to GrokNight
@@ -520,14 +635,15 @@ impl Theme {
         let adapted = adapted.quantized(level);
         // Basic or legacy ConHost below truecolor: naive quantization collapses dark RGB onto Black.
         // `has_color()` is required so `NO_COLOR` is not defeated by named-ANSI repaints of `Reset`.
-        if level.has_color()
+        let adapted = if level.has_color()
             && (level == color_support::ColorLevel::Basic
                 || (crate::glyphs::is_legacy_windows_console() && !level.has_truecolor()))
         {
             adapted.ansi16_chrome_overrides(dark)
         } else {
             adapted
-        }
+        };
+        glass::apply(adapted)
     }
 
     /// Get the currently active theme kind.
@@ -638,7 +754,7 @@ impl Theme {
     /// Must be called pre-quantization while `bg_base` is still RGB; named/Reset fall back to "dark" (the default theme polarity).
     pub fn is_dark(&self) -> bool {
         use ratatui::style::Color;
-        let (r, g, b) = match self.bg_base {
+        let (r, g, b) = match self.canvas() {
             Color::Rgb(r, g, b) => (r, g, b),
             Color::Indexed(n) => crate::render::color::indexed_to_rgb(n),
             _ => return true,
@@ -653,7 +769,7 @@ impl Theme {
     /// through the pager's terminal capability quantizer so the signal remains
     /// usable on truecolor, 256-color, ANSI16, and no-color terminals.
     pub fn thinking_border_color(&self, level: ThinkingLevel) -> ratatui::style::Color {
-        let dark = crate::render::color::resolve_to_rgb(self.bg_base)
+        let dark = crate::render::color::resolve_to_rgb(self.canvas())
             .map(|(r, g, b)| {
                 crate::theme::osc11::classify_luminance(r, g, b)
                     == crate::theme::system_appearance::SystemAppearance::Dark
@@ -814,7 +930,7 @@ pub fn cursor_color_for(theme: &Theme) -> ratatui::style::Color {
     let Some(accent) = crate::render::color::resolve_to_rgb(theme.accent_user) else {
         return theme.accent_user;
     };
-    let Some(bg) = crate::render::color::resolve_to_rgb(theme.bg_base) else {
+    let Some(bg) = crate::render::color::resolve_to_rgb(theme.canvas()) else {
         return theme.accent_user;
     };
     let bg_lum = lum(bg);

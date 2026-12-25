@@ -379,6 +379,8 @@ pub enum ArgPickerSelection {
     SetModelSlot(&'static str),
     /// Resolve the transient two-choice large-paste selector.
     LargePaste,
+    /// Open the picked running subagent's view.
+    OpenSubagent,
 }
 
 /// One message in the PSM session-preview surface (Ctrl+→ on External resume).
@@ -1936,6 +1938,8 @@ pub fn render_doc_viewer_overlay_with_shortcuts(
     shortcuts: &[super::modal_window::Shortcut<'_>],
 ) {
     use ratatui::widgets::{Paragraph, Widget, Wrap};
+    let _solid = crate::theme::glass::solid_scope();
+    let theme = &theme.solid();
     let modal_config = super::modal_window::ModalWindowConfig {
         title,
         tabs: None,

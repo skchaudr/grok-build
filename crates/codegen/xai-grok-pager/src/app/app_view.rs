@@ -451,6 +451,7 @@ use super::actions::Action;
 use super::agent::AgentId;
 use super::agent_view::{AgentView, AppRenderParams};
 use super::bundle::BundleState;
+use super::session_sidebar::SidebarInput;
 /// Which view is currently displayed.
 /// `AgentDashboard` does not carry state directly because `DashboardState` is not `Copy`.
 /// The dashboard view-state lives on `AppView::dashboard` and is only "active" when `active_view == AgentDashboard`.
@@ -933,6 +934,8 @@ pub struct AppView {
     pub dashboard_local_sessions: Vec<crate::app::roster::RosterEntry>,
     /// Whether the dashboard is currently loading local sessions (non-leader mode).
     pub dashboard_sessions_loading: bool,
+    /// The session list at the left of the chat (F6).
+    pub(crate) session_sidebar: crate::views::session_sidebar::SessionSidebar,
     pub(crate) workspace_membership: crate::app::workspace_membership::WorkspaceMembership,
     /// Server-authoritative shared prompt queues, keyed by `sessionId`.
     /// Reconciled from `x.ai/queue/changed` broadcasts so every client renders the same ordered queue (including prompts queued by other clients).
@@ -1956,6 +1959,7 @@ impl AppView {
             leader_roster: Vec::new(),
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
+            session_sidebar: Default::default(),
             workspace_membership: Default::default(),
             shared_prompt_queues: std::collections::HashMap::new(),
             optimistic_prompt_echoes: std::collections::HashMap::new(),
@@ -2444,9 +2448,24 @@ impl AppView {
             changed = true;
         }
 
+        // The session list beside the chat. Its own request must not open the welcome picker below.
+        let for_sidebar = scope == "all" && self.session_sidebar.catalog_asked;
+        if scope == "all" && self.session_sidebar.open {
+            self.session_sidebar.catalog_asked = false;
+            let sessions = entries
+                .iter()
+                .map(session_picker_entry_to_dashboard_roster)
+                .collect();
+            let effects = self.set_session_sidebar_roster(sessions);
+            self.pending_effects.extend(effects);
+            changed = true;
+        }
+        let picker_waiting = self.session_picker_entries.is_some() || self.session_picker_loading;
+
         // Welcome-screen Resume: same catalog `/resume` uses, projected into
         // the native welcome picker (no agent modal yet).
-        if matches!(self.active_view, ActiveView::Welcome)
+        if (picker_waiting || !for_sidebar)
+            && matches!(self.active_view, ActiveView::Welcome)
             && self.session_picker_source_filter
                 == crate::views::session_picker::SourceFilter::External
             && scope == "all"
@@ -3457,6 +3476,7 @@ impl AppView {
         if cols == 0 || rows == 0 {
             return false;
         }
+        let cols = cols - self.session_sidebar_width(cols);
         if let Some(agent) = self.active_agent_mut()
             && agent.pi_remote_tui.is_open()
             && let Some(session_id) = agent.session.session_id.clone()
@@ -3781,6 +3801,19 @@ impl AppView {
             }
             self.last_known_terminal_rows = *rows;
             self.apply_effective_compact();
+        }
+        // The session list beside the chat, before anything the chat owns.
+        match self.session_sidebar_input(ev) {
+            SidebarInput::Pass => {}
+            SidebarInput::Done(outcome) => return outcome,
+            SidebarInput::Global => {
+                let outcome =
+                    self.handle_unconsumed_input(ev, key_event, UnconsumedInputScope::All);
+                if let InputOutcome::Action(action) = &outcome {
+                    self.leave_session_sidebar_for(action);
+                }
+                return outcome;
+            }
         }
         // Native dialogs opened by a remote component temporarily own input.
         let native_dialog = self.active_agent().is_some_and(|agent| {
@@ -4680,6 +4713,7 @@ impl AppView {
                 git_ref: None,
             },
             ActionId::OpenDashboard => Action::OpenDashboard,
+            ActionId::ToggleSessionSidebar => Action::ToggleSessionSidebar,
             ActionId::VoiceToggle => {
                 if !self.current_ui.voice_keybind_enabled.unwrap_or(true) {
                     return InputOutcome::Unchanged;
@@ -6189,6 +6223,8 @@ impl AppView {
             .filter(|picker| picker.is_open());
         let ask_agent = self.traces_ask_agent;
         let ask_slot_model = self.current_ui.traces_ask_model.clone();
+        let sidebar_visible = self.session_sidebar_visible();
+        let sidebar_focused = sidebar_visible && self.session_sidebar.focused;
         let Self {
             active_view,
             agents,
@@ -6240,6 +6276,24 @@ impl AppView {
                     } else {
                         (None, full_area)
                     };
+                let (sidebar_area, chat_area) =
+                    self.session_sidebar.split(view_area, sidebar_visible);
+                if let Some(area) = sidebar_area {
+                    let theme = crate::theme::Theme::current();
+                    let open = active_view.agent_id();
+                    self.session_sidebar.draw(area, f.buffer_mut(), &theme, open);
+                }
+                // `None`: the terminal is too narrow for both, and the list has the keyboard.
+                let Some(view_area) = chat_area else {
+                    if let Some(fps) = &fps_overlay {
+                        fps.render(full_area, f.buffer_mut());
+                    }
+                    if let Some(picker) = machine_picker_open.as_ref() {
+                        crate::app::agent_choice::paint_picker(full_area, f.buffer_mut(), picker);
+                    }
+                    let clears = Self::dashboard_stale_image_clears(agents, None);
+                    return (None, Self::merge_escapes(notif_escapes, clears));
+                };
                 if view_area.height > 0 {
                     match *active_view {
                         ActiveView::Welcome if acpx_boot_blank => {}
@@ -6527,7 +6581,11 @@ impl AppView {
                             let has_cloud_modal = false;
                             let has_remote_modal = self.welcome_remote_tui_rect.is_some();
                             let cursor =
-                                if has_cloud_modal || has_remote_modal || self.tutorial.is_some() {
+                                if has_cloud_modal
+                                    || has_remote_modal
+                                    || self.tutorial.is_some()
+                                    || sidebar_focused
+                                {
                                     None
                                 } else {
                                     result.cursor_pos
@@ -6718,7 +6776,11 @@ impl AppView {
                                     link_spans.clear();
                                 }
                                 let cursor =
-                                    if has_cloud || has_remote_modal || self.tutorial.is_some() {
+                                    if has_cloud
+                                        || has_remote_modal
+                                        || self.tutorial.is_some()
+                                        || sidebar_focused
+                                    {
                                         None
                                     } else {
                                         cursor_pos
@@ -7184,6 +7246,7 @@ impl AppView {
         self.fps_hud.note_tick();
         let mut needs_redraw = false;
         needs_redraw |= self.refresh_external_ui_surface();
+        needs_redraw |= self.tick_session_sidebar();
         if self.external_agent {
             for agent in self.agents.values_mut() {
                 needs_redraw |= agent.reconcile_claude_working();
@@ -7598,7 +7661,9 @@ impl AppView {
     /// [`TickDemand::Slow`] runs at [`SLOW_TICK_INTERVAL`] and is used when the only reasons to tick are low-frequency by construction.
     /// An app that *looks* idle thus doesn't spin a 30fps loop for them.
     pub fn tick_demand(&self) -> TickDemand {
-        self.view_tick_demand().max(self.status_line_tick_demand())
+        self.view_tick_demand()
+            .max(self.status_line_tick_demand())
+            .max(self.session_sidebar_tick_demand())
     }
     fn view_tick_demand(&self) -> TickDemand {
         if self.pending_action.is_some() {

@@ -1,4 +1,4 @@
-//! Translate claude-agent-acp 0.76.0 native subagent notifications into the
+//! Translate claude-agent-acp native subagent notifications into the
 //! pager's `SubagentSpawned` / `SubagentProgress` / `SubagentFinished` events.
 //!
 //! The Rust ACP schema (0.10) has no `subagent_spawned` variant, so those
@@ -7,15 +7,19 @@
 //! calls already arrive with the child `sessionId` and stay on `session/update`
 //! so the existing child-view path streams them.
 //!
-//! `session/cancel` aimed at a child is a no-op in 0.76.0 (`cancel` only
-//! knows root sessions). When the adapter's initialize result advertises the
+//! `session/cancel` aimed at a child was a no-op in 0.76.0 (`cancel` only
+//! knew root sessions). When the adapter's initialize result advertises the
 //! AIR `asyncTasks` capability, the working stop is `_session/async_task/stop`
 //! with the parent session and `asyncTaskId` equal to the child session id
 //! (that id is the SDK task id). Agents that advertise subagents without
 //! `asyncTasks` (pi-acp) keep the raw `session/cancel`. An error reply to the
 //! stop is not turned into a cancelled success or `subagent_finished`.
-//! `session/prompt` to the child is the draft steer request; 0.76.0's
-//! `prompt()` still rejects unknown session ids.
+//!
+//! No message can reach a child. Read in claude-agent-acp 0.115.1 with Agent SDK
+//! 0.3.337: `session/prompt` and `_session/steering` find root sessions only,
+//! every message goes out with `parent_tool_use_id: null`, and the SDK's `Query`
+//! has no call that names a running subagent. The child's view says so in place
+//! of a composer (`ChildHost::Claude` in `app/agent_view/role.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::io;

@@ -793,7 +793,7 @@ impl SidePanel {
 /// current page spelled out with the others as their first letters.
 fn tab_bar(page: Page, pages: &[Page], w: usize, theme: &Theme) -> Line<'static> {
     // Inverse, so the current page reads in every theme whatever its highlight colour is.
-    let on = Style::default().fg(theme.bg_base).bg(theme.text_primary).add_modifier(Modifier::BOLD);
+    let on = Style::default().fg(theme.canvas()).bg(theme.text_primary).add_modifier(Modifier::BOLD);
     let off = Style::default().fg(theme.text_secondary);
     let names: usize = pages.iter().map(|p| p.tab().len()).sum();
     // Named tabs need two columns between each; the wide form adds a pad each side of a name and the two arrows.

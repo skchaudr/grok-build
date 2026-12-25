@@ -5,6 +5,7 @@ mod claude_rewind;
 mod claude_title;
 mod helpers;
 mod session_list;
+mod subagent_message;
 use super::actions;
 use super::worktree_session;
 #[allow(unused_imports)]
@@ -1153,6 +1154,54 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::FetchSidebarSessions => {
+            let tx = acp_tx.clone();
+            let external_agent = session_flags.external_agent;
+            tasks
+                .spawn(async move {
+                    let sessions = session_list::fetch_every_project(&tx, external_agent)
+                        .await
+                        .inspect_err(|error| tracing::warn!(%error, "session list fetch failed"))
+                        .ok();
+                    TaskResult::SidebarSessionsLoaded { sessions }
+                });
+        }
+        Effect::ResolveSidebarProjects { cwds } => {
+            tasks
+                .spawn(async move {
+                    let projects = tokio::task::spawn_blocking(move || {
+                            cwds.into_iter()
+                                .filter_map(|cwd| {
+                                    let main = crate::git_info::compute_cwd_git_info(&cwd)?
+                                        .main_repo?;
+                                    Some((cwd, main))
+                                })
+                                .collect()
+                        })
+                        .await
+                        .unwrap_or_default();
+                    TaskResult::SidebarProjectsResolved { projects }
+                });
+        }
+        Effect::PersistSessionSidebar { open } => {
+            tasks
+                .spawn(async move {
+                    let written = tokio::task::spawn_blocking(move || {
+                            crate::views::session_sidebar::persist_open(open)
+                        })
+                        .await;
+                    match written {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "failed to remember the session list");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "failed to remember the session list");
+                        }
+                    }
+                    TaskResult::CancelComplete
+                });
+        }
         Effect::LoadWorkspaceSnapshot { db_path } => {
             tasks
                 .spawn(async move {
@@ -1657,6 +1706,35 @@ pub(crate) fn execute(
                     result: result.map_err(|e| {
                         format_acp_error_for(&e, is_api_key_auth, external_agent.as_deref())
                     }),
+                }
+            });
+        }
+        Effect::SendSubagentMessage {
+            parent_id,
+            child_session_id,
+            message_id,
+            text,
+            steer,
+            route,
+        } => {
+            let tx = acp_tx.clone();
+            let message = subagent_message::Outgoing {
+                child_session_id: child_session_id.clone(),
+                message_id: message_id.clone(),
+                text,
+                steer,
+                route,
+                screen_mode: session_flags.screen_mode_label,
+                is_api_key_auth: session_flags.is_api_key_auth,
+                external_agent: session_flags.external_agent_label.clone(),
+            };
+            tasks.spawn(async move {
+                let outcome = subagent_message::send(message, &tx).await;
+                TaskResult::SubagentMessageAck {
+                    parent_id,
+                    child_session_id,
+                    message_id,
+                    outcome,
                 }
             });
         }

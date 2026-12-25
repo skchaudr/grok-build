@@ -291,7 +291,7 @@ pub fn render_tick_hover_popup(
         text_width + 4,
         card_height,
     );
-    let background = theme.bg_base;
+    let background = theme.canvas();
     Clear.render(card_area, buf);
     buf.set_style(card_area, Style::default().bg(background));
     let block = Block::default()

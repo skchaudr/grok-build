@@ -103,6 +103,7 @@ pub fn run() -> Result<()> {
     let index = TraceIndex::open(&default_db_path()).ok();
     let mut state = TracesModalState::open_live(index, remote::hosts(), true);
     crate::theme::cache::set(crate::theme::cache::resolve_initial_theme_no_osc11());
+    crate::appearance::cache::load_glass_from_config();
     xai_tty_utils::redirect_native_stderr();
 
     let prev = std::panic::take_hook();

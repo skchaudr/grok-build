@@ -20,6 +20,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::actions::{ActionDef, ActionId, ActionRegistry, Category, When};
 use crate::app::extension_shortcuts::ExtensionShortcut;
+use crate::appearance::cache::{TranscriptNavigation, load_transcript_navigation};
 use crate::input::key::KeyShortcut;
 use crate::views::picker::{PickerConfig, PickerOutcome, PickerState, handle_picker_input};
 use crate::views::shortcuts_bar::HintItem;
@@ -227,6 +228,33 @@ while the scrollback is focused.\n\
 Type a query, then use n and N (or the arrow keys) to step through matches. \
 Press Enter to jump to a match and Esc to dismiss.";
 
+/// Description and long help of the keys that mean something else while the chat is navigated line by line.
+fn line_mode_row(id: ActionId) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match id {
+        ActionId::SelectNext => ("Next line", None),
+        ActionId::SelectPrev => ("Previous line", None),
+        ActionId::CopyBlockContent => (
+            "Copy selected lines, else the block",
+            Some(
+                "Copies the selected lines as their real text: wrapped lines are joined, with no borders or bullets.\nWith nothing selected, copies the block under the cursor.",
+            ),
+        ),
+        ActionId::CopyBlockMeta => (
+            "Copy whole lines",
+            Some(
+                "Copies every selected line in full, or the cursor's line when nothing is selected.\nTo copy a tool call's command or path with this key, set Transcript navigation to Blocks in settings.",
+            ),
+        ),
+        ActionId::OpenInEditor => (
+            "Select lines",
+            Some(
+                "Starts selecting at the cursor's line; press again to stop.\nMove to grow the selection, o swaps its ends, y copies it, Enter copies it and goes to the latest message, Esc clears it.\nTo open files in your editor with this key, set Transcript navigation to Blocks in settings.",
+            ),
+        ),
+        _ => return None,
+    })
+}
+
 /// Build the entries vector for the modal, grouped by category.
 ///
 /// All registered actions are included; those whose `When` context is not in `active_contexts` are dimmed.
@@ -246,6 +274,7 @@ pub fn build_entries_with_extension_shortcuts(
 ) -> Vec<ShortcutsHelpEntry> {
     let mut entries: Vec<ShortcutsHelpEntry> = Vec::new();
     append_pi_extension_shortcuts(&mut entries, extension_shortcuts);
+    let lines = load_transcript_navigation() == TranscriptNavigation::Lines;
 
     // Keys the dashboard session-overlay claims while it is up
     // The overlay intercept consults `When::DashboardOverlay` before forwarding a key to the agent
@@ -296,6 +325,10 @@ pub fn build_entries_with_extension_shortcuts(
                 continue;
             }
             let mut item = def.hint();
+            let line_row = if lines { line_mode_row(def.id) } else { None };
+            if let Some((description, _)) = line_row {
+                item.description = Some(description.into());
+            }
             if !def.alt_keys.is_empty() {
                 item.keys.extend_from_slice(&def.alt_keys);
                 // Alt keys can be terminal-encoding variants of the SAME physical chord
@@ -309,7 +342,8 @@ pub fn build_entries_with_extension_shortcuts(
             // In non-vim mode, suppress bare-letter / Shift+letter keys from any scrollback-context binding
             // If the row has at least one non-vim key left (e.g. an arrow alt), show only those; they still work, so don't dim.
             // If every key was a vim key, hide the row entirely (the binding is genuinely inert when vim mode is off)
-            if !vim_mode && def.context == When::ScrollbackFocused {
+            // The line cursor's own letters work without vim mode, so their rows stay whole
+            if !vim_mode && def.context == When::ScrollbackFocused && line_row.is_none() {
                 let has_non_vim = item.keys.iter().any(|k| !k.is_letter_or_shift_letter());
                 if has_non_vim {
                     item.keys.retain(|k| !k.is_letter_or_shift_letter());
@@ -340,7 +374,10 @@ pub fn build_entries_with_extension_shortcuts(
                 item,
                 dimmed,
                 action_id: Some(def.id),
-                long_help: def.long_help,
+                long_help: match line_row {
+                    Some((_, help)) => help,
+                    None => def.long_help,
+                },
             };
             match seen_in_cat.entry(def.default_key) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
@@ -357,6 +394,25 @@ pub fn build_entries_with_extension_shortcuts(
                         *prior = hint;
                     }
                 }
+            }
+        }
+        // Line cursor keys handled inline in the chat, with no ActionDef of their own
+        if lines && cat == Category::ConversationNav {
+            let dimmed = !active_contexts.contains(&When::ScrollbackFocused);
+            for (keys, label, description) in [
+                ([crate::key!(Up, SHIFT), crate::key!(Down, SHIFT)], "select", "Select line by line"),
+                ([crate::key!(Home), crate::key!(End)], "top/btm", "First or last line"),
+            ] {
+                let [first, second] = keys;
+                let mut item = HintItem::new(first, label);
+                item.keys.push(second);
+                item.description = Some(description.into());
+                entries.push(ShortcutsHelpEntry::Hint {
+                    item,
+                    dimmed,
+                    action_id: None,
+                    long_help: None,
+                });
             }
         }
         // Scrollback search (`/`) has no registered ActionDef yet (vim-only, handled inline); list it here for discoverability

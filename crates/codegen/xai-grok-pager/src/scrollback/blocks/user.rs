@@ -622,9 +622,9 @@ impl BlockContent for UserPromptBlock {
     fn accent(&self, _ctx: &BlockContext) -> Option<AccentStyle> {
         // In transparent themes (bg_base == Reset) user messages have no
         // background fill, so we draw a left accent bar to keep them
-        // visually distinguishable from the page canvas.
+        // visually distinguishable from the page canvas. Glass keeps the fill, so it gets no bar.
         let theme = Theme::current();
-        if theme.bg_base == ratatui::style::Color::Reset {
+        if theme.canvas() == ratatui::style::Color::Reset {
             Some(AccentStyle::static_color(theme.accent_user))
         } else {
             None

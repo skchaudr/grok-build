@@ -45,6 +45,19 @@ const TOOL_CARD_CLICK_ACTION_CHOICES: &[EnumChoice] = &[
     },
 ];
 
+const TRANSCRIPT_NAVIGATION_CHOICES: &[EnumChoice] = &[
+    EnumChoice {
+        canonical: "lines",
+        display: "Lines",
+        description: "Move, select and copy one line at a time. Default.",
+    },
+    EnumChoice {
+        canonical: "blocks",
+        display: "Blocks",
+        description: "Move from one message or tool call to the next.",
+    },
+];
+
 const TIMELINE_HAPTICS_CHOICES: &[EnumChoice] = &[
     EnumChoice {
         canonical: "off",
@@ -291,6 +304,86 @@ const THEME_CHOICES: &[EnumChoice] = &[
         canonical: "kanso-pearl",
         display: "Kanso Pearl",
         description: "Zed Kanso Pearl (borderless, no italics); needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "nord",
+        display: "Nord",
+        description: "Zed Nord: arctic blue-gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "catppuccin-mocha",
+        display: "Catppuccin Mocha",
+        description: "Zed Catppuccin Mocha: soft pastels on dark mauve; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "nightfox",
+        display: "Nightfox",
+        description: "Zed Nightfox: deep blue with warm accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "terafox",
+        display: "Terafox",
+        description: "Zed Terafox: dark teal with orange accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "tokyo-night-dark",
+        display: "Tokyo Night Dark",
+        description: "Zed Tokyo Night Dark: near-black indigo; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "serendipity-sunset",
+        display: "Serendipity Sunset",
+        description: "Zed Serendipity Sunset: muted peach and rose on charcoal; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "vercel-dark",
+        display: "Vercel Dark",
+        description: "Zed Vercel Dark: pure black with vivid accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "0x96f",
+        display: "0x96f",
+        description: "Zed 0x96f: warm charcoal with candy accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "ayu-glass-mirage",
+        display: "Ayu Glass Mirage",
+        description: "Zed Ayu Mirage, made for glass: slate with amber; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "dark-glass",
+        display: "Dark Glass",
+        description: "Zed Dark Glass, made for glass; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "nord-light",
+        display: "Nord Light",
+        description: "Zed Nord Light: pale arctic gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "catppuccin-latte",
+        display: "Catppuccin Latte",
+        description: "Zed Catppuccin Latte: pastels on cool white; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "rosepine-dawn",
+        display: "Rose Pine Dawn",
+        description: "Zed Rosé Pine Dawn: warm cream and rose; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "tokyo-night-light",
+        display: "Tokyo Night Light",
+        description: "Zed Tokyo Night Light: gray-blue paper; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "serendipity-morning",
+        display: "Serendipity Morning",
+        description: "Zed Serendipity Morning: pale lilac-gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "v0-light",
+        display: "V0 Light",
+        description: "Zed V0 Light: plain white, vivid accents; needs truecolor.",
     },
     EnumChoice {
         canonical: "terminal",
@@ -873,6 +966,86 @@ const CONCRETE_THEME_CHOICES: &[EnumChoice] = &[
         description: "Zed Kanso Pearl (borderless, no italics); needs truecolor.",
     },
     EnumChoice {
+        canonical: "nord",
+        display: "Nord",
+        description: "Zed Nord: arctic blue-gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "catppuccin-mocha",
+        display: "Catppuccin Mocha",
+        description: "Zed Catppuccin Mocha: soft pastels on dark mauve; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "nightfox",
+        display: "Nightfox",
+        description: "Zed Nightfox: deep blue with warm accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "terafox",
+        display: "Terafox",
+        description: "Zed Terafox: dark teal with orange accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "tokyo-night-dark",
+        display: "Tokyo Night Dark",
+        description: "Zed Tokyo Night Dark: near-black indigo; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "serendipity-sunset",
+        display: "Serendipity Sunset",
+        description: "Zed Serendipity Sunset: muted peach and rose on charcoal; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "vercel-dark",
+        display: "Vercel Dark",
+        description: "Zed Vercel Dark: pure black with vivid accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "0x96f",
+        display: "0x96f",
+        description: "Zed 0x96f: warm charcoal with candy accents; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "ayu-glass-mirage",
+        display: "Ayu Glass Mirage",
+        description: "Zed Ayu Mirage, made for glass: slate with amber; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "dark-glass",
+        display: "Dark Glass",
+        description: "Zed Dark Glass, made for glass; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "nord-light",
+        display: "Nord Light",
+        description: "Zed Nord Light: pale arctic gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "catppuccin-latte",
+        display: "Catppuccin Latte",
+        description: "Zed Catppuccin Latte: pastels on cool white; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "rosepine-dawn",
+        display: "Rose Pine Dawn",
+        description: "Zed Rosé Pine Dawn: warm cream and rose; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "tokyo-night-light",
+        display: "Tokyo Night Light",
+        description: "Zed Tokyo Night Light: gray-blue paper; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "serendipity-morning",
+        display: "Serendipity Morning",
+        description: "Zed Serendipity Morning: pale lilac-gray; needs truecolor.",
+    },
+    EnumChoice {
+        canonical: "v0-light",
+        display: "V0 Light",
+        description: "Zed V0 Light: plain white, vivid accents; needs truecolor.",
+    },
+    EnumChoice {
         canonical: "terminal",
         display: "Terminal",
         description: "Terminal's own background and text colors.",
@@ -990,6 +1163,32 @@ pub fn default_settings() -> Vec<SettingMeta> {
             },
             restart_required: true,
             hidden_in_minimal: false,
+            external_only: false,
+        },
+        SettingMeta {
+            key: "glass",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shared,
+            label: "Glass background",
+            description: "Leave the page background to your terminal, so its transparency or blur shows \
+                          through any theme. Popups, code blocks and message bands stay solid. \
+                          Also /glass.",
+            keywords: &[
+                "glass",
+                "transparent",
+                "transparency",
+                "translucent",
+                "blur",
+                "opacity",
+                "background",
+            ],
+            kind: SettingKind::Bool {
+                // `Option<bool>`: `None` is treated as `false`
+                default: ui_default.glass.unwrap_or(false),
+            },
+            restart_required: false,
+            // Minimal mode already draws on the terminal's own background.
+            hidden_in_minimal: true,
             external_only: false,
         },
         SettingMeta {
@@ -1729,6 +1928,25 @@ pub fn default_settings() -> Vec<SettingMeta> {
             kind: SettingKind::Enum {
                 default: "select",
                 choices: TOOL_CARD_CLICK_ACTION_CHOICES,
+                supports_preview: false,
+            },
+            restart_required: false,
+            hidden_in_minimal: true,
+            external_only: false,
+        },
+        SettingMeta {
+            key: "transcript_navigation",
+            category: SettingCategory::Appearance,
+            owner: SettingOwner::Shell,
+            label: "Transcript navigation",
+            description: "What the arrow keys move in the chat: one line at a time (default), or one whole block at a time.",
+            keywords: &[
+                "transcript", "chat", "scrollback", "navigation", "line", "lines", "block",
+                "blocks", "cursor", "copy", "select",
+            ],
+            kind: SettingKind::Enum {
+                default: "lines",
+                choices: TRANSCRIPT_NAVIGATION_CHOICES,
                 supports_preview: false,
             },
             restart_required: false,

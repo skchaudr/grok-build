@@ -250,7 +250,10 @@ impl AgentView {
                         let chains = snap
                             .selection()
                             .is_some_and(|row| row.insert_text.ends_with(' '));
-                        self.prompt.slash_commit_preview();
+                        // A chaining row picks nothing yet, so Esc must still restore the original.
+                        if !chains {
+                            self.prompt.slash_commit_preview();
+                        }
                         self.prompt.accept_slash_completion(&self.session.models);
                         if chains {
                             return InputOutcome::Changed;
@@ -460,6 +463,14 @@ impl AgentView {
 
             self.open_history_browse_at_newest();
             // Consumed even with empty history (Up on an empty composer has no cursor motion to fall back to).
+            return InputOutcome::Changed;
+        }
+
+        // Down on an empty prompt opens the running subagent, or a list of them.
+        if key!(Down).matches(key)
+            && self.down_is_free_in_prompt()
+            && self.reach_running_subagent()
+        {
             return InputOutcome::Changed;
         }
 

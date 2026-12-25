@@ -203,7 +203,13 @@ impl PendingParentAgentMessage {
         let queue_meta = crate::session::prompt_queue::QueueEntryMeta {
             id: self.prompt_id.clone(),
             version: 0,
-            owner: None,
+            owner: Some(
+                match origin.source {
+                    ActiveAgentMessageSource::Human => "You",
+                    ActiveAgentMessageSource::Agent => "Parent agent",
+                }
+                .to_owned(),
+            ),
             last_editor: None,
             kind: "parent_agent_message".to_owned(),
             text: SessionActor::queue_text_from_blocks(&prompt_blocks),

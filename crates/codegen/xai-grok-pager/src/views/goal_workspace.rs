@@ -489,7 +489,7 @@ pub fn render_goal_workspace(
         let tab_w = UnicodeWidthStr::width(title) as u16;
         state.tab_hits[idx] = Rect::new(tab_x, y, tab_w.min(x.saturating_add(width).saturating_sub(tab_x)), 1);
         let style = if state.tab == tab {
-            Style::default().fg(theme.bg_base).bg(theme.accent_plan).add_modifier(Modifier::BOLD)
+            Style::default().fg(theme.canvas()).bg(theme.accent_plan).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme.gray_bright)
         };

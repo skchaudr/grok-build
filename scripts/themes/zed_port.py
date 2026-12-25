@@ -5,6 +5,10 @@ Usage: zed_port.py <zed-extensions-installed-dir> <repo-root>
 The Zed JSON is not vendored; read it from an install, e.g.
 ~/Library/Application Support/Zed/extensions/installed (paths in PORTS are relative to it).
 Mapping is documented in docs/custom/THEMES.md; keep the two in sync.
+
+A Zed theme often reuses one colour for several jobs, or leaves a job out. `enrich` gives every repeated or
+missing job its own colour, made from the theme's other colours. `check` then stops the script, writing nothing,
+when a port breaks a contrast or distinctness rule.
 """
 import json
 import pathlib
@@ -39,6 +43,23 @@ PORTS = [
     ("dayfox", "dayfox", "nvim-nightfox/themes/nvim-nightfox.json", "Dayfox - opaque"),
     ("kanagawa-lotus", "kanagawa_lotus", "kanagawa-themes/themes/Kanagawa.json", "Kanagawa Lotus"),
     ("kanso-pearl", "kanso_pearl", "kanso/themes/kanso.json", "Kanso Pearl (Borderless + No italics)"),
+    # Batch 3 (2026-12-25): dark, then light. Blurred sources get an opaque base; see Port.__init__.
+    ("nord", "nord", "nord/themes/nord.json", "Nord Dark"),
+    ("catppuccin-mocha", "catppuccin_mocha", "catppuccin-blur/themes/catppuccin-blur.json", "Catppuccin Mocha (Blur)"),
+    ("nightfox", "nightfox", "nvim-nightfox/themes/nvim-nightfox.json", "Nightfox - opaque"),
+    ("terafox", "terafox", "nvim-nightfox/themes/nvim-nightfox.json", "Terafox - opaque"),
+    ("tokyo-night-dark", "tokyo_night_dark", "tokyo-night-dark/themes/tokyo-night-dark.json", "Tokyo Night Dark"),
+    ("serendipity-sunset", "serendipity_sunset", "serendipity/themes/serendipity.json", "Serendipity Sunset"),
+    ("vercel-dark", "vercel_dark", "vercel-theme/themes/vercel-theme.json", "Vercel Dark"),
+    ("0x96f", "x96f", "0x96f/themes/0x96f-theme.json", "0x96f Theme"),
+    ("ayu-glass-mirage", "ayu_glass_mirage", "ayu-themes-glass/themes/ayu-glass.json", "Ayu Glass Mirage"),
+    ("dark-glass", "dark_glass", "glass-theme/themes/glass.json", "Dark Glass"),
+    ("nord-light", "nord_light", "nord/themes/nord.json", "Nord Light"),
+    ("catppuccin-latte", "catppuccin_latte", "catppuccin-blur/themes/catppuccin-blur.json", "Catppuccin Latte (Blur)"),
+    ("rosepine-dawn", "rosepine_dawn", "rose-pine-theme/themes/rose-pine-dawn.json", "Rosé Pine Dawn"),
+    ("tokyo-night-light", "tokyo_night_light", "tokyo-night/themes/tokyo-night.json", "Tokyo Night Light"),
+    ("serendipity-morning", "serendipity_morning", "serendipity/themes/serendipity.json", "Serendipity Morning"),
+    ("v0-light", "v0_light", "v0-theme/themes/v0.json", "v0-light"),
 ]
 
 # Zed syntax key -> TextMate scopes. Later rows win ties (syntect: more specific selector wins).
@@ -109,6 +130,15 @@ def parse(hexstr):
     return r, g, b, a
 
 
+def is_hex(v):
+    """Some themes ship a key name or other junk where a colour belongs; those count as missing."""
+    return isinstance(v, str) and re.fullmatch(r"#?([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", v) is not None
+
+
+def visible(v):
+    return is_hex(v) and parse(v)[3] > 0
+
+
 def over(fg, bg):
     """Composite a possibly-translucent Zed color onto an opaque background."""
     r, g, b, a = parse(fg)
@@ -120,13 +150,42 @@ def mix(fg, bg, t):
     return tuple(round(c * t + d * (1 - t)) for c, d in zip(fg, bg))
 
 
+def shift(c, delta):
+    """Same step as shift_luminance in theme/pi/color.rs."""
+    return tuple(max(0, min(255, v + delta)) for v in c)
+
+
+def dist(a, b):
+    return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+
+
+def contrast(a, b):
+    """WCAG ratio, as in theme/tokyonight.rs."""
+    def lum(c):
+        r, g, b = (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in (x / 255 for x in c))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def lift(c, floor, bg, toward):
+    """Step `c` toward a stronger colour until it reaches `floor`:1 on `bg`."""
+    for i in range(21):
+        out = mix(toward, c, i / 20)
+        if contrast(out, bg) >= floor:
+            return out
+    return toward
+
+
 UI_FALLBACKS = {
     "text.muted": ("text.placeholder", "editor.line_number", "text"),
     "text.placeholder": ("text.muted", "editor.line_number", "text"),
     "text.accent": ("border.focused", "terminal.ansi.blue", "text"),
-    "info": ("text.accent", "terminal.ansi.blue"),
-    "error": ("terminal.ansi.red",),
-    "success": ("terminal.ansi.green",),
+    "info": ("text.accent", "terminal.ansi.blue", "border.focused"),
+    "error": ("terminal.ansi.red", "deleted"),
+    "success": ("terminal.ansi.green", "created"),
+    "terminal.ansi.cyan": ("terminal.ansi.bright_cyan", "syntax:tag"),
+    "terminal.ansi.magenta": ("terminal.ansi.bright_magenta", "syntax:variable.special"),
     "warning": ("terminal.ansi.yellow",),
     "created": ("terminal.ansi.green", "success"),
     "deleted": ("terminal.ansi.red", "error"),
@@ -150,6 +209,7 @@ SYNTAX_FALLBACKS = {
     "type": ("constructor", "keyword"),
     "boolean": ("constant", "number"),
     "constant": ("boolean", "number"),
+    "function": ("title", "tag"),
 }
 
 
@@ -157,42 +217,47 @@ class Port:
     def __init__(self, style):
         self.s = style
         self.syn = style.get("syntax", {})
-        self.base = parse(style["editor.background"])[:3]
+        # A blurred theme clears the editor background and tints the window instead. Take whichever is painted and drop
+        # its alpha: the base stays opaque here, and see-through belongs to `[ui] glass`.
+        painted = style["editor.background"] if visible(style["editor.background"]) else style["background"]
+        self.base = parse(painted)[:3]
 
     def ui(self, *keys):
         """First key with a visible (alpha > 0) value, composited over the editor bg."""
         # Sparse themes omit keys the richer ones define; UI_FALLBACKS supplies near-equivalents last
         for k in keys + tuple(a for k in keys for a in UI_FALLBACKS.get(k, ())):
-            v = self.s.get(k)
-            if v and parse(v)[3] > 0:
+            v = (self.syn.get(k[7:]) or {}).get("color") if k.startswith("syntax:") else self.s.get(k)
+            if visible(v):
                 return over(v, self.base)
         raise KeyError(keys)
+
+    def player(self, key, *fallback):
+        """`players[0]` colour; themes without one use the first visible UI key given."""
+        v = (self.s.get("players") or [{}])[0].get(key)
+        return over(v, self.base) if visible(v) else self.ui(*fallback)
 
     def syntax(self, *keys):
         for k in keys + tuple(a for k in keys for a in SYNTAX_FALLBACKS.get(k, ())):
             v = (self.syn.get(k) or {}).get("color")
-            if v:
+            if visible(v):
                 return over(v, self.base)
         raise KeyError(keys)
 
     def first_distinct(self, *keys):
         for k in keys:
             v = self.s.get(k)
-            if v and parse(v)[3] > 0 and over(v, self.base) != self.base:
+            if visible(v) and over(v, self.base) != self.base:
                 return over(v, self.base)
-        raise KeyError(keys)
+        return self.base  # nothing painted: enrich derives one
 
     def colors(self):
         p, s = self, self.ui
-        selection = over(self.s["players"][0]["selection"], self.base)
+        selection = self.player("selection", "element.selected", "text.accent")
         deleted, created = s("deleted"), s("created")
         def band(key):
-            try:
-                return self.first_distinct(key)
-            except KeyError:
-                return None
+            return self.first_distinct(key)
         del_bg, ins_bg = band("deleted.background"), band("created.background")
-        if del_bg is None or ins_bg is None or del_bg == ins_bg or self.base in (del_bg, ins_bg):
+        if del_bg == ins_bg or self.base in (del_bg, ins_bg):
             # Zed themes that share one band colour (or lack it) get 22% tints of each fg instead.
             del_bg = mix(deleted, self.base, 0.22)
             ins_bg = mix(created, self.base, 0.22)
@@ -204,7 +269,7 @@ class Port:
             "bg_dark": code_bg,
             "bg_highlight": s("element.selected", "ghost_element.selected"),
             "bg_hover": s("element.hover", "ghost_element.hover"),
-            "bg_terminal": s("terminal.background", "editor.background"),
+            "bg_terminal": p.first_distinct("terminal.background"),
             "accent_user": s("editor.foreground", "text"),
             "accent_assistant": p.syntax("keyword"),
             "accent_thinking": p.syntax("keyword"),
@@ -233,7 +298,7 @@ class Port:
             "prompt_border": s("border", "element.hover"),
             "prompt_border_active": s("border.focused", "element.selected"),
             "accent_model": p.syntax("type"),
-            "scrollbar_bg": s("scrollbar.track.background", "editor.background"),
+            "scrollbar_bg": p.first_distinct("scrollbar.track.background"),
             "scrollbar_fg": s("scrollbar.thumb.background"),
             "diff_delete_bg": del_bg,
             "diff_delete_fg": deleted,
@@ -284,7 +349,8 @@ FIELD_ORDER = [
 ]
 
 
-# Hand-picked blockquote colours (md_quote), one per ported theme: distinct from body, code, link and muted text.
+# Hand-picked blockquote colours (md_quote): distinct from body, code, link and muted text.
+# A theme without a row gets one picked from its own accents by the same rule.
 MD_QUOTE = {
     "kanso_mist": (220, 165, 97), "kanagawa_wave": (210, 126, 153), "kanagawa": (220, 165, 97),
     "jetbrains_islands_dark": (207, 142, 109), "night_owl": (199, 146, 234), "one_dark_pro": (198, 120, 221),
@@ -305,15 +371,264 @@ BG_VISUAL_OVERRIDE = {"kanso_mist": (24, 25, 30), "one_dark_pro": (60, 67, 80), 
     "kanagawa_lotus": (192, 208, 156)}
 
 
-def rust_fn(fn, name, port):
-    colors, mods = port.colors(), port.heading_mods()
-    colors["md_quote"] = MD_QUOTE[fn]
-    # Thin keyboard-focus outlines need more contrast than selection fills.
-    focus_borders = {"kanagawa_lotus": (67, 42, 98), "monosami_ink_light": (54, 50, 41)}
-    if fn in focus_borders:
-        colors["selection_border"] = focus_borders[fn]
+# Thin keyboard-focus outlines need more contrast than selection fills.
+FOCUS_BORDERS = {"kanagawa_lotus": (67, 42, 98), "monosami_ink_light": (54, 50, 41)}
+
+# Contrast floors (WCAG ratio on bg_base).
+FLOOR_BODY = 4.5  # body text, and body text on every surface it is drawn over
+FLOOR_ACCENT = 3.0  # accents, headings, code, links, secondary text
+FLOOR_DIM = 2.0  # the dimmest grey, line numbers, the focused prompt outline
+SELECTION_STEP = 1.25  # bg_visual against bg_base and bg_light
+QUOTE_GAP = 60.0  # md_quote against body, code, link and muted text (RGB distance)
+
+SAME = 4.0  # RGB distance at or below which two colours count as one
+
+# Jobs that must not share a colour. Order is priority: the first job keeps the source colour, later repeats get a new one.
+SURFACES = ["bg_light", "bg_highlight", "bg_hover", "bg_dark", "md_code_bg", "paste_bg", "bg_terminal", "scrollbar_bg"]
+GREYS = ["text_primary", "text_secondary", "gray_bright", "gray", "gray_dim"]
+ACCENTS = ["accent_assistant", "accent_error", "accent_success", "warning", "accent_model", "accent_system", "running",
+           "accent_verify", "path", "fuzzy_accent", "command", "accent_plan", "accent_remember", "accent_running",
+           "accent_skill", "accent_user", "accent_thinking", "accent_tool"]
+HEADINGS = [f"md_heading_h{i}" for i in range(1, 7)]
+MARKDOWN = ["md_code", "link_fg", "md_muted", "md_task_checked", "md_task_unchecked"]
+BORDERS = ["prompt_border_active", "selection_border", "prompt_border", "hover_border"]
+DISTINCT = [["bg_base", "bg_visual"] + SURFACES, GREYS, ACCENTS, HEADINGS, ["md_text", "md_quote"] + MARKDOWN,
+            BORDERS, ["diff_equal_fg", "diff_gutter_fg"], ["bg_base", "diff_delete_bg", "diff_insert_bg"],
+            ["paste_fg", "paste_dim"], ["scrollbar_bg", "scrollbar_fg"]]
+
+# Where a repeated accent or heading looks first: other source tokens of the theme that suit the job.
+ALTERNATES = {
+    "accent_model": ["constructor", "property"],
+    "accent_system": ["terminal.ansi.blue", "function"],
+    "running": ["terminal.ansi.bright_cyan", "operator"],
+    "accent_verify": ["terminal.ansi.bright_magenta", "number"],
+    "path": ["number", "attribute"],
+    "fuzzy_accent": ["text.accent", "function", "link_uri"],
+    "command": ["terminal.ansi.bright_yellow", "function"],
+    "accent_plan": ["terminal.ansi.yellow", "terminal.ansi.bright_yellow"],
+    "accent_remember": ["terminal.ansi.green", "terminal.ansi.bright_green", "string"],
+    "accent_running": ["operator", "terminal.ansi.bright_blue"],
+    "accent_skill": ["attribute", "string.special", "string.escape"],
+    "accent_user": ["function", "text.accent", "tag"],
+    "md_heading_h2": ["function", "keyword"],
+    "md_heading_h3": ["type", "number", "constant"],
+    "md_heading_h4": ["string", "property", "tag"],
+    "md_code": ["string", "string.special", "constant"],
+    "link_fg": ["link_uri", "function", "tag"],
+}
+
+# (partner job, share of the partner) blends tried before the general search; the first four are map.rs's own.
+BLENDS = {
+    "accent_remember": [("accent_assistant", 0.4)],
+    "md_heading_h2": [("accent_assistant", 0.35), ("accent_system", 0.35)],
+    "md_heading_h3": [("warning", 0.4)],
+    "gray_bright": [("text_primary", 0.45)],
+    "accent_thinking": [("gray", 0.5), ("gray", 0.35)],
+    "accent_running": [("running", 0.4), ("accent_system", 0.4)],
+    "accent_plan": [("path", 0.4), ("accent_error", 0.25)],
+    "accent_tool": [("accent_system", 0.3)],
+    "accent_user": [("fuzzy_accent", 0.5)],
+}
+
+
+def far(c, taken, gap):
+    return all(dist(c, t) >= gap for t in taken)
+
+
+def repeats(c, fields, taken=()):
+    """Fields whose colour an earlier field, or `taken`, already has."""
+    seen, out = list(taken), []
+    for f in fields:
+        if far(c[f], seen, SAME + 0.01):
+            seen.append(c[f])
+        else:
+            out.append(f)
+    return out, seen
+
+
+def pick(options, taken, gaps, ok, what):
+    """First option far enough from `taken` that passes `ok`; the gap relaxes only when nothing fits."""
+    options = list(options)
+    for gap in gaps:
+        for o in options:
+            if ok(o) and far(o, taken, gap):
+                return o
+    raise SystemExit(f"zed_port: no distinct readable colour left for {what}")
+
+
+def token(port, key):
+    """A colour the theme itself defines, or None; no fallback chains."""
+    v = (port.syn.get(key) or {}).get("color") if key in port.syn else port.s.get(key)
+    return over(v, port.base) if visible(v) else None
+
+
+def enrich(fn, port):
+    c = port.colors()
+    base = c["bg_base"]
+    dark = contrast(base, (255, 255, 255)) > contrast(base, (0, 0, 0))
+    ink = (255, 255, 255) if dark else (0, 0, 0)
+    up = 1 if dark else -1
+    if fn in FOCUS_BORDERS:
+        c["selection_border"] = FOCUS_BORDERS[fn]
+
+    # Text first: everything else is judged against it.
+    for f in ("text_primary", "text_secondary", "md_text"):
+        c[f] = lift(c[f], FLOOR_BODY, base, ink)
+    text = c["text_primary"]
+
+    def readable(floor):
+        return lambda o: contrast(o, base) >= floor
+
+    def holds_text(o):
+        return min(contrast(text, o), contrast(c["md_text"], o)) >= FLOOR_BODY
+
+    # Surfaces. A fill too strong for body text steps back toward the page.
+    for f in SURFACES[:-1] + ["diff_delete_bg", "diff_insert_bg"]:
+        c[f] = next(o for o in (mix(c[f], base, 1 - i / 20) for i in range(21)) if holds_text(o))
+    todo, taken = repeats(c, SURFACES, [base])
     if fn in BG_VISUAL_OVERRIDE:
-        colors["bg_visual"] = BG_VISUAL_OVERRIDE[fn]
+        c["bg_visual"] = BG_VISUAL_OVERRIDE[fn]
+    else:
+        # Selection must stand off the page and the message band, and carry body text.
+        # Try the source fill, then stronger and weaker tints of it, the accent and the ink.
+        # A message band that leaves no room for all three steps back toward the page.
+        sel = (port.s.get("players") or [{}])[0].get("selection")
+        hues = ([parse(sel)[:3]] if visible(sel) else []) + [c["fuzzy_accent"], c["accent_assistant"], ink]
+        fills = [c["bg_visual"]] + [mix(hue, base, t / 100) for hue in hues for t in range(16, 80, 3)]
+        band = c["bg_light"]
+        for t in (1, 0.85, 0.7, 0.55, 0.4):
+            c["bg_light"] = mix(band, base, t)
+            fit = [o for o in fills if holds_text(o) and min(contrast(o, base), contrast(o, c["bg_light"])) >= SELECTION_STEP]
+            if fit:
+                break
+        c["bg_visual"] = pick(fit, taken, (SAME + 0.01,), holds_text, f"{fn}.bg_visual")
+        taken.append(c["bg_light"])
+    taken.append(c["bg_visual"])
+    for f in todo:
+        src = c[f]
+        steps = [tuple(max(0, min(255, round(b + (v - b) * t))) for v, b in zip(src, base)) for t in (0.5, 0.7, 0.35, 0.85, 1.2, 1.4)]
+        # map.rs lifts surfaces off the canvas by 10 and 18; the rest fill the gaps between and beyond.
+        steps += [shift(base, up * k) for k in (10, 18, 5, 14, 22, 26, 30, 34, 38, -5, -8, -12)]
+        c[f] = pick(steps, taken, (7, 5), lambda o, f=f: holds_text(o) and (
+            f != "bg_light" or contrast(o, c["bg_visual"]) >= SELECTION_STEP), f"{fn}.{f}")
+        taken.append(c[f])
+
+    # Greys: readable, one step each, strongest first.
+    c["gray_bright"], c["gray"] = (lift(c[f], FLOOR_ACCENT, base, text) for f in ("gray_bright", "gray"))
+    c["gray_dim"] = lift(c["gray_dim"], FLOOR_DIM, base, text)
+    if contrast(c["gray_bright"], base) >= contrast(text, base):
+        c["gray_bright"] = text  # stronger than body text is no grey: counts as a repeat
+    todo, taken = repeats(c, GREYS)
+    for f in todo:
+        share, floor = {"text_secondary": (0.88, FLOOR_BODY), "gray_bright": (0.74, FLOOR_ACCENT),
+                        "gray": (0.6, FLOOR_ACCENT), "gray_dim": (0.46, FLOOR_DIM)}[f]
+        c[f] = pick([mix(text, base, share + d / 100) for d in (0, -4, 4, -8, 8, -12, 12, -16, -20, -24)],
+                    taken, (14, 9, 6), readable(floor), f"{fn}.{f}")
+        taken.append(c[f])
+    c["gray_bright"], c["gray"], c["gray_dim"] = sorted(
+        (c["gray_bright"], c["gray"], c["gray_dim"]), key=lambda o: contrast(o, base), reverse=True)
+
+    def spread(fields, taken, gaps):
+        """Lift each field to the accent floor, then give repeats another token of the theme or a blend."""
+        for f in fields:
+            c[f] = lift(c[f], FLOOR_ACCENT, base, text)
+        todo, taken = repeats(c, fields, taken)
+        for f in todo:
+            options = [lift(o, FLOOR_ACCENT, base, text) for k in ALTERNATES.get(f, ()) if (o := token(port, k))]
+            options += [mix(c[p], c[f], t) for p, t in BLENDS.get(f, ())]
+            partners = [text, c["gray"], ink] + [c[p] for p in ACCENTS if p != f]
+            options += [mix(p, c[f], t) for t in (0.3, 0.45, 0.6, 0.2, 0.75) for p in partners]
+            c[f] = pick(options, taken, gaps, readable(FLOOR_ACCENT), f"{fn}.{f}")
+            taken.append(c[f])
+
+    quote = MD_QUOTE.get(fn)
+    spread(ACCENTS, [c["text_primary"], c["text_secondary"], c["gray_bright"]], (24, 16, 10, 7))
+    spread(HEADINGS, [], (24, 16, 10, 7))
+    away = [quote] if quote else []
+
+    # Markdown: a repeat keeps clear of the blockquote colour as well.
+    for f in MARKDOWN:
+        c[f] = lift(c[f], FLOOR_ACCENT, base, text)
+    todo, taken = repeats(c, MARKDOWN, [c["md_text"]])
+    clear = lambda o: contrast(o, base) >= FLOOR_ACCENT and far(o, away, QUOTE_GAP)
+    for f in todo:
+        options = [lift(o, FLOOR_ACCENT, base, text) for k in ALTERNATES.get(f, ()) if (o := token(port, k))]
+        options += [mix(p, c[f], t) for t in (0.3, 0.45, 0.6, 0.2) for p in (c["accent_system"], text, c["gray"], c["accent_assistant"], ink)]
+        c[f] = pick(options, taken, (24, 16, 10, 7), clear, f"{fn}.{f}")
+        taken.append(c[f])
+    if quote is None:
+        # No hand-picked quote: the theme's own warm and accent colours first, darkened or lightened until they read.
+        hues = [c[f] for f in ("path", "warning", "accent_plan", "accent_verify", "accent_error", "accent_model", "running", "accent_assistant")]
+        clear_of = [c[f] for f in ("md_text", "md_code", "link_fg", "md_muted")]
+        quote = pick([lift(mix(k, h, t), FLOOR_BODY, base, k) for t in (0, 0.15, 0.3) for k in (text, ink) for h in hues], clear_of, (QUOTE_GAP,),
+                     lambda o: contrast(o, base) >= FLOOR_BODY and far(o, [c["md_task_checked"], c["md_task_unchecked"]], SAME + 0.01),
+                     f"{fn}.md_quote")
+    c["md_quote"] = quote
+
+    # Diff text, paste text.
+    c["diff_equal_fg"] = lift(c["diff_equal_fg"], FLOOR_ACCENT, base, text)
+    c["diff_gutter_fg"] = lift(c["diff_gutter_fg"], FLOOR_DIM, base, text)
+    if dist(c["diff_equal_fg"], c["diff_gutter_fg"]) <= SAME:
+        c["diff_gutter_fg"] = pick([mix(c["diff_equal_fg"], base, t / 100) for t in (75, 85, 65, 90, 125)] + [mix(text, c["diff_equal_fg"], 0.2)],
+                                   [c["diff_equal_fg"]], (12, 8), readable(FLOOR_DIM), f"{fn}.diff_gutter_fg")
+    for f, bg in (("diff_delete_fg", "diff_delete_bg"), ("diff_insert_fg", "diff_insert_bg")):
+        c[f] = lift(c[f], FLOOR_ACCENT, c[bg], ink)
+    c["paste_fg"] = lift(c["gray_bright"], FLOOR_ACCENT, c["paste_bg"], ink)
+    c["paste_dim"] = lift(c["gray_dim"], FLOOR_DIM, c["paste_bg"], ink)
+
+    # Borders. Fainter than SAME against the page counts as missing.
+    c["prompt_border_active"] = lift(c["prompt_border_active"], FLOOR_DIM, base, c["fuzzy_accent"])
+    todo, taken = repeats(c, BORDERS, [base])
+    for f in todo:
+        floor = FLOOR_DIM if f == "prompt_border_active" else 1.15
+        tints = {"prompt_border_active": (c["fuzzy_accent"], 70), "selection_border": (c["accent_assistant"], 55),
+                 "prompt_border": (c["gray"], 45), "hover_border": (c["gray"], 28)}[f]
+        c[f] = pick([mix(tints[0], base, (tints[1] + d) / 100) for d in (0, 8, -8, 16, -16, 24, 30)],
+                    taken, (12, 8, 5), readable(floor), f"{fn}.{f}")
+        taken.append(c[f])
+    if contrast(c["scrollbar_fg"], c["scrollbar_bg"]) < 1.3:
+        c["scrollbar_fg"] = lift(c["scrollbar_fg"], 1.3, c["scrollbar_bg"], c["gray"])
+    return c
+
+
+def check(fn, c):
+    """Every rule a port must keep. Returns the broken ones."""
+    base, bad = c["bg_base"], []
+
+    def at_least(a, b, floor):
+        r = contrast(c[a], c[b])
+        if r < floor:
+            bad.append(f"{fn}: {a} on {b} is {r:.2f}:1, needs {floor}:1")
+
+    for f in ("text_primary", "text_secondary", "md_text", "md_quote"):
+        at_least(f, "bg_base", FLOOR_BODY)
+    for bg in SURFACES[:-1] + ["bg_visual", "diff_delete_bg", "diff_insert_bg"]:
+        at_least("text_primary", bg, FLOOR_BODY)
+    for f in ["gray_bright", "gray", "diff_equal_fg"] + ACCENTS + HEADINGS + MARKDOWN:
+        at_least(f, "bg_base", FLOOR_ACCENT)
+    for f in ("gray_dim", "diff_gutter_fg", "prompt_border_active"):
+        at_least(f, "bg_base", FLOOR_DIM)
+    for f in ("bg_base", "bg_light"):
+        at_least("bg_visual", f, SELECTION_STEP)
+    at_least("diff_delete_fg", "diff_delete_bg", FLOOR_ACCENT)
+    at_least("diff_insert_fg", "diff_insert_bg", FLOOR_ACCENT)
+    at_least("paste_fg", "paste_bg", FLOOR_ACCENT)
+    at_least("paste_dim", "paste_bg", FLOOR_DIM)
+    if fn in FOCUS_BORDERS:
+        at_least("selection_border", "bg_base", FLOOR_ACCENT)
+    for f in ("md_text", "md_code", "link_fg", "md_muted"):
+        if dist(c["md_quote"], c[f]) < QUOTE_GAP:
+            bad.append(f"{fn}: md_quote is {dist(c['md_quote'], c[f]):.0f} from {f}, needs {QUOTE_GAP:.0f}")
+    for group in DISTINCT:
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if dist(c[a], c[b]) <= SAME:
+                    bad.append(f"{fn}: {a} and {b} are the same colour")
+    return bad
+
+
+def rust_fn(fn, name, port, colors):
+    mods = port.heading_mods()
     lines = [f"    /// {name} (Zed), ported by scripts/themes/zed_port.py.",
              f"    pub const fn {fn}() -> Self {{", "        Self {"]
     for f in FIELD_ORDER:
@@ -330,8 +645,7 @@ def hexc(c):
     return "#%02x%02x%02x" % c
 
 
-def tmtheme(name, port):
-    s = port.s
+def tmtheme(name, port, colors):
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
            '<plist version="1.0">', "<dict>",
@@ -350,16 +664,16 @@ def tmtheme(name, port):
 
     entry(None, None, {
         "background": hexc(port.base),
-        "caret": hexc(over(s["players"][0]["cursor"], port.base)),
+        "caret": hexc(port.player("cursor", "editor.foreground")),
         "foreground": hexc(port.ui("editor.foreground", "text")),
-        "lineHighlight": hexc(port.first_distinct("editor.active_line.background", "element.hover")),
-        "selection": hexc(over(s["players"][0]["selection"], port.base)),
+        "lineHighlight": hexc(colors["bg_light"]),
+        "selection": hexc(colors["bg_visual"]),
     })
     for key, scope in SYNTAX_SCOPES:
         tok = port.syn.get(key) or {}
-        if not tok.get("color"):
+        if not visible(tok.get("color")):
             continue
-        settings = {"foreground": hexc(over(tok["color"], port.base))}
+        settings = {"foreground": hexc(lift(over(tok["color"], port.base), FLOOR_ACCENT, port.base, colors["text_primary"]))}
         style = []
         if (tok.get("font_weight") or 400) >= 700:
             style.append("bold")
@@ -371,7 +685,7 @@ def tmtheme(name, port):
                               ("deleted", "markup.deleted", "deleted"),
                               ("changed", "markup.changed", "modified"),
                               ("invalid", "invalid, invalid.illegal", "error")]:
-        entry(label, scope, {"foreground": hexc(port.ui(key))})
+        entry(label, scope, {"foreground": hexc(lift(port.ui(key), FLOOR_ACCENT, port.base, colors["text_primary"]))})
     out += ["\t</array>", "</dict>", "</plist>", ""]
     return "\n".join(out)
 
@@ -379,13 +693,19 @@ def tmtheme(name, port):
 def main():
     src, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     render = root / "crates/codegen/xai-grok-pager-render"
-    fns = []
+    fns, syntax, broken = [], {}, []
     for slug, fn, file, name in PORTS:
         themes = load(src / file)["themes"]
         theme = next(t for t in themes if t["name"] == name)
         port = Port(theme["style"])
-        fns.append(rust_fn(fn, name, port))
-        (render / "assets" / f"{slug}.tmTheme").write_text(tmtheme(name, port))
+        colors = enrich(fn, port)
+        broken += check(fn, colors)
+        fns.append(rust_fn(fn, name, port, colors))
+        syntax[slug] = tmtheme(name, port, colors)
+    if broken:
+        raise SystemExit("zed_port: nothing written, rules broken:\n  " + "\n  ".join(broken))
+    for slug, text in syntax.items():
+        (render / "assets" / f"{slug}.tmTheme").write_text(text)
     body = "\n\n".join(fns)
     rs_text = (
         "//! Faithful ports of Zed themes. Generated by `scripts/themes/zed_port.py`; edit the script, not this file.\n"

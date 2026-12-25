@@ -13,69 +13,69 @@ impl Theme {
     /// Kanso Mist (Borderless + No italics) (Zed), ported by scripts/themes/zed_port.py.
     pub const fn kanso_mist() -> Self {
         Self {
-            bg_base: rgb(47, 48, 54),              // #2f3036
-            bg_light: rgb(67, 70, 78),             // #43464e
-            bg_dark: rgb(67, 70, 78),              // #43464e
-            bg_highlight: rgb(67, 70, 78),         // #43464e
-            bg_hover: rgb(67, 70, 78),             // #43464e
-            bg_terminal: rgb(47, 48, 54),          // #2f3036
-            accent_user: rgb(197, 201, 199),       // #c5c9c7
-            accent_assistant: rgb(137, 146, 167),  // #8992a7
-            accent_thinking: rgb(137, 146, 167),   // #8992a7
-            accent_tool: rgb(117, 121, 127),       // #75797f
-            accent_system: rgb(148, 159, 181),     // #949fb5
-            accent_error: rgb(196, 116, 110),      // #c4746e
-            accent_success: rgb(135, 169, 135),    // #87a987
-            accent_running: rgb(137, 146, 167),    // #8992a7
-            accent_skill: rgb(148, 159, 181),      // #949fb5
-            text_primary: rgb(197, 201, 199),      // #c5c9c7
-            text_secondary: rgb(197, 201, 199),    // #c5c9c7
-            gray_dim: rgb(117, 121, 127),          // #75797f
-            gray: rgb(117, 121, 127),              // #75797f
-            gray_bright: rgb(117, 121, 127),       // #75797f
-            command: rgb(196, 178, 138),           // #c4b28a
-            path: rgb(182, 146, 123),              // #b6927b
-            running: rgb(142, 164, 162),           // #8ea4a2
-            warning: rgb(196, 178, 138),           // #c4b28a
-            fuzzy_accent: rgb(196, 116, 110),      // #c4746e
-            accent_plan: rgb(220, 165, 97),        // #dca561
-            accent_verify: rgb(162, 146, 163),     // #a292a3
-            accent_remember: rgb(135, 169, 135),   // #87a987
-            selection_border: rgb(67, 70, 78),     // #43464e
-            hover_border: rgb(67, 70, 78),         // #43464e
-            prompt_border: rgb(67, 70, 78),        // #43464e
-            prompt_border_active: rgb(67, 70, 78), // #43464e
-            accent_model: rgb(142, 164, 162),      // #8ea4a2
-            scrollbar_bg: rgb(47, 48, 54),         // #2f3036
-            scrollbar_fg: rgb(61, 63, 69),         // #3d3f45
-            diff_delete_bg: rgb(80, 52, 57),       // #503439
-            diff_delete_fg: rgb(195, 64, 67),      // #c34043
-            diff_insert_bg: rgb(66, 75, 72),       // #424b48
-            diff_insert_fg: rgb(135, 169, 135),    // #87a987
-            diff_equal_fg: rgb(117, 121, 127),     // #75797f
-            diff_gutter_fg: rgb(117, 121, 127),    // #75797f
-            bg_visual: rgb(24, 25, 30),            // #18191e
-            paste_bg: rgb(67, 70, 78),             // #43464e
-            paste_fg: rgb(117, 121, 127),          // #75797f
-            paste_dim: rgb(117, 121, 127),         // #75797f
-            md_heading_h1: rgb(197, 201, 199),     // #c5c9c7
+            bg_base: rgb(47, 48, 54),               // #2f3036
+            bg_light: rgb(67, 70, 78),              // #43464e
+            bg_dark: rgb(71, 74, 83),               // #474a53
+            bg_highlight: rgb(57, 59, 66),          // #393b42
+            bg_hover: rgb(61, 63, 71),              // #3d3f47
+            bg_terminal: rgb(42, 43, 49),           // #2a2b31
+            accent_user: rgb(184, 159, 157),        // #b89f9d
+            accent_assistant: rgb(137, 146, 167),   // #8992a7
+            accent_thinking: rgb(164, 132, 141),    // #a4848d
+            accent_tool: rgb(117, 121, 127),        // #75797f
+            accent_system: rgb(148, 159, 181),      // #949fb5
+            accent_error: rgb(196, 116, 110),       // #c4746e
+            accent_success: rgb(135, 169, 135),     // #87a987
+            accent_running: rgb(127, 180, 202),     // #7fb4ca
+            accent_skill: rgb(212, 217, 225),       // #d4d9e1
+            text_primary: rgb(197, 201, 199),       // #c5c9c7
+            text_secondary: rgb(179, 183, 182),     // #b3b7b6
+            gray_dim: rgb(110, 112, 115),           // #6e7073
+            gray: rgb(117, 121, 127),               // #75797f
+            gray_bright: rgb(137, 140, 141),        // #898c8d
+            command: rgb(214, 201, 173),            // #d6c9ad
+            path: rgb(182, 146, 123),               // #b6927b
+            running: rgb(165, 164, 142),            // #a5a48e
+            warning: rgb(196, 178, 138),            // #c4b28a
+            fuzzy_accent: rgb(172, 117, 115),       // #ac7573
+            accent_plan: rgb(220, 165, 97),         // #dca561
+            accent_verify: rgb(162, 146, 163),      // #a292a3
+            accent_remember: rgb(163, 183, 164),    // #a3b7a4
+            selection_border: rgb(67, 70, 78),      // #43464e
+            hover_border: rgb(61, 63, 69),          // #3d3f45
+            prompt_border: rgb(78, 81, 87),         // #4e5157
+            prompt_border_active: rgb(109, 89, 93), // #6d595d
+            accent_model: rgb(142, 164, 162),       // #8ea4a2
+            scrollbar_bg: rgb(35, 36, 42),          // #23242a
+            scrollbar_fg: rgb(61, 63, 69),          // #3d3f45
+            diff_delete_bg: rgb(80, 52, 57),        // #503439
+            diff_delete_fg: rgb(207, 102, 105),     // #cf6669
+            diff_insert_bg: rgb(66, 75, 72),        // #424b48
+            diff_insert_fg: rgb(135, 169, 135),     // #87a987
+            diff_equal_fg: rgb(117, 121, 127),      // #75797f
+            diff_gutter_fg: rgb(100, 103, 109),     // #64676d
+            bg_visual: rgb(24, 25, 30),             // #18191e
+            paste_bg: rgb(52, 53, 59),              // #34353b
+            paste_fg: rgb(137, 140, 141),           // #898c8d
+            paste_dim: rgb(110, 112, 115),          // #6e7073
+            md_heading_h1: rgb(197, 201, 199),      // #c5c9c7
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h2: rgb(139, 164, 176), // #8ba4b0
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h3: rgb(162, 146, 163), // #a292a3
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h4: rgb(138, 154, 123), // #8a9a7b
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(117, 121, 127), // #75797f
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(117, 121, 127), // #75797f
+            md_heading_h6: rgb(141, 145, 149), // #8d9195
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(197, 201, 199),           // #c5c9c7
+            md_code: rgb(173, 177, 177),           // #adb1b1
             md_task_checked: rgb(135, 169, 135),   // #87a987
-            md_task_unchecked: rgb(117, 121, 127), // #75797f
+            md_task_unchecked: rgb(131, 138, 151), // #838a97
             md_muted: rgb(117, 121, 127),          // #75797f
             md_quote: rgb(220, 165, 97),           // #dca561
-            md_code_bg: rgb(67, 70, 78),           // #43464e
+            md_code_bg: rgb(75, 79, 88),           // #4b4f58
             md_text: rgb(197, 201, 199),           // #c5c9c7
             link_fg: rgb(158, 155, 147),           // #9e9b93
         }
@@ -89,64 +89,64 @@ impl Theme {
             bg_dark: rgb(24, 24, 32),                 // #181820
             bg_highlight: rgb(38, 38, 49),            // #262631
             bg_hover: rgb(45, 45, 59),                // #2d2d3b
-            bg_terminal: rgb(31, 31, 40),             // #1f1f28
-            accent_user: rgb(220, 215, 186),          // #dcd7ba
+            bg_terminal: rgb(69, 69, 78),             // #45454e
+            accent_user: rgb(188, 193, 194),          // #bcc1c2
             accent_assistant: rgb(149, 127, 184),     // #957fb8
-            accent_thinking: rgb(149, 127, 184),      // #957fb8
+            accent_thinking: rgb(132, 120, 144),      // #847890
             accent_tool: rgb(114, 113, 105),          // #727169
             accent_system: rgb(126, 156, 216),        // #7e9cd8
             accent_error: rgb(232, 36, 36),           // #e82424
             accent_success: rgb(118, 148, 106),       // #76946a
-            accent_running: rgb(149, 127, 184),       // #957fb8
-            accent_skill: rgb(126, 156, 216),         // #7e9cd8
+            accent_running: rgb(192, 163, 110),       // #c0a36e
+            accent_skill: rgb(228, 104, 118),         // #e46876
             text_primary: rgb(220, 215, 186),         // #dcd7ba
-            text_secondary: rgb(220, 215, 186),       // #dcd7ba
+            text_secondary: rgb(197, 193, 168),       // #c5c1a8
             gray_dim: rgb(79, 79, 102),               // #4f4f66
             gray: rgb(114, 113, 105),                 // #727169
-            gray_bright: rgb(114, 113, 105),          // #727169
+            gray_bright: rgb(144, 141, 128),          // #908d80
             command: rgb(220, 165, 97),               // #dca561
-            path: rgb(255, 158, 59),                  // #ff9e3b
-            running: rgb(106, 149, 137),              // #6a9589
+            path: rgb(244, 175, 97),                  // #f4af61
+            running: rgb(122, 168, 159),              // #7aa89f
             warning: rgb(255, 158, 59),               // #ff9e3b
             fuzzy_accent: rgb(156, 171, 202),         // #9cabca
-            accent_plan: rgb(220, 165, 97),           // #dca561
-            accent_verify: rgb(149, 127, 184),        // #957fb8
-            accent_remember: rgb(118, 148, 106),      // #76946a
+            accent_plan: rgb(230, 195, 132),          // #e6c384
+            accent_verify: rgb(210, 126, 153),        // #d27e99
+            accent_remember: rgb(152, 187, 108),      // #98bb6c
             selection_border: rgb(156, 171, 202),     // #9cabca
-            hover_border: rgb(156, 171, 202),         // #9cabca
+            hover_border: rgb(54, 54, 58),            // #36363a
             prompt_border: rgb(42, 42, 55),           // #2a2a37
             prompt_border_active: rgb(126, 156, 216), // #7e9cd8
             accent_model: rgb(106, 149, 137),         // #6a9589
-            scrollbar_bg: rgb(31, 31, 40),            // #1f1f28
+            scrollbar_bg: rgb(19, 19, 28),            // #13131c
             scrollbar_fg: rgb(56, 59, 72),            // #383b48
             diff_delete_bg: rgb(67, 38, 46),          // #43262e
-            diff_delete_fg: rgb(195, 64, 67),         // #c34043
+            diff_delete_fg: rgb(201, 83, 86),         // #c95356
             diff_insert_bg: rgb(50, 57, 55),          // #323937
             diff_insert_fg: rgb(118, 148, 106),       // #76946a
             diff_equal_fg: rgb(114, 113, 105),        // #727169
             diff_gutter_fg: rgb(106, 149, 137),       // #6a9589
             bg_visual: rgb(55, 55, 71),               // #373747
-            paste_bg: rgb(24, 24, 32),                // #181820
-            paste_fg: rgb(114, 113, 105),             // #727169
-            paste_dim: rgb(79, 79, 102),              // #4f4f66
+            paste_bg: rgb(61, 61, 70),                // #3d3d46
+            paste_fg: rgb(144, 141, 128),             // #908d80
+            paste_dim: rgb(105, 105, 125),            // #69697d
             md_heading_h1: rgb(220, 215, 186),        // #dcd7ba
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(220, 215, 186), // #dcd7ba
+            md_heading_h2: rgb(126, 156, 216), // #7e9cd8
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(220, 215, 186), // #dcd7ba
+            md_heading_h3: rgb(106, 149, 137), // #6a9589
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(220, 215, 186), // #dcd7ba
+            md_heading_h4: rgb(152, 187, 108), // #98bb6c
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(114, 113, 105), // #727169
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(114, 113, 105), // #727169
+            md_heading_h6: rgb(146, 144, 129), // #929081
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(152, 187, 108),           // #98bb6c
             md_task_checked: rgb(118, 148, 106),   // #76946a
-            md_task_unchecked: rgb(114, 113, 105), // #727169
+            md_task_unchecked: rgb(118, 126, 138), // #767e8a
             md_muted: rgb(114, 113, 105),          // #727169
             md_quote: rgb(210, 126, 153),          // #d27e99
-            md_code_bg: rgb(24, 24, 32),           // #181820
+            md_code_bg: rgb(53, 53, 62),           // #35353e
             md_text: rgb(220, 215, 186),           // #dcd7ba
             link_fg: rgb(126, 156, 216),           // #7e9cd8
         }
@@ -158,38 +158,38 @@ impl Theme {
             bg_base: rgb(31, 31, 40),                 // #1f1f28
             bg_light: rgb(39, 40, 48),                // #272830
             bg_dark: rgb(24, 22, 22),                 // #181616
-            bg_highlight: rgb(38, 38, 49),            // #262631
+            bg_highlight: rgb(45, 45, 54),            // #2d2d36
             bg_hover: rgb(47, 47, 61),                // #2f2f3d
-            bg_terminal: rgb(31, 31, 40),             // #1f1f28
-            accent_user: rgb(197, 201, 197),          // #c5c9c5
+            bg_terminal: rgb(53, 53, 62),             // #35353e
+            accent_user: rgb(126, 156, 216),          // #7e9cd8
             accent_assistant: rgb(149, 127, 184),     // #957fb8
-            accent_thinking: rgb(149, 127, 184),      // #957fb8
+            accent_thinking: rgb(137, 122, 156),      // #897a9c
             accent_tool: rgb(114, 113, 105),          // #727169
             accent_system: rgb(101, 133, 148),        // #658594
             accent_error: rgb(232, 36, 36),           // #e82424
             accent_success: rgb(138, 154, 123),       // #8a9a7b
-            accent_running: rgb(149, 127, 184),       // #957fb8
-            accent_skill: rgb(101, 133, 148),         // #658594
+            accent_running: rgb(192, 163, 110),       // #c0a36e
+            accent_skill: rgb(228, 104, 118),         // #e46876
             text_primary: rgb(197, 201, 197),         // #c5c9c5
-            text_secondary: rgb(197, 201, 197),       // #c5c9c5
+            text_secondary: rgb(177, 181, 178),       // #b1b5b2
             gray_dim: rgb(84, 84, 109),               // #54546d
             gray: rgb(114, 113, 105),                 // #727169
-            gray_bright: rgb(114, 113, 105),          // #727169
+            gray_bright: rgb(131, 133, 134),          // #838586
             command: rgb(196, 178, 138),              // #c4b28a
-            path: rgb(255, 158, 59),                  // #ff9e3b
+            path: rgb(210, 126, 153),                 // #d27e99
             running: rgb(142, 164, 162),              // #8ea4a2
             warning: rgb(255, 158, 59),               // #ff9e3b
             fuzzy_accent: rgb(197, 134, 192),         // #c586c0
-            accent_plan: rgb(196, 178, 138),          // #c4b28a
+            accent_plan: rgb(230, 195, 132),          // #e6c384
             accent_verify: rgb(162, 146, 163),        // #a292a3
-            accent_remember: rgb(138, 154, 123),      // #8a9a7b
+            accent_remember: rgb(152, 187, 108),      // #98bb6c
             selection_border: rgb(197, 134, 192),     // #c586c0
             hover_border: rgb(149, 127, 184),         // #957fb8
             prompt_border: rgb(42, 42, 55),           // #2a2a37
             prompt_border_active: rgb(126, 156, 216), // #7e9cd8
             accent_model: rgb(122, 168, 159),         // #7aa89f
-            scrollbar_bg: rgb(31, 31, 40),            // #1f1f28
-            scrollbar_fg: rgb(64, 52, 70),            // #403446
+            scrollbar_bg: rgb(65, 65, 74),            // #41414a
+            scrollbar_fg: rgb(89, 82, 88),            // #595258
             diff_delete_bg: rgb(67, 50, 55),          // #433237
             diff_delete_fg: rgb(196, 116, 110),       // #c4746e
             diff_insert_bg: rgb(55, 58, 58),          // #373a3a
@@ -197,27 +197,27 @@ impl Theme {
             diff_equal_fg: rgb(114, 113, 105),        // #727169
             diff_gutter_fg: rgb(106, 149, 137),       // #6a9589
             bg_visual: rgb(58, 58, 75),               // #3a3a4b
-            paste_bg: rgb(24, 22, 22),                // #181616
-            paste_fg: rgb(114, 113, 105),             // #727169
+            paste_bg: rgb(21, 18, 15),                // #15120f
+            paste_fg: rgb(131, 133, 134),             // #838586
             paste_dim: rgb(84, 84, 109),              // #54546d
             md_heading_h1: rgb(197, 201, 197),        // #c5c9c5
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h2: rgb(126, 156, 216), // #7e9cd8
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h3: rgb(122, 168, 159), // #7aa89f
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h4: rgb(152, 187, 108), // #98bb6c
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(114, 113, 105), // #727169
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(114, 113, 105), // #727169
+            md_heading_h6: rgb(139, 139, 133), // #8b8b85
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(152, 187, 108),           // #98bb6c
             md_task_checked: rgb(138, 154, 123),   // #8a9a7b
-            md_task_unchecked: rgb(114, 113, 105), // #727169
+            md_task_unchecked: rgb(124, 117, 129), // #7c7581
             md_muted: rgb(114, 113, 105),          // #727169
             md_quote: rgb(220, 165, 97),           // #dca561
-            md_code_bg: rgb(24, 22, 22),           // #181616
+            md_code_bg: rgb(28, 26, 31),           // #1c1a1f
             md_text: rgb(197, 201, 197),           // #c5c9c5
             link_fg: rgb(126, 156, 216),           // #7e9cd8
         }
@@ -231,23 +231,23 @@ impl Theme {
             bg_dark: rgb(38, 40, 43),                // #26282b
             bg_highlight: rgb(67, 69, 74),           // #43454a
             bg_hover: rgb(60, 62, 65),               // #3c3e41
-            bg_terminal: rgb(25, 26, 28),            // #191a1c
-            accent_user: rgb(188, 190, 196),         // #bcbec4
+            bg_terminal: rgb(20, 21, 23),            // #141517
+            accent_user: rgb(86, 168, 245),          // #56a8f5
             accent_assistant: rgb(207, 142, 109),    // #cf8e6d
-            accent_thinking: rgb(207, 142, 109),     // #cf8e6d
-            accent_tool: rgb(176, 177, 179),         // #b0b1b3
+            accent_thinking: rgb(164, 134, 121),     // #a48679
+            accent_tool: rgb(139, 168, 184),         // #8ba8b8
             accent_system: rgb(53, 146, 196),        // #3592c4
             accent_error: rgb(250, 102, 117),        // #fa6675
             accent_success: rgb(87, 150, 93),        // #57965d
-            accent_running: rgb(207, 142, 109),      // #cf8e6d
-            accent_skill: rgb(53, 146, 196),         // #3592c4
+            accent_running: rgb(51, 153, 255),       // #3399ff
+            accent_skill: rgb(179, 174, 96),         // #b3ae60
             text_primary: rgb(223, 225, 229),        // #dfe1e5
             text_secondary: rgb(188, 190, 196),      // #bcbec4
             gray_dim: rgb(111, 115, 122),            // #6f737a
             gray: rgb(122, 126, 133),                // #7a7e85
             gray_bright: rgb(176, 177, 179),         // #b0b1b3
             command: rgb(224, 206, 112),             // #e0ce70
-            path: rgb(207, 142, 109),                // #cf8e6d
+            path: rgb(42, 172, 184),                 // #2aacb8
             running: rgb(71, 204, 189),              // #47ccbd
             warning: rgb(242, 197, 92),              // #f2c55c
             fuzzy_accent: rgb(52, 116, 240),         // #3474f0
@@ -255,29 +255,29 @@ impl Theme {
             accent_verify: rgb(192, 146, 250),       // #c092fa
             accent_remember: rgb(115, 189, 122),     // #73bd7a
             selection_border: rgb(52, 116, 240),     // #3474f0
-            hover_border: rgb(38, 40, 44),           // #26282c
+            hover_border: rgb(52, 54, 57),           // #343639
             prompt_border: rgb(38, 40, 44),          // #26282c
             prompt_border_active: rgb(70, 127, 242), // #467ff2
             accent_model: rgb(134, 152, 93),         // #86985d
-            scrollbar_bg: rgb(25, 26, 28),           // #191a1c
+            scrollbar_bg: rgb(13, 14, 16),           // #0d0e10
             scrollbar_fg: rgb(59, 60, 62),           // #3b3c3e
-            diff_delete_bg: rgb(143, 82, 71),        // #8f5247
-            diff_delete_fg: rgb(247, 84, 100),       // #f75464
-            diff_insert_bg: rgb(68, 113, 82),        // #447152
+            diff_delete_bg: rgb(108, 65, 58),        // #6c413a
+            diff_delete_fg: rgb(248, 110, 123),      // #f86e7b
+            diff_insert_bg: rgb(53, 83, 63),         // #35533f
             diff_insert_fg: rgb(115, 189, 122),      // #73bd7a
             diff_equal_fg: rgb(122, 126, 133),       // #7a7e85
             diff_gutter_fg: rgb(75, 80, 89),         // #4b5059
             bg_visual: rgb(33, 66, 131),             // #214283
-            paste_bg: rgb(38, 40, 43),               // #26282b
+            paste_bg: rgb(51, 52, 54),               // #333436
             paste_fg: rgb(176, 177, 179),            // #b0b1b3
             paste_dim: rgb(111, 115, 122),           // #6f737a
             md_heading_h1: rgb(199, 125, 187),       // #c77dbb
             md_heading_h1_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h2: rgb(199, 125, 187), // #c77dbb
+            md_heading_h2: rgb(86, 168, 245), // #56a8f5
             md_heading_h2_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h3: rgb(199, 125, 187), // #c77dbb
+            md_heading_h3: rgb(134, 152, 93), // #86985d
             md_heading_h3_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h4: rgb(199, 125, 187), // #c77dbb
+            md_heading_h4: rgb(106, 171, 115), // #6aab73
             md_heading_h4_mod: Modifier::BOLD.union(Modifier::ITALIC),
             md_heading_h5: rgb(176, 177, 179), // #b0b1b3
             md_heading_h5_mod: Modifier::BOLD.union(Modifier::ITALIC),
@@ -288,7 +288,7 @@ impl Theme {
             md_task_unchecked: rgb(176, 177, 179), // #b0b1b3
             md_muted: rgb(122, 126, 133),          // #7a7e85
             md_quote: rgb(207, 142, 109),          // #cf8e6d
-            md_code_bg: rgb(38, 40, 43),           // #26282b
+            md_code_bg: rgb(43, 46, 49),           // #2b2e31
             md_text: rgb(188, 190, 196),           // #bcbec4
             link_fg: rgb(86, 168, 245),            // #56a8f5
         }
@@ -299,38 +299,38 @@ impl Theme {
         Self {
             bg_base: rgb(1, 22, 39),                 // #011627
             bg_light: rgb(7, 36, 53),                // #072435
-            bg_dark: rgb(11, 41, 66),                // #0b2942
+            bg_dark: rgb(4, 29, 48),                 // #041d30
             bg_highlight: rgb(20, 52, 79),           // #14344f
             bg_hover: rgb(11, 41, 66),               // #0b2942
-            bg_terminal: rgb(1, 22, 39),             // #011627
-            accent_user: rgb(214, 222, 235),         // #d6deeb
+            bg_terminal: rgb(35, 56, 73),            // #233849
+            accent_user: rgb(170, 220, 218),         // #aadcda
             accent_assistant: rgb(199, 146, 234),    // #c792ea
-            accent_thinking: rgb(199, 146, 234),     // #c792ea
-            accent_tool: rgb(137, 164, 187),         // #89a4bb
+            accent_thinking: rgb(147, 136, 192),     // #9388c0
+            accent_tool: rgb(160, 181, 201),         // #a0b5c9
             accent_system: rgb(130, 170, 255),       // #82aaff
             accent_error: rgb(239, 83, 80),          // #ef5350
             accent_success: rgb(156, 204, 101),      // #9ccc65
-            accent_running: rgb(199, 146, 234),      // #c792ea
-            accent_skill: rgb(130, 170, 255),        // #82aaff
+            accent_running: rgb(171, 156, 242),      // #ab9cf2
+            accent_skill: rgb(155, 186, 249),        // #9bbaf9
             text_primary: rgb(214, 222, 235),        // #d6deeb
-            text_secondary: rgb(214, 222, 235),      // #d6deeb
-            gray_dim: rgb(95, 126, 151),             // #5f7e97
-            gray: rgb(99, 119, 119),                 // #637777
+            text_secondary: rgb(188, 198, 211),      // #bcc6d3
+            gray_dim: rgb(99, 119, 119),             // #637777
+            gray: rgb(95, 126, 151),                 // #5f7e97
             gray_bright: rgb(137, 164, 187),         // #89a4bb
             command: rgb(197, 228, 120),             // #c5e478
             path: rgb(255, 88, 116),                 // #ff5874
             running: rgb(33, 199, 168),              // #21c7a8
             warning: rgb(179, 149, 84),              // #b39554
-            fuzzy_accent: rgb(130, 170, 255),        // #82aaff
+            fuzzy_accent: rgb(127, 219, 202),        // #7fdbca
             accent_plan: rgb(181, 152, 57),          // #b59839
-            accent_verify: rgb(199, 146, 234),       // #c792ea
+            accent_verify: rgb(247, 140, 108),       // #f78c6c
             accent_remember: rgb(125, 168, 89),      // #7da859
-            selection_border: rgb(95, 126, 151),     // #5f7e97
+            selection_border: rgb(110, 90, 146),     // #6e5a92
             hover_border: rgb(11, 41, 66),           // #0b2942
             prompt_border: rgb(18, 45, 66),          // #122d42
             prompt_border_active: rgb(95, 126, 151), // #5f7e97
             accent_model: rgb(255, 203, 139),        // #ffcb8b
-            scrollbar_bg: rgb(1, 22, 39),            // #011627
+            scrollbar_bg: rgb(0, 17, 34),            // #001122
             scrollbar_fg: rgb(5, 50, 84),            // #053254
             diff_delete_bg: rgb(25, 28, 43),         // #191c2b
             diff_delete_fg: rgb(191, 71, 72),        // #bf4748
@@ -339,16 +339,16 @@ impl Theme {
             diff_equal_fg: rgb(99, 119, 119),        // #637777
             diff_gutter_fg: rgb(75, 100, 121),       // #4b6479
             bg_visual: rgb(22, 51, 88),              // #163358
-            paste_bg: rgb(11, 41, 66),               // #0b2942
+            paste_bg: rgb(27, 48, 65),               // #1b3041
             paste_fg: rgb(137, 164, 187),            // #89a4bb
-            paste_dim: rgb(95, 126, 151),            // #5f7e97
+            paste_dim: rgb(99, 119, 119),            // #637777
             md_heading_h1: rgb(130, 170, 255),       // #82aaff
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(130, 170, 255), // #82aaff
+            md_heading_h2: rgb(199, 146, 234), // #c792ea
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(130, 170, 255), // #82aaff
+            md_heading_h3: rgb(255, 203, 139), // #ffcb8b
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(130, 170, 255), // #82aaff
+            md_heading_h4: rgb(214, 222, 235), // #d6deeb
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(137, 164, 187), // #89a4bb
             md_heading_h5_mod: Modifier::BOLD,
@@ -359,7 +359,7 @@ impl Theme {
             md_task_unchecked: rgb(137, 164, 187), // #89a4bb
             md_muted: rgb(99, 119, 119),           // #637777
             md_quote: rgb(199, 146, 234),          // #c792ea
-            md_code_bg: rgb(11, 41, 66),           // #0b2942
+            md_code_bg: rgb(19, 40, 57),           // #132839
             md_text: rgb(214, 222, 235),           // #d6deeb
             link_fg: rgb(130, 170, 255),           // #82aaff
         }
@@ -368,71 +368,71 @@ impl Theme {
     /// One Dark Pro (Zed), ported by scripts/themes/zed_port.py.
     pub const fn one_dark_pro() -> Self {
         Self {
-            bg_base: rgb(35, 39, 46),              // #23272e
-            bg_light: rgb(44, 49, 60),             // #2c313c
-            bg_dark: rgb(30, 34, 39),              // #1e2227
-            bg_highlight: rgb(44, 49, 58),         // #2c313a
-            bg_hover: rgb(44, 49, 58),             // #2c313a
-            bg_terminal: rgb(35, 39, 46),          // #23272e
-            accent_user: rgb(171, 178, 191),       // #abb2bf
-            accent_assistant: rgb(198, 120, 221),  // #c678dd
-            accent_thinking: rgb(198, 120, 221),   // #c678dd
-            accent_tool: rgb(73, 81, 98),          // #495162
-            accent_system: rgb(74, 165, 240),      // #4aa5f0
-            accent_error: rgb(194, 64, 56),        // #c24038
-            accent_success: rgb(140, 194, 101),    // #8cc265
-            accent_running: rgb(198, 120, 221),    // #c678dd
-            accent_skill: rgb(74, 165, 240),       // #4aa5f0
-            text_primary: rgb(171, 178, 191),      // #abb2bf
-            text_secondary: rgb(171, 178, 191),    // #abb2bf
-            gray_dim: rgb(73, 81, 98),             // #495162
-            gray: rgb(127, 131, 140),              // #7f838c
-            gray_bright: rgb(73, 81, 98),          // #495162
-            command: rgb(209, 143, 82),            // #d18f52
-            path: rgb(209, 154, 102),              // #d19a66
-            running: rgb(66, 179, 194),            // #42b3c2
-            warning: rgb(209, 154, 102),           // #d19a66
-            fuzzy_accent: rgb(62, 68, 82),         // #3e4452
-            accent_plan: rgb(229, 192, 123),       // #e5c07b
-            accent_verify: rgb(193, 98, 222),      // #c162de
-            accent_remember: rgb(165, 224, 117),   // #a5e075
-            selection_border: rgb(62, 68, 82),     // #3e4452
-            hover_border: rgb(62, 68, 82),         // #3e4452
-            prompt_border: rgb(62, 68, 82),        // #3e4452
-            prompt_border_active: rgb(62, 68, 82), // #3e4452
-            accent_model: rgb(229, 192, 123),      // #e5c07b
-            scrollbar_bg: rgb(35, 39, 46),         // #23272e
-            scrollbar_fg: rgb(57, 63, 74),         // #393f4a
-            diff_delete_bg: rgb(83, 52, 60),       // #53343c
-            diff_delete_fg: rgb(255, 97, 110),     // #ff616e
-            diff_insert_bg: rgb(64, 80, 62),       // #40503e
-            diff_insert_fg: rgb(165, 224, 117),    // #a5e075
-            diff_equal_fg: rgb(127, 131, 140),     // #7f838c
-            diff_gutter_fg: rgb(73, 81, 98),       // #495162
-            bg_visual: rgb(60, 67, 80),            // #3c4350
-            paste_bg: rgb(30, 34, 39),             // #1e2227
-            paste_fg: rgb(73, 81, 98),             // #495162
-            paste_dim: rgb(73, 81, 98),            // #495162
-            md_heading_h1: rgb(208, 114, 119),     // #d07277
+            bg_base: rgb(35, 39, 46),               // #23272e
+            bg_light: rgb(44, 49, 60),              // #2c313c
+            bg_dark: rgb(30, 34, 39),               // #1e2227
+            bg_highlight: rgb(40, 44, 52),          // #282c34
+            bg_hover: rgb(53, 57, 64),              // #353940
+            bg_terminal: rgb(49, 53, 60),           // #31353c
+            accent_user: rgb(97, 175, 239),         // #61afef
+            accent_assistant: rgb(198, 120, 221),   // #c678dd
+            accent_thinking: rgb(152, 118, 176),    // #9876b0
+            accent_tool: rgb(107, 115, 131),        // #6b7383
+            accent_system: rgb(74, 165, 240),       // #4aa5f0
+            accent_error: rgb(193, 70, 63),         // #c1463f
+            accent_success: rgb(140, 194, 101),     // #8cc265
+            accent_running: rgb(77, 196, 255),      // #4dc4ff
+            accent_skill: rgb(224, 108, 117),       // #e06c75
+            text_primary: rgb(171, 178, 191),       // #abb2bf
+            text_secondary: rgb(155, 161, 174),     // #9ba1ae
+            gray_dim: rgb(78, 86, 103),             // #4e5667
+            gray: rgb(107, 115, 131),               // #6b7383
+            gray_bright: rgb(127, 131, 140),        // #7f838c
+            command: rgb(209, 143, 82),             // #d18f52
+            path: rgb(198, 161, 129),               // #c6a181
+            running: rgb(66, 179, 194),             // #42b3c2
+            warning: rgb(209, 154, 102),            // #d19a66
+            fuzzy_accent: rgb(106, 112, 126),       // #6a707e
+            accent_plan: rgb(240, 164, 93),         // #f0a45d
+            accent_verify: rgb(193, 98, 222),       // #c162de
+            accent_remember: rgb(165, 224, 117),    // #a5e075
+            selection_border: rgb(62, 68, 82),      // #3e4452
+            hover_border: rgb(55, 60, 70),          // #373c46
+            prompt_border: rgb(73, 79, 91),         // #494f5b
+            prompt_border_active: rgb(80, 86, 100), // #505664
+            accent_model: rgb(229, 192, 123),       // #e5c07b
+            scrollbar_bg: rgb(57, 61, 68),          // #393d44
+            scrollbar_fg: rgb(72, 79, 91),          // #484f5b
+            diff_delete_bg: rgb(83, 52, 60),        // #53343c
+            diff_delete_fg: rgb(255, 97, 110),      // #ff616e
+            diff_insert_bg: rgb(58, 72, 59),        // #3a483b
+            diff_insert_fg: rgb(165, 224, 117),     // #a5e075
+            diff_equal_fg: rgb(127, 131, 140),      // #7f838c
+            diff_gutter_fg: rgb(78, 86, 103),       // #4e5667
+            bg_visual: rgb(60, 67, 80),             // #3c4350
+            paste_bg: rgb(23, 27, 34),              // #171b22
+            paste_fg: rgb(127, 131, 140),           // #7f838c
+            paste_dim: rgb(78, 86, 103),            // #4e5667
+            md_heading_h1: rgb(208, 114, 119),      // #d07277
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(208, 114, 119), // #d07277
+            md_heading_h2: rgb(97, 175, 239), // #61afef
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(208, 114, 119), // #d07277
+            md_heading_h3: rgb(229, 192, 123), // #e5c07b
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(208, 114, 119), // #d07277
+            md_heading_h4: rgb(152, 195, 121), // #98c379
             md_heading_h4_mod: Modifier::BOLD,
-            md_heading_h5: rgb(73, 81, 98), // #495162
+            md_heading_h5: rgb(107, 115, 131), // #6b7383
             md_heading_h5_mod: Modifier::BOLD,
             md_heading_h6: rgb(127, 131, 140), // #7f838c
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(152, 195, 121),         // #98c379
-            md_task_checked: rgb(165, 224, 117), // #a5e075
-            md_task_unchecked: rgb(73, 81, 98),  // #495162
-            md_muted: rgb(127, 131, 140),        // #7f838c
-            md_quote: rgb(198, 120, 221),        // #c678dd
-            md_code_bg: rgb(30, 34, 39),         // #1e2227
-            md_text: rgb(171, 178, 191),         // #abb2bf
-            link_fg: rgb(97, 175, 239),          // #61afef
+            md_code: rgb(152, 195, 121),           // #98c379
+            md_task_checked: rgb(165, 224, 117),   // #a5e075
+            md_task_unchecked: rgb(107, 115, 131), // #6b7383
+            md_muted: rgb(127, 131, 140),          // #7f838c
+            md_quote: rgb(198, 120, 221),          // #c678dd
+            md_code_bg: rgb(61, 65, 72),           // #3d4148
+            md_text: rgb(171, 178, 191),           // #abb2bf
+            link_fg: rgb(97, 175, 239),            // #61afef
         }
     }
 
@@ -442,18 +442,18 @@ impl Theme {
             bg_base: rgb(28, 30, 38),                 // #1c1e26
             bg_light: rgb(44, 49, 60),                // #2c313c
             bg_dark: rgb(30, 34, 39),                 // #1e2227
-            bg_highlight: rgb(44, 49, 58),            // #2c313a
-            bg_hover: rgb(44, 49, 58),                // #2c313a
-            bg_terminal: rgb(28, 30, 38),             // #1c1e26
-            accent_user: rgb(255, 255, 255),          // #ffffff
+            bg_highlight: rgb(39, 43, 52),            // #272b34
+            bg_hover: rgb(50, 57, 66),                // #323942
+            bg_terminal: rgb(23, 25, 33),             // #171921
+            accent_user: rgb(212, 236, 166),          // #d4eca6
             accent_assistant: rgb(255, 56, 169),      // #ff38a9
-            accent_thinking: rgb(255, 56, 169),       // #ff38a9
-            accent_tool: rgb(186, 194, 222),          // #bac2de
+            accent_thinking: rgb(204, 85, 163),       // #cc55a3
+            accent_tool: rgb(163, 177, 201),          // #a3b1c9
             accent_system: rgb(203, 166, 247),        // #cba6f7
             accent_error: rgb(194, 64, 56),           // #c24038
             accent_success: rgb(140, 194, 101),       // #8cc265
-            accent_running: rgb(255, 56, 169),        // #ff38a9
-            accent_skill: rgb(203, 166, 247),         // #cba6f7
+            accent_running: rgb(179, 105, 179),       // #b369b3
+            accent_skill: rgb(255, 219, 41),          // #ffdb29
             text_primary: rgb(205, 214, 244),         // #cdd6f4
             text_secondary: rgb(255, 255, 255),       // #ffffff
             gray_dim: rgb(88, 91, 112),               // #585b70
@@ -463,12 +463,12 @@ impl Theme {
             path: rgb(210, 166, 255),                 // #d2a6ff
             running: rgb(66, 179, 194),               // #42b3c2
             warning: rgb(209, 154, 102),              // #d19a66
-            fuzzy_accent: rgb(203, 166, 247),         // #cba6f7
+            fuzzy_accent: rgb(170, 216, 76),          // #aad84c
             accent_plan: rgb(229, 192, 123),          // #e5c07b
             accent_verify: rgb(193, 98, 222),         // #c162de
             accent_remember: rgb(165, 224, 117),      // #a5e075
             selection_border: rgb(203, 166, 247),     // #cba6f7
-            hover_border: rgb(33, 35, 42),            // #21232a
+            hover_border: rgb(50, 60, 70),            // #323c46
             prompt_border: rgb(33, 35, 42),           // #21232a
             prompt_border_active: rgb(180, 190, 254), // #b4befe
             accent_model: rgb(90, 193, 254),          // #5ac1fe
@@ -481,16 +481,16 @@ impl Theme {
             diff_equal_fg: rgb(108, 138, 153),        // #6c8a99
             diff_gutter_fg: rgb(73, 81, 98),          // #495162
             bg_visual: rgb(72, 63, 90),               // #483f5a
-            paste_bg: rgb(30, 34, 39),                // #1e2227
+            paste_bg: rgb(66, 68, 76),                // #42444c
             paste_fg: rgb(186, 194, 222),             // #bac2de
-            paste_dim: rgb(88, 91, 112),              // #585b70
+            paste_dim: rgb(113, 116, 133),            // #717485
             md_heading_h1: rgb(191, 189, 182),        // #bfbdb6
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(191, 189, 182), // #bfbdb6
+            md_heading_h2: rgb(255, 56, 169), // #ff38a9
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(191, 189, 182), // #bfbdb6
+            md_heading_h3: rgb(90, 193, 254), // #5ac1fe
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(191, 189, 182), // #bfbdb6
+            md_heading_h4: rgb(255, 219, 41), // #ffdb29
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(186, 194, 222), // #bac2de
             md_heading_h5_mod: Modifier::BOLD,
@@ -501,9 +501,9 @@ impl Theme {
             md_task_unchecked: rgb(186, 194, 222), // #bac2de
             md_muted: rgb(108, 138, 153),          // #6c8a99
             md_quote: rgb(203, 166, 247),          // #cba6f7
-            md_code_bg: rgb(30, 34, 39),           // #1e2227
+            md_code_bg: rgb(58, 60, 68),           // #3a3c44
             md_text: rgb(255, 255, 255),           // #ffffff
-            link_fg: rgb(254, 143, 64),            // #fe8f40
+            link_fg: rgb(170, 216, 76),            // #aad84c
         }
     }
 
@@ -514,31 +514,31 @@ impl Theme {
             bg_light: rgb(20, 60, 103),              // #143c67
             bg_dark: rgb(0, 11, 16),                 // #000b10
             bg_highlight: rgb(27, 74, 124),          // #1b4a7c
-            bg_hover: rgb(20, 60, 103),              // #143c67
-            bg_terminal: rgb(0, 17, 37),             // #001125
-            accent_user: rgb(64, 231, 246),          // #40e7f6
-            accent_assistant: rgb(64, 231, 246),     // #40e7f6
-            accent_thinking: rgb(64, 231, 246),      // #40e7f6
-            accent_tool: rgb(64, 231, 246),          // #40e7f6
+            bg_hover: rgb(10, 38, 70),               // #0a2646
+            bg_terminal: rgb(10, 27, 47),            // #0a1b2f
+            accent_user: rgb(150, 185, 231),         // #96b9e7
+            accent_assistant: rgb(88, 234, 249),     // #58eaf9
+            accent_thinking: rgb(103, 210, 239),     // #67d2ef
+            accent_tool: rgb(26, 189, 225),          // #1abde1
             accent_system: rgb(32, 124, 142),        // #207c8e
             accent_error: rgb(208, 154, 221),        // #d09add
-            accent_success: rgb(64, 231, 246),       // #40e7f6
-            accent_running: rgb(64, 231, 246),       // #40e7f6
-            accent_skill: rgb(32, 124, 142),         // #207c8e
+            accent_success: rgb(65, 198, 213),       // #41c6d5
+            accent_running: rgb(66, 164, 181),       // #42a4b5
+            accent_skill: rgb(99, 163, 176),         // #63a3b0
             text_primary: rgb(145, 242, 255),        // #91f2ff
             text_secondary: rgb(64, 231, 246),       // #40e7f6
-            gray_dim: rgb(64, 231, 246),             // #40e7f6
-            gray: rgb(0, 107, 134),                  // #006b86
-            gray_bright: rgb(64, 231, 246),          // #40e7f6
-            command: rgb(145, 242, 255),             // #91f2ff
-            path: rgb(64, 231, 246),                 // #40e7f6
-            running: rgb(145, 242, 255),             // #91f2ff
-            warning: rgb(64, 231, 246),              // #40e7f6
-            fuzzy_accent: rgb(64, 231, 246),         // #40e7f6
+            gray_dim: rgb(0, 107, 134),              // #006b86
+            gray: rgb(67, 120, 137),                 // #437889
+            gray_bright: rgb(107, 183, 198),         // #6bb7c6
+            command: rgb(194, 248, 255),             // #c2f8ff
+            path: rgb(45, 210, 236),                 // #2dd2ec
+            running: rgb(122, 205, 220),             // #7acddc
+            warning: rgb(121, 238, 249),             // #79eef9
+            fuzzy_accent: rgb(50, 183, 199),         // #32b7c7
             accent_plan: rgb(156, 253, 255),         // #9cfdff
-            accent_verify: rgb(145, 242, 255),       // #91f2ff
+            accent_verify: rgb(164, 216, 245),       // #a4d8f5
             accent_remember: rgb(92, 255, 212),      // #5cffd4
-            selection_border: rgb(64, 231, 246),     // #40e7f6
+            selection_border: rgb(48, 136, 154),     // #30889a
             hover_border: rgb(32, 124, 142),         // #207c8e
             prompt_border: rgb(16, 71, 89),          // #104759
             prompt_border_active: rgb(64, 231, 246), // #40e7f6
@@ -552,16 +552,16 @@ impl Theme {
             diff_equal_fg: rgb(0, 107, 134),         // #006b86
             diff_gutter_fg: rgb(52, 98, 116),        // #346274
             bg_visual: rgb(8, 44, 63),               // #082c3f
-            paste_bg: rgb(0, 11, 16),                // #000b10
-            paste_fg: rgb(64, 231, 246),             // #40e7f6
-            paste_dim: rgb(64, 231, 246),            // #40e7f6
+            paste_bg: rgb(0, 9, 8),                  // #000908
+            paste_fg: rgb(107, 183, 198),            // #6bb7c6
+            paste_dim: rgb(0, 107, 134),             // #006b86
             md_heading_h1: rgb(145, 242, 255),       // #91f2ff
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(145, 242, 255), // #91f2ff
+            md_heading_h2: rgb(105, 201, 215), // #69c9d7
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(145, 242, 255), // #91f2ff
+            md_heading_h3: rgb(0, 161, 211), // #00a1d3
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(145, 242, 255), // #91f2ff
+            md_heading_h4: rgb(178, 246, 255), // #b2f6ff
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(64, 231, 246), // #40e7f6
             md_heading_h5_mod: Modifier::BOLD,
@@ -569,10 +569,10 @@ impl Theme {
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(145, 242, 255),          // #91f2ff
             md_task_checked: rgb(92, 255, 212),   // #5cffd4
-            md_task_unchecked: rgb(64, 231, 246), // #40e7f6
+            md_task_unchecked: rgb(54, 199, 215), // #36c7d7
             md_muted: rgb(0, 107, 134),           // #006b86
             md_quote: rgb(255, 204, 128),         // #ffcc80
-            md_code_bg: rgb(0, 11, 16),           // #000b10
+            md_code_bg: rgb(0, 14, 26),           // #000e1a
             md_text: rgb(64, 231, 246),           // #40e7f6
             link_fg: rgb(1, 168, 223),            // #01a8df
         }
@@ -584,55 +584,55 @@ impl Theme {
             bg_base: rgb(0, 0, 0),                    // #000000
             bg_light: rgb(51, 51, 51),                // #333333
             bg_dark: rgb(26, 26, 26),                 // #1a1a1a
-            bg_highlight: rgb(51, 51, 51),            // #333333
+            bg_highlight: rgb(18, 18, 18),            // #121212
             bg_hover: rgb(38, 38, 38),                // #262626
-            bg_terminal: rgb(0, 0, 0),                // #000000
-            accent_user: rgb(255, 255, 255),          // #ffffff
-            accent_assistant: rgb(255, 255, 255),     // #ffffff
-            accent_thinking: rgb(255, 255, 255),      // #ffffff
-            accent_tool: rgb(140, 140, 140),          // #8c8c8c
+            bg_terminal: rgb(10, 10, 10),             // #0a0a0a
+            accent_user: rgb(255, 255, 128),          // #ffff80
+            accent_assistant: rgb(255, 190, 178),     // #ffbeb2
+            accent_thinking: rgb(187, 196, 204),      // #bbc4cc
+            accent_tool: rgb(108, 140, 108),          // #6c8c6c
             accent_system: rgb(34, 139, 34),          // #228b22
             accent_error: rgb(255, 38, 0),            // #ff2600
             accent_success: rgb(50, 205, 50),         // #32cd32
-            accent_running: rgb(255, 255, 255),       // #ffffff
-            accent_skill: rgb(34, 139, 34),           // #228b22
+            accent_running: rgb(100, 149, 237),       // #6495ed
+            accent_skill: rgb(100, 174, 100),         // #64ae64
             text_primary: rgb(255, 255, 255),         // #ffffff
-            text_secondary: rgb(255, 255, 255),       // #ffffff
+            text_secondary: rgb(224, 224, 224),       // #e0e0e0
             gray_dim: rgb(105, 105, 105),             // #696969
             gray: rgb(119, 136, 153),                 // #778899
             gray_bright: rgb(140, 140, 140),          // #8c8c8c
-            command: rgb(255, 215, 0),                // #ffd700
+            command: rgb(255, 227, 76),               // #ffe34c
             path: rgb(211, 211, 211),                 // #d3d3d3
             running: rgb(0, 139, 139),                // #008b8b
             warning: rgb(255, 215, 0),                // #ffd700
             fuzzy_accent: rgb(255, 255, 0),           // #ffff00
             accent_plan: rgb(58, 95, 205),            // #3a5fcd
-            accent_verify: rgb(139, 0, 139),          // #8b008b
-            accent_remember: rgb(34, 139, 34),        // #228b22
+            accent_verify: rgb(156, 38, 156),         // #9c269c
+            accent_remember: rgb(105, 105, 105),      // #696969
             selection_border: rgb(77, 77, 77),        // #4d4d4d
-            hover_border: rgb(77, 77, 77),            // #4d4d4d
+            hover_border: rgb(43, 49, 55),            // #2b3137
             prompt_border: rgb(38, 38, 38),           // #262626
             prompt_border_active: rgb(102, 102, 102), // #666666
-            accent_model: rgb(140, 140, 140),         // #8c8c8c
+            accent_model: rgb(174, 174, 174),         // #aeaeae
             scrollbar_bg: rgb(13, 13, 13),            // #0d0d0d
             scrollbar_fg: rgb(77, 77, 77),            // #4d4d4d
             diff_delete_bg: rgb(39, 7, 7),            // #270707
-            diff_delete_fg: rgb(178, 34, 34),         // #b22222
+            diff_delete_fg: rgb(182, 45, 45),         // #b62d2d
             diff_insert_bg: rgb(7, 31, 7),            // #071f07
             diff_insert_fg: rgb(34, 139, 34),         // #228b22
             diff_equal_fg: rgb(119, 136, 153),        // #778899
             diff_gutter_fg: rgb(127, 127, 127),       // #7f7f7f
             bg_visual: rgb(128, 108, 0),              // #806c00
-            paste_bg: rgb(26, 26, 26),                // #1a1a1a
+            paste_bg: rgb(5, 5, 5),                   // #050505
             paste_fg: rgb(140, 140, 140),             // #8c8c8c
             paste_dim: rgb(105, 105, 105),            // #696969
             md_heading_h1: rgb(255, 255, 255),        // #ffffff
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(255, 255, 255), // #ffffff
+            md_heading_h2: rgb(255, 232, 228), // #ffe8e4
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(255, 255, 255), // #ffffff
+            md_heading_h3: rgb(211, 211, 211), // #d3d3d3
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(255, 255, 255), // #ffffff
+            md_heading_h4: rgb(105, 105, 105), // #696969
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(140, 140, 140), // #8c8c8c
             md_heading_h5_mod: Modifier::BOLD,
@@ -643,7 +643,7 @@ impl Theme {
             md_task_unchecked: rgb(140, 140, 140), // #8c8c8c
             md_muted: rgb(119, 136, 153),          // #778899
             md_quote: rgb(255, 215, 0),            // #ffd700
-            md_code_bg: rgb(26, 26, 26),           // #1a1a1a
+            md_code_bg: rgb(31, 31, 31),           // #1f1f1f
             md_text: rgb(255, 255, 255),           // #ffffff
             link_fg: rgb(211, 211, 211),           // #d3d3d3
         }
@@ -657,64 +657,64 @@ impl Theme {
             bg_dark: rgb(247, 248, 250),           // #f7f8fa
             bg_highlight: rgb(223, 225, 229),      // #dfe1e5
             bg_hover: rgb(237, 237, 237),          // #ededed
-            bg_terminal: rgb(255, 255, 255),       // #ffffff
-            accent_user: rgb(8, 8, 8),             // #080808
+            bg_terminal: rgb(245, 245, 245),       // #f5f5f5
+            accent_user: rgb(0, 98, 122),          // #00627a
             accent_assistant: rgb(0, 51, 179),     // #0033b3
-            accent_thinking: rgb(0, 51, 179),      // #0033b3
-            accent_tool: rgb(64, 64, 64),          // #404040
-            accent_system: rgb(56, 159, 214),      // #389fd6
+            accent_thinking: rgb(64, 92, 164),     // #405ca4
+            accent_tool: rgb(61, 90, 106),         // #3d5a6a
+            accent_system: rgb(53, 151, 203),      // #3597cb
             accent_error: rgb(255, 0, 0),          // #ff0000
-            accent_success: rgb(85, 167, 106),     // #55a76a
-            accent_running: rgb(0, 51, 179),       // #0033b3
-            accent_skill: rgb(56, 159, 214),       // #389fd6
+            accent_success: rgb(81, 159, 101),     // #519f65
+            accent_running: rgb(0, 113, 185),      // #0071b9
+            accent_skill: rgb(158, 136, 13),       // #9e880d
             text_primary: rgb(0, 0, 0),            // #000000
             text_secondary: rgb(8, 8, 8),          // #080808
-            gray_dim: rgb(129, 133, 148),          // #818594
-            gray: rgb(140, 140, 140),              // #8c8c8c
+            gray_dim: rgb(140, 140, 140),          // #8c8c8c
+            gray: rgb(129, 133, 148),              // #818594
             gray_bright: rgb(64, 64, 64),          // #404040
             command: rgb(129, 118, 0),             // #817600
-            path: rgb(0, 51, 179),                 // #0033b3
+            path: rgb(23, 80, 235),                // #1750eb
             running: rgb(0, 122, 128),             // #007a80
-            warning: rgb(244, 152, 16),            // #f49810
+            warning: rgb(207, 129, 14),            // #cf810e
             fuzzy_accent: rgb(53, 115, 240),       // #3573f0
-            accent_plan: rgb(1, 51, 179),          // #0133b3
+            accent_plan: rgb(10, 63, 201),         // #0a3fc9
             accent_verify: rgb(110, 50, 229),      // #6e32e5
             accent_remember: rgb(7, 125, 24),      // #077d18
             selection_border: rgb(52, 116, 240),   // #3474f0
-            hover_border: rgb(233, 234, 238),      // #e9eaee
+            hover_border: rgb(220, 221, 225),      // #dcdde1
             prompt_border: rgb(233, 234, 238),     // #e9eaee
             prompt_border_active: rgb(0, 85, 255), // #0055ff
             accent_model: rgb(160, 73, 8),         // #a04908
-            scrollbar_bg: rgb(255, 255, 255),      // #ffffff
+            scrollbar_bg: rgb(241, 241, 241),      // #f1f1f1
             scrollbar_fg: rgb(196, 196, 198),      // #c4c4c6
             diff_delete_bg: rgb(255, 200, 189),    // #ffc8bd
-            diff_delete_fg: rgb(255, 0, 0),        // #ff0000
+            diff_delete_fg: rgb(230, 0, 0),        // #e60000
             diff_insert_bg: rgb(170, 222, 170),    // #aadeaa
             diff_insert_fg: rgb(7, 125, 24),       // #077d18
             diff_equal_fg: rgb(140, 140, 140),     // #8c8c8c
             diff_gutter_fg: rgb(174, 179, 194),    // #aeb3c2
             bg_visual: rgb(166, 210, 255),         // #a6d2ff
-            paste_bg: rgb(247, 248, 250),          // #f7f8fa
+            paste_bg: rgb(221, 221, 221),          // #dddddd
             paste_fg: rgb(64, 64, 64),             // #404040
-            paste_dim: rgb(129, 133, 148),         // #818594
+            paste_dim: rgb(140, 140, 140),         // #8c8c8c
             md_heading_h1: rgb(135, 16, 148),      // #871094
             md_heading_h1_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h2: rgb(135, 16, 148), // #871094
+            md_heading_h2: rgb(0, 98, 122), // #00627a
             md_heading_h2_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h3: rgb(135, 16, 148), // #871094
+            md_heading_h3: rgb(160, 73, 8), // #a04908
             md_heading_h3_mod: Modifier::BOLD.union(Modifier::ITALIC),
-            md_heading_h4: rgb(135, 16, 148), // #871094
+            md_heading_h4: rgb(6, 125, 23), // #067d17
             md_heading_h4_mod: Modifier::BOLD.union(Modifier::ITALIC),
             md_heading_h5: rgb(64, 64, 64), // #404040
             md_heading_h5_mod: Modifier::BOLD.union(Modifier::ITALIC),
             md_heading_h6: rgb(140, 140, 140), // #8c8c8c
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(6, 125, 23),           // #067d17
-            md_task_checked: rgb(7, 125, 24),   // #077d18
+            md_task_checked: rgb(21, 133, 78),  // #15854e
             md_task_unchecked: rgb(64, 64, 64), // #404040
             md_muted: rgb(140, 140, 140),       // #8c8c8c
             md_quote: rgb(168, 92, 0),          // #a85c00
-            md_code_bg: rgb(247, 248, 250),     // #f7f8fa
+            md_code_bg: rgb(229, 229, 229),     // #e5e5e5
             md_text: rgb(8, 8, 8),              // #080808
             link_fg: rgb(0, 109, 204),          // #006dcc
         }
@@ -725,56 +725,56 @@ impl Theme {
         Self {
             bg_base: rgb(228, 228, 228),              // #e4e4e4
             bg_light: rgb(247, 247, 247),             // #f7f7f7
-            bg_dark: rgb(247, 247, 247),              // #f7f7f7
-            bg_highlight: rgb(228, 228, 228),         // #e4e4e4
-            bg_hover: rgb(228, 228, 228),             // #e4e4e4
-            bg_terminal: rgb(228, 228, 228),          // #e4e4e4
-            accent_user: rgb(38, 38, 38),             // #262626
+            bg_dark: rgb(238, 238, 238),              // #eeeeee
+            bg_highlight: rgb(218, 218, 218),         // #dadada
+            bg_hover: rgb(210, 210, 210),             // #d2d2d2
+            bg_terminal: rgb(202, 202, 202),          // #cacaca
+            accent_user: rgb(79, 55, 27),             // #4f371b
             accent_assistant: rgb(68, 68, 68),        // #444444
-            accent_thinking: rgb(68, 68, 68),         // #444444
-            accent_tool: rgb(96, 96, 96),             // #606060
-            accent_system: rgb(96, 96, 96),           // #606060
+            accent_thinking: rgb(48, 76, 124),        // #304c7c
+            accent_tool: rgb(67, 96, 144),            // #436090
+            accent_system: rgb(108, 67, 67),          // #6c4343
             accent_error: rgb(135, 0, 0),             // #870000
             accent_success: rgb(95, 135, 95),         // #5f875f
-            accent_running: rgb(68, 68, 68),          // #444444
-            accent_skill: rgb(96, 96, 96),            // #606060
+            accent_running: rgb(53, 53, 53),          // #353535
+            accent_skill: rgb(120, 96, 67),           // #786043
             text_primary: rgb(18, 18, 18),            // #121212
             text_secondary: rgb(38, 38, 38),          // #262626
             gray_dim: rgb(138, 138, 138),             // #8a8a8a
             gray: rgb(118, 118, 118),                 // #767676
             gray_bright: rgb(96, 96, 96),             // #606060
-            command: rgb(158, 158, 158),              // #9e9e9e
-            path: rgb(38, 38, 38),                    // #262626
-            running: rgb(138, 138, 138),              // #8a8a8a
+            command: rgb(130, 130, 130),              // #828282
+            path: rgb(0, 0, 0),                       // #000000
+            running: rgb(126, 126, 126),              // #7e7e7e
             warning: rgb(175, 95, 0),                 // #af5f00
-            fuzzy_accent: rgb(38, 38, 38),            // #262626
+            fuzzy_accent: rgb(67, 27, 27),            // #431b1b
             accent_plan: rgb(0, 95, 255),             // #005fff
-            accent_verify: rgb(128, 128, 128),        // #808080
-            accent_remember: rgb(95, 135, 95),        // #5f875f
+            accent_verify: rgb(110, 110, 110),        // #6e6e6e
+            accent_remember: rgb(72, 100, 72),        // #486448
             selection_border: rgb(193, 193, 193),     // #c1c1c1
-            hover_border: rgb(193, 193, 193),         // #c1c1c1
-            prompt_border: rgb(228, 228, 228),        // #e4e4e4
+            hover_border: rgb(206, 206, 206),         // #cecece
+            prompt_border: rgb(178, 178, 178),        // #b2b2b2
             prompt_border_active: rgb(102, 102, 102), // #666666
-            accent_model: rgb(18, 18, 18),            // #121212
-            scrollbar_bg: rgb(228, 228, 228),         // #e4e4e4
-            scrollbar_fg: rgb(203, 203, 203),         // #cbcbcb
+            accent_model: rgb(53, 13, 13),            // #350d0d
+            scrollbar_bg: rgb(194, 194, 194),         // #c2c2c2
+            scrollbar_fg: rgb(169, 169, 169),         // #a9a9a9
             diff_delete_bg: rgb(219, 205, 205),       // #dbcdcd
             diff_delete_fg: rgb(135, 0, 0),           // #870000
             diff_insert_bg: rgb(214, 219, 214),       // #d6dbd6
-            diff_insert_fg: rgb(95, 135, 95),         // #5f875f
+            diff_insert_fg: rgb(90, 128, 90),         // #5a805a
             diff_equal_fg: rgb(118, 118, 118),        // #767676
             diff_gutter_fg: rgb(138, 138, 138),       // #8a8a8a
             bg_visual: rgb(188, 188, 188),            // #bcbcbc
-            paste_bg: rgb(247, 247, 247),             // #f7f7f7
+            paste_bg: rgb(223, 223, 223),             // #dfdfdf
             paste_fg: rgb(96, 96, 96),                // #606060
             paste_dim: rgb(138, 138, 138),            // #8a8a8a
             md_heading_h1: rgb(68, 68, 68),           // #444444
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(68, 68, 68), // #444444
+            md_heading_h2: rgb(53, 53, 53), // #353535
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(68, 68, 68), // #444444
+            md_heading_h3: rgb(18, 18, 18), // #121212
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(68, 68, 68), // #444444
+            md_heading_h4: rgb(88, 48, 48), // #583030
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(96, 96, 96), // #606060
             md_heading_h5_mod: Modifier::BOLD,
@@ -785,7 +785,7 @@ impl Theme {
             md_task_unchecked: rgb(96, 96, 96), // #606060
             md_muted: rgb(118, 118, 118),       // #767676
             md_quote: rgb(130, 70, 30),         // #82461e
-            md_code_bg: rgb(247, 247, 247),     // #f7f7f7
+            md_code_bg: rgb(255, 255, 255),     // #ffffff
             md_text: rgb(38, 38, 38),           // #262626
             link_fg: rgb(0, 0, 0),              // #000000
         }
@@ -799,66 +799,66 @@ impl Theme {
             bg_dark: rgb(230, 228, 216),           // #e6e4d8
             bg_highlight: rgb(196, 193, 176),      // #c4c1b0
             bg_hover: rgb(212, 210, 196),          // #d4d2c4
-            bg_terminal: rgb(243, 242, 235),       // #f3f2eb
-            accent_user: rgb(18, 18, 18),          // #121212
-            accent_assistant: rgb(18, 18, 18),     // #121212
-            accent_thinking: rgb(18, 18, 18),      // #121212
-            accent_tool: rgb(107, 107, 107),       // #6b6b6b
-            accent_system: rgb(105, 155, 155),     // #699b9b
+            bg_terminal: rgb(205, 204, 197),       // #cdccc5
+            accent_user: rgb(4, 4, 4),             // #040404
+            accent_assistant: rgb(52, 20, 20),     // #341414
+            accent_thinking: rgb(52, 88, 70),      // #345846
+            accent_tool: rgb(114, 83, 83),         // #725353
+            accent_system: rgb(101, 148, 148),     // #659494
             accent_error: rgb(130, 26, 26),        // #821a1a
-            accent_success: rgb(86, 159, 122),     // #569f7a
-            accent_running: rgb(18, 18, 18),       // #121212
-            accent_skill: rgb(105, 155, 155),      // #699b9b
+            accent_success: rgb(83, 152, 117),     // #539875
+            accent_running: rgb(81, 68, 33),       // #514421
+            accent_skill: rgb(113, 137, 107),      // #71896b
             text_primary: rgb(18, 18, 18),         // #121212
-            text_secondary: rgb(18, 18, 18),       // #121212
-            gray_dim: rgb(107, 107, 107),          // #6b6b6b
-            gray: rgb(107, 107, 107),              // #6b6b6b
+            text_secondary: rgb(45, 45, 44),       // #2d2d2c
+            gray_dim: rgb(140, 139, 135),          // #8c8b87
+            gray: rgb(117, 117, 113),              // #757571
             gray_bright: rgb(107, 107, 107),       // #6b6b6b
-            command: rgb(142, 112, 11),            // #8e700b
-            path: rgb(18, 18, 18),                 // #121212
-            running: rgb(105, 155, 155),           // #699b9b
+            command: rgb(159, 130, 52),            // #9f8234
+            path: rgb(63, 63, 61),                 // #3f3f3d
+            running: rgb(76, 109, 109),            // #4c6d6d
             warning: rgb(142, 112, 11),            // #8e700b
-            fuzzy_accent: rgb(18, 18, 18),         // #121212
-            accent_plan: rgb(142, 112, 11),        // #8e700b
-            accent_verify: rgb(107, 107, 107),     // #6b6b6b
-            accent_remember: rgb(86, 159, 122),    // #569f7a
+            fuzzy_accent: rgb(85, 23, 23),         // #551717
+            accent_plan: rgb(110, 92, 31),         // #6e5c1f
+            accent_verify: rgb(80, 80, 80),        // #505050
+            accent_remember: rgb(63, 112, 87),     // #3f7057
             selection_border: rgb(54, 50, 41),     // #363229
             hover_border: rgb(212, 210, 196),      // #d4d2c4
             prompt_border: rgb(230, 228, 216),     // #e6e4d8
             prompt_border_active: rgb(18, 18, 18), // #121212
-            accent_model: rgb(18, 18, 18),         // #121212
-            scrollbar_bg: rgb(243, 242, 235),      // #f3f2eb
+            accent_model: rgb(55, 46, 16),         // #372e10
+            scrollbar_bg: rgb(248, 247, 240),      // #f8f7f0
             scrollbar_fg: rgb(161, 161, 158),      // #a1a19e
             diff_delete_bg: rgb(231, 220, 214),    // #e7dcd6
             diff_delete_fg: rgb(130, 26, 26),      // #821a1a
             diff_insert_bg: rgb(227, 234, 223),    // #e3eadf
-            diff_insert_fg: rgb(86, 159, 122),     // #569f7a
+            diff_insert_fg: rgb(77, 143, 110),     // #4d8f6e
             diff_equal_fg: rgb(107, 107, 107),     // #6b6b6b
-            diff_gutter_fg: rgb(107, 107, 107),    // #6b6b6b
+            diff_gutter_fg: rgb(141, 141, 139),    // #8d8d8b
             bg_visual: rgb(189, 188, 183),         // #bdbcb7
-            paste_bg: rgb(230, 228, 216),          // #e6e4d8
+            paste_bg: rgb(217, 216, 209),          // #d9d8d1
             paste_fg: rgb(107, 107, 107),          // #6b6b6b
-            paste_dim: rgb(107, 107, 107),         // #6b6b6b
+            paste_dim: rgb(140, 139, 135),         // #8c8b87
             md_heading_h1: rgb(18, 18, 18),        // #121212
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(18, 18, 18), // #121212
+            md_heading_h2: rgb(47, 64, 64), // #2f4040
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(18, 18, 18), // #121212
+            md_heading_h3: rgb(68, 56, 15), // #44380f
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(18, 18, 18), // #121212
+            md_heading_h4: rgb(48, 48, 46), // #30302e
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(107, 107, 107), // #6b6b6b
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(107, 107, 107), // #6b6b6b
+            md_heading_h6: rgb(80, 80, 80), // #505050
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(18, 18, 18),              // #121212
-            md_task_checked: rgb(86, 159, 122),    // #569f7a
-            md_task_unchecked: rgb(107, 107, 107), // #6b6b6b
+            md_code: rgb(43, 57, 57),              // #2b3939
+            md_task_checked: rgb(83, 152, 117),    // #539875
+            md_task_unchecked: rgb(104, 125, 125), // #687d7d
             md_muted: rgb(107, 107, 107),          // #6b6b6b
             md_quote: rgb(30, 100, 105),           // #1e6469
-            md_code_bg: rgb(230, 228, 216),        // #e6e4d8
+            md_code_bg: rgb(236, 235, 226),        // #ecebe2
             md_text: rgb(18, 18, 18),              // #121212
-            link_fg: rgb(18, 18, 18),              // #121212
+            link_fg: rgb(77, 77, 75),              // #4d4d4b
         }
     }
 
@@ -871,27 +871,27 @@ impl Theme {
             bg_highlight: rgb(40, 34, 50),            // #282232
             bg_hover: rgb(60, 50, 75),                // #3c324b
             bg_terminal: rgb(20, 21, 27),             // #14151b
-            accent_user: rgb(248, 248, 242),          // #f8f8f2
+            accent_user: rgb(80, 250, 123),           // #50fa7b
             accent_assistant: rgb(255, 121, 198),     // #ff79c6
-            accent_thinking: rgb(255, 121, 198),      // #ff79c6
-            accent_tool: rgb(161, 134, 199),          // #a186c7
+            accent_thinking: rgb(176, 118, 181),      // #b076b5
+            accent_tool: rgb(147, 165, 208),          // #93a5d0
             accent_system: rgb(115, 236, 229),        // #73ece5
             accent_error: rgb(230, 115, 115),         // #e67373
             accent_success: rgb(121, 233, 109),       // #79e96d
-            accent_running: rgb(255, 121, 198),       // #ff79c6
-            accent_skill: rgb(115, 236, 229),         // #73ece5
+            accent_running: rgb(204, 151, 209),       // #cc97d1
+            accent_skill: rgb(110, 199, 209),         // #6ec7d1
             text_primary: rgb(248, 248, 242),         // #f8f8f2
-            text_secondary: rgb(248, 248, 242),       // #f8f8f2
+            text_secondary: rgb(223, 223, 219),       // #dfdfdb
             gray_dim: rgb(121, 105, 152),             // #796998
             gray: rgb(98, 114, 164),                  // #6272a4
             gray_bright: rgb(161, 134, 199),          // #a186c7
             command: rgb(241, 250, 140),              // #f1fa8c
-            path: rgb(255, 121, 198),                 // #ff79c6
-            running: rgb(139, 233, 253),              // #8be9fd
+            path: rgb(189, 147, 249),                 // #bd93f9
+            running: rgb(127, 197, 226),              // #7fc5e2
             warning: rgb(230, 227, 115),              // #e6e373
             fuzzy_accent: rgb(201, 168, 249),         // #c9a8f9
             accent_plan: rgb(162, 237, 253),          // #a2edfd
-            accent_verify: rgb(255, 121, 198),        // #ff79c6
+            accent_verify: rgb(255, 146, 223),        // #ff92df
             accent_remember: rgb(115, 251, 149),      // #73fb95
             selection_border: rgb(158, 134, 197),     // #9e86c5
             hover_border: rgb(72, 67, 93),            // #48435d
@@ -907,16 +907,16 @@ impl Theme {
             diff_equal_fg: rgb(98, 114, 164),         // #6272a4
             diff_gutter_fg: rgb(105, 107, 113),       // #696b71
             bg_visual: rgb(95, 84, 120),              // #5f5478
-            paste_bg: rgb(30, 25, 37),                // #1e1925
+            paste_bg: rgb(26, 18, 30),                // #1a121e
             paste_fg: rgb(161, 134, 199),             // #a186c7
             paste_dim: rgb(121, 105, 152),            // #796998
             md_heading_h1: rgb(189, 147, 249),        // #bd93f9
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(189, 147, 249), // #bd93f9
+            md_heading_h2: rgb(80, 250, 123), // #50fa7b
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(189, 147, 249), // #bd93f9
+            md_heading_h3: rgb(139, 233, 253), // #8be9fd
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(189, 147, 249), // #bd93f9
+            md_heading_h4: rgb(241, 250, 140), // #f1fa8c
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(161, 134, 199), // #a186c7
             md_heading_h5_mod: Modifier::BOLD,
@@ -927,7 +927,7 @@ impl Theme {
             md_task_unchecked: rgb(161, 134, 199), // #a186c7
             md_muted: rgb(98, 114, 164),           // #6272a4
             md_quote: rgb(139, 233, 253),          // #8be9fd
-            md_code_bg: rgb(30, 25, 37),           // #1e1925
+            md_code_bg: rgb(33, 30, 42),           // #211e2a
             md_text: rgb(248, 248, 242),           // #f8f8f2
             link_fg: rgb(255, 121, 198),           // #ff79c6
         }
@@ -940,67 +940,67 @@ impl Theme {
             bg_light: rgb(25, 27, 31),              // #191b1f
             bg_dark: rgb(18, 18, 18),               // #121212
             bg_highlight: rgb(36, 36, 36),          // #242424
-            bg_hover: rgb(38, 38, 38),              // #262626
-            bg_terminal: rgb(8, 8, 8),              // #080808
-            accent_user: rgb(191, 189, 182),        // #bfbdb6
+            bg_hover: rgb(23, 23, 23),              // #171717
+            bg_terminal: rgb(3, 3, 3),              // #030303
+            accent_user: rgb(230, 225, 207),        // #e6e1cf
             accent_assistant: rgb(255, 119, 51),    // #ff7733
-            accent_thinking: rgb(255, 119, 51),     // #ff7733
-            accent_tool: rgb(138, 137, 134),        // #8a8986
+            accent_thinking: rgb(180, 112, 78),     // #b4704e
+            accent_tool: rgb(124, 154, 170),        // #7c9aaa
             accent_system: rgb(90, 193, 254),       // #5ac1fe
             accent_error: rgb(239, 113, 119),       // #ef7177
             accent_success: rgb(170, 216, 76),      // #aad84c
-            accent_running: rgb(255, 119, 51),      // #ff7733
-            accent_skill: rgb(90, 193, 254),        // #5ac1fe
+            accent_running: rgb(254, 143, 64),      // #fe8f40
+            accent_skill: rgb(229, 181, 114),       // #e5b572
             text_primary: rgb(191, 189, 182),       // #bfbdb6
-            text_secondary: rgb(191, 189, 182),     // #bfbdb6
-            gray_dim: rgb(105, 106, 106),           // #696a6a
-            gray: rgb(54, 60, 67),                  // #363c43
+            text_secondary: rgb(169, 167, 161),     // #a9a7a1
+            gray_dim: rgb(95, 99, 102),             // #5f6366
+            gray: rgb(105, 106, 106),               // #696a6a
             gray_bright: rgb(138, 137, 134),        // #8a8986
-            command: rgb(254, 180, 84),             // #feb454
+            command: rgb(146, 88, 43),              // #92582b
             path: rgb(210, 166, 255),               // #d2a6ff
             running: rgb(149, 229, 203),            // #95e5cb
             warning: rgb(254, 180, 84),             // #feb454
-            fuzzy_accent: rgb(90, 193, 254),        // #5ac1fe
-            accent_plan: rgb(254, 180, 84),         // #feb454
+            fuzzy_accent: rgb(120, 192, 232),       // #78c0e8
+            accent_plan: rgb(236, 174, 152),        // #ecae98
             accent_verify: rgb(57, 186, 229),       // #39bae5
-            accent_remember: rgb(170, 216, 76),     // #aad84c
-            selection_border: rgb(27, 74, 110),     // #1b4a6e
+            accent_remember: rgb(86, 118, 39),      // #567627
+            selection_border: rgb(144, 69, 32),     // #904520
             hover_border: rgb(45, 47, 52),          // #2d2f34
             prompt_border: rgb(28, 28, 28),         // #1c1c1c
             prompt_border_active: rgb(27, 74, 110), // #1b4a6e
             accent_model: rgb(89, 180, 194),        // #59b4c2
-            scrollbar_bg: rgb(18, 18, 18),          // #121212
-            scrollbar_fg: rgb(48, 48, 48),          // #303030
+            scrollbar_bg: rgb(26, 26, 26),          // #1a1a1a
+            scrollbar_fg: rgb(49, 49, 49),          // #313131
             diff_delete_bg: rgb(72, 22, 27),        // #48161b
             diff_delete_fg: rgb(239, 113, 119),     // #ef7177
             diff_insert_bg: rgb(41, 65, 19),        // #294113
             diff_insert_fg: rgb(170, 216, 76),      // #aad84c
-            diff_equal_fg: rgb(54, 60, 67),         // #363c43
+            diff_equal_fg: rgb(95, 99, 102),        // #5f6366
             diff_gutter_fg: rgb(72, 71, 69),        // #484745
             bg_visual: rgb(28, 52, 67),             // #1c3443
-            paste_bg: rgb(18, 18, 18),              // #121212
+            paste_bg: rgb(42, 42, 42),              // #2a2a2a
             paste_fg: rgb(138, 137, 134),           // #8a8986
-            paste_dim: rgb(105, 106, 106),          // #696a6a
+            paste_dim: rgb(95, 99, 102),            // #5f6366
             md_heading_h1: rgb(254, 143, 64),       // #fe8f40
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(254, 143, 64), // #fe8f40
+            md_heading_h2: rgb(255, 180, 84), // #ffb454
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(254, 143, 64), // #fe8f40
+            md_heading_h3: rgb(89, 180, 194), // #59b4c2
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(254, 143, 64), // #fe8f40
+            md_heading_h4: rgb(169, 217, 75), // #a9d94b
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(138, 137, 134), // #8a8986
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(54, 60, 67), // #363c43
+            md_heading_h6: rgb(95, 99, 102), // #5f6366
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(254, 143, 64),            // #fe8f40
             md_task_checked: rgb(170, 216, 76),    // #aad84c
             md_task_unchecked: rgb(138, 137, 134), // #8a8986
-            md_muted: rgb(54, 60, 67),             // #363c43
+            md_muted: rgb(95, 99, 102),            // #5f6366
             md_quote: rgb(90, 193, 254),           // #5ac1fe
-            md_code_bg: rgb(18, 18, 18),           // #121212
+            md_code_bg: rgb(13, 13, 13),           // #0d0d0d
             md_text: rgb(191, 189, 182),           // #bfbdb6
-            link_fg: rgb(254, 143, 64),            // #fe8f40
+            link_fg: rgb(255, 180, 84),            // #ffb454
         }
     }
 
@@ -1012,35 +1012,35 @@ impl Theme {
             bg_dark: rgb(37, 38, 41),                // #252629
             bg_highlight: rgb(54, 55, 57),           // #363739
             bg_hover: rgb(50, 52, 56),               // #323438
-            bg_terminal: rgb(24, 25, 27),            // #18191b
-            accent_user: rgb(224, 225, 228),         // #e0e1e4
+            bg_terminal: rgb(62, 63, 65),            // #3e3f41
+            accent_user: rgb(159, 183, 219),         // #9fb7db
             accent_assistant: rgb(130, 210, 206),    // #82d2ce
-            accent_thinking: rgb(130, 210, 206),     // #82d2ce
+            accent_thinking: rgb(134, 176, 177),     // #86b0b1
             accent_tool: rgb(137, 142, 148),         // #898e94
             accent_system: rgb(75, 141, 236),        // #4b8dec
             accent_error: rgb(225, 70, 94),          // #e1465e
             accent_success: rgb(22, 144, 104),       // #169068
-            accent_running: rgb(130, 210, 206),      // #82d2ce
-            accent_skill: rgb(75, 141, 236),         // #4b8dec
+            accent_running: rgb(0, 103, 230),        // #0067e6
+            accent_skill: rgb(175, 156, 255),        // #af9cff
             text_primary: rgb(224, 225, 228),        // #e0e1e4
-            text_secondary: rgb(224, 225, 228),      // #e0e1e4
-            gray_dim: rgb(137, 142, 148),            // #898e94
-            gray: rgb(144, 145, 148),                // #909194
-            gray_bright: rgb(137, 142, 148),         // #898e94
+            text_secondary: rgb(200, 201, 204),      // #c8c9cc
+            gray_dim: rgb(116, 117, 119),            // #747577
+            gray: rgb(137, 142, 148),                // #898e94
+            gray_bright: rgb(144, 145, 148),         // #909194
             command: rgb(250, 208, 117),             // #fad075
-            path: rgb(130, 210, 206),                // #82d2ce
+            path: rgb(235, 200, 141),                // #ebc88d
             running: rgb(44, 204, 230),              // #2ccce6
             warning: rgb(176, 114, 3),               // #b07203
-            fuzzy_accent: rgb(75, 141, 236),         // #4b8dec
+            fuzzy_accent: rgb(94, 141, 210),         // #5e8dd2
             accent_plan: rgb(113, 163, 239),         // #71a3ef
             accent_verify: rgb(235, 131, 226),       // #eb83e2
             accent_remember: rgb(105, 176, 144),     // #69b090
-            selection_border: rgb(42, 125, 235),     // #2a7deb
-            hover_border: rgb(62, 65, 71),           // #3e4147
+            selection_border: rgb(82, 127, 125),     // #527f7d
+            hover_border: rgb(56, 58, 61),           // #383a3d
             prompt_border: rgb(62, 65, 71),          // #3e4147
             prompt_border_active: rgb(42, 125, 235), // #2a7deb
             accent_model: rgb(135, 195, 255),        // #87c3ff
-            scrollbar_bg: rgb(24, 25, 27),           // #18191b
+            scrollbar_bg: rgb(19, 20, 22),           // #131416
             scrollbar_fg: rgb(54, 55, 57),           // #363739
             diff_delete_bg: rgb(69, 45, 49),         // #452d31
             diff_delete_fg: rgb(248, 124, 136),      // #f87c88
@@ -1049,16 +1049,16 @@ impl Theme {
             diff_equal_fg: rgb(144, 145, 148),       // #909194
             diff_gutter_fg: rgb(110, 116, 123),      // #6e747b
             bg_visual: rgb(34, 80, 144),             // #225090
-            paste_bg: rgb(37, 38, 41),               // #252629
-            paste_fg: rgb(137, 142, 148),            // #898e94
-            paste_dim: rgb(137, 142, 148),           // #898e94
+            paste_bg: rgb(42, 43, 47),               // #2a2b2f
+            paste_fg: rgb(144, 145, 148),            // #909194
+            paste_dim: rgb(116, 117, 119),           // #747577
             md_heading_h1: rgb(130, 210, 206),       // #82d2ce
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(130, 210, 206), // #82d2ce
+            md_heading_h2: rgb(235, 200, 141), // #ebc88d
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(130, 210, 206), // #82d2ce
+            md_heading_h3: rgb(135, 195, 255), // #87c3ff
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(130, 210, 206), // #82d2ce
+            md_heading_h4: rgb(227, 148, 220), // #e394dc
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(137, 142, 148), // #898e94
             md_heading_h5_mod: Modifier::BOLD,
@@ -1069,7 +1069,7 @@ impl Theme {
             md_task_unchecked: rgb(137, 142, 148), // #898e94
             md_muted: rgb(144, 145, 148),          // #909194
             md_quote: rgb(235, 200, 141),          // #ebc88d
-            md_code_bg: rgb(37, 38, 41),           // #252629
+            md_code_bg: rgb(30, 32, 34),           // #1e2022
             md_text: rgb(224, 225, 228),           // #e0e1e4
             link_fg: rgb(75, 141, 236),            // #4b8dec
         }
@@ -1081,38 +1081,38 @@ impl Theme {
             bg_base: rgb(22, 22, 22),              // #161616
             bg_light: rgb(29, 29, 29),             // #1d1d1d
             bg_dark: rgb(12, 12, 12),              // #0c0c0c
-            bg_highlight: rgb(21, 21, 21),         // #151515
+            bg_highlight: rgb(40, 40, 40),         // #282828
             bg_hover: rgb(55, 55, 55),             // #373737
-            bg_terminal: rgb(22, 22, 22),          // #161616
-            accent_user: rgb(242, 244, 248),       // #f2f4f8
+            bg_terminal: rgb(60, 60, 60),          // #3c3c3c
+            accent_user: rgb(152, 232, 232),       // #98e8e8
             accent_assistant: rgb(190, 149, 255),  // #be95ff
-            accent_thinking: rgb(190, 149, 255),   // #be95ff
-            accent_tool: rgb(242, 244, 248),       // #f2f4f8
+            accent_thinking: rgb(156, 136, 190),   // #9c88be
+            accent_tool: rgb(205, 221, 250),       // #cdddfa
             accent_system: rgb(120, 169, 255),     // #78a9ff
             accent_error: rgb(238, 83, 150),       // #ee5396
             accent_success: rgb(37, 190, 106),     // #25be6a
-            accent_running: rgb(190, 149, 255),    // #be95ff
-            accent_skill: rgb(120, 169, 255),      // #78a9ff
+            accent_running: rgb(162, 157, 255),    // #a29dff
+            accent_skill: rgb(82, 189, 255),       // #52bdff
             text_primary: rgb(249, 251, 255),      // #f9fbff
             text_secondary: rgb(242, 244, 248),    // #f2f4f8
-            gray_dim: rgb(123, 124, 126),          // #7b7c7e
-            gray: rgb(110, 111, 112),              // #6e6f70
-            gray_bright: rgb(242, 244, 248),       // #f2f4f8
-            command: rgb(8, 189, 186),             // #08bdba
+            gray_dim: rgb(110, 111, 112),          // #6e6f70
+            gray: rgb(123, 124, 126),              // #7b7c7e
+            gray_bright: rgb(190, 191, 194),       // #bebfc2
+            command: rgb(45, 199, 196),            // #2dc7c4
             path: rgb(90, 224, 223),               // #5ae0df
             running: rgb(51, 177, 255),            // #33b1ff
-            warning: rgb(190, 149, 255),           // #be95ff
+            warning: rgb(208, 180, 255),           // #d0b4ff
             fuzzy_accent: rgb(61, 219, 217),       // #3ddbd9
-            accent_plan: rgb(8, 189, 186),         // #08bdba
-            accent_verify: rgb(190, 149, 255),     // #be95ff
-            accent_remember: rgb(37, 190, 106),    // #25be6a
+            accent_plan: rgb(66, 162, 177),        // #42a2b1
+            accent_verify: rgb(170, 142, 216),     // #aa8ed8
+            accent_remember: rgb(70, 200, 128),    // #46c880
             selection_border: rgb(82, 82, 83),     // #525253
-            hover_border: rgb(83, 83, 83),         // #535353
+            hover_border: rgb(50, 51, 51),         // #323333
             prompt_border: rgb(35, 35, 35),        // #232323
-            prompt_border_active: rgb(42, 42, 42), // #2a2a2a
+            prompt_border_active: rgb(47, 86, 86), // #2f5656
             accent_model: rgb(8, 189, 186),        // #08bdba
-            scrollbar_bg: rgb(29, 29, 29),         // #1d1d1d
-            scrollbar_fg: rgb(40, 40, 40),         // #282828
+            scrollbar_bg: rgb(26, 26, 26),         // #1a1a1a
+            scrollbar_fg: rgb(48, 48, 49),         // #303031
             diff_delete_bg: rgb(70, 35, 50),       // #462332
             diff_delete_fg: rgb(238, 83, 150),     // #ee5396
             diff_insert_bg: rgb(25, 59, 40),       // #193b28
@@ -1120,27 +1120,27 @@ impl Theme {
             diff_equal_fg: rgb(110, 111, 112),     // #6e6f70
             diff_gutter_fg: rgb(123, 124, 126),    // #7b7c7e
             bg_visual: rgb(27, 79, 51),            // #1b4f33
-            paste_bg: rgb(12, 12, 12),             // #0c0c0c
-            paste_fg: rgb(242, 244, 248),          // #f2f4f8
-            paste_dim: rgb(123, 124, 126),         // #7b7c7e
+            paste_bg: rgb(48, 48, 48),             // #303030
+            paste_fg: rgb(190, 191, 194),          // #bebfc2
+            paste_dim: rgb(110, 111, 112),         // #6e6f70
             md_heading_h1: rgb(140, 182, 255),     // #8cb6ff
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(140, 182, 255), // #8cb6ff
+            md_heading_h2: rgb(190, 149, 255), // #be95ff
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(140, 182, 255), // #8cb6ff
+            md_heading_h3: rgb(8, 189, 186), // #08bdba
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(140, 182, 255), // #8cb6ff
+            md_heading_h4: rgb(37, 190, 106), // #25be6a
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(242, 244, 248), // #f2f4f8
             md_heading_h5_mod: Modifier::BOLD,
             md_heading_h6: rgb(110, 111, 112), // #6e6f70
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(37, 190, 106),            // #25be6a
-            md_task_checked: rgb(37, 190, 106),    // #25be6a
-            md_task_unchecked: rgb(242, 244, 248), // #f2f4f8
+            md_task_checked: rgb(62, 184, 151),    // #3eb897
+            md_task_unchecked: rgb(205, 221, 250), // #cdddfa
             md_muted: rgb(110, 111, 112),          // #6e6f70
             md_quote: rgb(61, 219, 217),           // #3ddbd9
-            md_code_bg: rgb(12, 12, 12),           // #0c0c0c
+            md_code_bg: rgb(17, 17, 17),           // #111111
             md_text: rgb(242, 244, 248),           // #f2f4f8
             link_fg: rgb(140, 182, 255),           // #8cb6ff
         }
@@ -1153,37 +1153,37 @@ impl Theme {
             bg_light: rgb(33, 31, 31),                // #211f1f
             bg_dark: rgb(18, 18, 15),                 // #12120f
             bg_highlight: rgb(44, 42, 41),            // #2c2a29
-            bg_hover: rgb(46, 44, 43),                // #2e2c2b
-            bg_terminal: rgb(24, 22, 22),             // #181616
-            accent_user: rgb(197, 201, 197),          // #c5c9c5
+            bg_hover: rgb(39, 37, 37),                // #272525
+            bg_terminal: rgb(29, 27, 27),             // #1d1b1b
+            accent_user: rgb(214, 217, 214),          // #d6d9d6
             accent_assistant: rgb(228, 104, 118),     // #e46876
-            accent_thinking: rgb(228, 104, 118),      // #e46876
+            accent_thinking: rgb(175, 118, 124),      // #af767c
             accent_tool: rgb(122, 131, 130),          // #7a8382
             accent_system: rgb(139, 164, 176),        // #8ba4b0
             accent_error: rgb(232, 36, 36),           // #e82424
             accent_success: rgb(138, 154, 123),       // #8a9a7b
-            accent_running: rgb(228, 104, 118),       // #e46876
-            accent_skill: rgb(139, 164, 176),         // #8ba4b0
+            accent_running: rgb(127, 180, 202),       // #7fb4ca
+            accent_skill: rgb(174, 191, 200),         // #aebfc8
             text_primary: rgb(197, 201, 197),         // #c5c9c5
-            text_secondary: rgb(197, 201, 197),       // #c5c9c5
+            text_secondary: rgb(176, 180, 176),       // #b0b4b0
             gray_dim: rgb(98, 94, 90),                // #625e5a
             gray: rgb(122, 131, 130),                 // #7a8382
-            gray_bright: rgb(122, 131, 130),          // #7a8382
+            gray_bright: rgb(135, 137, 134),          // #878986
             command: rgb(196, 178, 138),              // #c4b28a
-            path: rgb(255, 158, 59),                  // #ff9e3b
-            running: rgb(142, 164, 162),              // #8ea4a2
+            path: rgb(238, 171, 100),                 // #eeab64
+            running: rgb(182, 146, 123),              // #b6927b
             warning: rgb(255, 158, 59),               // #ff9e3b
             fuzzy_accent: rgb(137, 146, 167),         // #8992a7
-            accent_plan: rgb(196, 178, 138),          // #c4b28a
+            accent_plan: rgb(230, 195, 132),          // #e6c384
             accent_verify: rgb(162, 146, 163),        // #a292a3
-            accent_remember: rgb(138, 154, 123),      // #8a9a7b
+            accent_remember: rgb(166, 119, 97),       // #a67761
             selection_border: rgb(137, 146, 167),     // #8992a7
-            hover_border: rgb(137, 146, 167),         // #8992a7
+            hover_border: rgb(44, 44, 44),            // #2c2c2c
             prompt_border: rgb(57, 56, 54),           // #393836
             prompt_border_active: rgb(139, 164, 176), // #8ba4b0
             accent_model: rgb(142, 164, 162),         // #8ea4a2
-            scrollbar_bg: rgb(24, 22, 22),            // #181616
-            scrollbar_fg: rgb(47, 47, 51),            // #2f2f33
+            scrollbar_bg: rgb(54, 52, 52),            // #363434
+            scrollbar_fg: rgb(70, 72, 75),            // #46484b
             diff_delete_bg: rgb(62, 43, 41),          // #3e2b29
             diff_delete_fg: rgb(196, 116, 110),       // #c4746e
             diff_insert_bg: rgb(49, 51, 44),          // #31332c
@@ -1191,27 +1191,27 @@ impl Theme {
             diff_equal_fg: rgb(122, 131, 130),        // #7a8382
             diff_gutter_fg: rgb(142, 164, 162),       // #8ea4a2
             bg_visual: rgb(61, 58, 56),               // #3d3a38
-            paste_bg: rgb(18, 18, 15),                // #12120f
-            paste_fg: rgb(122, 131, 130),             // #7a8382
+            paste_bg: rgb(12, 10, 10),                // #0c0a0a
+            paste_fg: rgb(135, 137, 134),             // #878986
             paste_dim: rgb(98, 94, 90),               // #625e5a
             md_heading_h1: rgb(197, 201, 197),        // #c5c9c5
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h2: rgb(139, 164, 176), // #8ba4b0
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h3: rgb(162, 146, 163), // #a292a3
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(197, 201, 197), // #c5c9c5
+            md_heading_h4: rgb(138, 154, 123), // #8a9a7b
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(122, 131, 130), // #7a8382
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(122, 131, 130), // #7a8382
+            md_heading_h6: rgb(154, 123, 126), // #9a7b7e
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(135, 169, 135),           // #87a987
             md_task_checked: rgb(138, 154, 123),   // #8a9a7b
-            md_task_unchecked: rgb(122, 131, 130), // #7a8382
+            md_task_unchecked: rgb(144, 152, 150), // #909896
             md_muted: rgb(122, 131, 130),          // #7a8382
             md_quote: rgb(255, 158, 59),           // #ff9e3b
-            md_code_bg: rgb(18, 18, 15),           // #12120f
+            md_code_bg: rgb(50, 48, 48),           // #323030
             md_text: rgb(197, 201, 197),           // #c5c9c5
             link_fg: rgb(139, 164, 176),           // #8ba4b0
         }
@@ -1222,67 +1222,67 @@ impl Theme {
         Self {
             bg_base: rgb(20, 23, 29),              // #14171d
             bg_light: rgb(34, 38, 45),             // #22262d
-            bg_dark: rgb(34, 38, 45),              // #22262d
+            bg_dark: rgb(27, 30, 37),              // #1b1e25
             bg_highlight: rgb(57, 59, 68),         // #393b44
-            bg_hover: rgb(57, 59, 68),             // #393b44
-            bg_terminal: rgb(20, 23, 29),          // #14171d
-            accent_user: rgb(197, 201, 199),       // #c5c9c7
+            bg_hover: rgb(46, 48, 56),             // #2e3038
+            bg_terminal: rgb(15, 18, 24),          // #0f1218
+            accent_user: rgb(184, 159, 157),       // #b89f9d
             accent_assistant: rgb(137, 146, 167),  // #8992a7
-            accent_thinking: rgb(137, 146, 167),   // #8992a7
+            accent_thinking: rgb(155, 137, 150),   // #9b8996
             accent_tool: rgb(117, 121, 127),       // #75797f
             accent_system: rgb(148, 159, 181),     // #949fb5
             accent_error: rgb(196, 116, 110),      // #c4746e
             accent_success: rgb(135, 169, 135),    // #87a987
-            accent_running: rgb(137, 146, 167),    // #8992a7
-            accent_skill: rgb(148, 159, 181),      // #949fb5
+            accent_running: rgb(127, 180, 202),    // #7fb4ca
+            accent_skill: rgb(212, 217, 225),      // #d4d9e1
             text_primary: rgb(197, 201, 199),      // #c5c9c7
-            text_secondary: rgb(197, 201, 199),    // #c5c9c7
+            text_secondary: rgb(176, 180, 179),    // #b0b4b3
             gray_dim: rgb(92, 96, 102),            // #5c6066
             gray: rgb(117, 121, 127),              // #75797f
-            gray_bright: rgb(117, 121, 127),       // #75797f
-            command: rgb(196, 178, 138),           // #c4b28a
+            gray_bright: rgb(133, 137, 138),       // #85898a
+            command: rgb(214, 201, 173),           // #d6c9ad
             path: rgb(182, 146, 123),              // #b6927b
-            running: rgb(142, 164, 162),           // #8ea4a2
+            running: rgb(165, 164, 142),           // #a5a48e
             warning: rgb(196, 178, 138),           // #c4b28a
-            fuzzy_accent: rgb(196, 116, 110),      // #c4746e
+            fuzzy_accent: rgb(172, 117, 115),      // #ac7573
             accent_plan: rgb(220, 165, 97),        // #dca561
             accent_verify: rgb(162, 146, 163),     // #a292a3
-            accent_remember: rgb(135, 169, 135),   // #87a987
+            accent_remember: rgb(152, 146, 126),   // #98927e
             selection_border: rgb(57, 59, 68),     // #393b44
-            hover_border: rgb(57, 59, 68),         // #393b44
-            prompt_border: rgb(57, 59, 68),        // #393b44
-            prompt_border_active: rgb(57, 59, 68), // #393b44
+            hover_border: rgb(47, 50, 56),         // #2f3238
+            prompt_border: rgb(79, 83, 89),        // #4f5359
+            prompt_border_active: rgb(80, 71, 77), // #50474d
             accent_model: rgb(142, 164, 162),      // #8ea4a2
-            scrollbar_bg: rgb(20, 23, 29),         // #14171d
-            scrollbar_fg: rgb(35, 38, 44),         // #23262c
+            scrollbar_bg: rgb(8, 11, 17),          // #080b11
+            scrollbar_fg: rgb(39, 42, 48),         // #272a30
             diff_delete_bg: rgb(58, 32, 37),       // #3a2025
-            diff_delete_fg: rgb(195, 64, 67),      // #c34043
+            diff_delete_fg: rgb(198, 74, 76),      // #c64a4c
             diff_insert_bg: rgb(45, 55, 52),       // #2d3734
             diff_insert_fg: rgb(135, 169, 135),    // #87a987
             diff_equal_fg: rgb(117, 121, 127),     // #75797f
             diff_gutter_fg: rgb(92, 96, 102),      // #5c6066
-            bg_visual: rgb(57, 59, 68),            // #393b44
-            paste_bg: rgb(34, 38, 45),             // #22262d
-            paste_fg: rgb(117, 121, 127),          // #75797f
-            paste_dim: rgb(92, 96, 102),           // #5c6066
+            bg_visual: rgb(69, 49, 52),            // #453134
+            paste_bg: rgb(50, 53, 59),             // #32353b
+            paste_fg: rgb(133, 137, 138),          // #85898a
+            paste_dim: rgb(100, 104, 110),         // #64686e
             md_heading_h1: rgb(197, 201, 199),     // #c5c9c7
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h2: rgb(139, 164, 176), // #8ba4b0
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h3: rgb(162, 146, 163), // #a292a3
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(197, 201, 199), // #c5c9c7
+            md_heading_h4: rgb(138, 154, 123), // #8a9a7b
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(117, 121, 127), // #75797f
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(117, 121, 127), // #75797f
+            md_heading_h6: rgb(141, 145, 149), // #8d9195
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(197, 201, 199),           // #c5c9c7
+            md_code: rgb(173, 177, 177),           // #adb1b1
             md_task_checked: rgb(135, 169, 135),   // #87a987
-            md_task_unchecked: rgb(117, 121, 127), // #75797f
+            md_task_unchecked: rgb(131, 138, 151), // #838a97
             md_muted: rgb(117, 121, 127),          // #75797f
             md_quote: rgb(220, 165, 97),           // #dca561
-            md_code_bg: rgb(34, 38, 45),           // #22262d
+            md_code_bg: rgb(40, 44, 51),           // #282c33
             md_text: rgb(197, 201, 199),           // #c5c9c7
             link_fg: rgb(158, 155, 147),           // #9e9b93
         }
@@ -1293,38 +1293,38 @@ impl Theme {
         Self {
             bg_base: rgb(255, 255, 255),             // #ffffff
             bg_light: rgb(230, 240, 252),            // #e6f0fc
-            bg_dark: rgb(248, 248, 249),             // #f8f8f9
+            bg_dark: rgb(237, 237, 237),             // #ededed
             bg_highlight: rgb(221, 221, 221),        // #dddddd
             bg_hover: rgb(248, 248, 249),            // #f8f8f9
-            bg_terminal: rgb(255, 255, 255),         // #ffffff
-            accent_user: rgb(9, 9, 9),               // #090909
+            bg_terminal: rgb(245, 245, 245),         // #f5f5f5
+            accent_user: rgb(19, 53, 98),            // #133562
             accent_assistant: rgb(20, 100, 110),     // #14646e
-            accent_thinking: rgb(20, 100, 110),      // #14646e
-            accent_tool: rgb(110, 116, 123),         // #6e747b
+            accent_thinking: rgb(68, 108, 114),      // #446c72
+            accent_tool: rgb(100, 123, 157),         // #647b9d
             accent_system: rgb(75, 141, 236),        // #4b8dec
             accent_error: rgb(225, 70, 94),          // #e1465e
             accent_success: rgb(22, 144, 104),       // #169068
-            accent_running: rgb(20, 100, 110),       // #14646e
-            accent_skill: rgb(75, 141, 236),         // #4b8dec
+            accent_running: rgb(0, 115, 255),        // #0073ff
+            accent_skill: rgb(85, 17, 191),          // #5511bf
             text_primary: rgb(9, 9, 9),              // #090909
-            text_secondary: rgb(9, 9, 9),            // #090909
-            gray_dim: rgb(110, 116, 123),            // #6e747b
+            text_secondary: rgb(39, 39, 39),         // #272727
+            gray_dim: rgb(142, 142, 142),            // #8e8e8e
             gray: rgb(116, 117, 118),                // #747576
             gray_bright: rgb(110, 116, 123),         // #6e747b
-            command: rgb(176, 153, 60),              // #b0993c
-            path: rgb(20, 100, 110),                 // #14646e
+            command: rgb(168, 146, 57),              // #a89239
+            path: rgb(163, 29, 141),                 // #a31d8d
             running: rgb(10, 130, 130),              // #0a8282
             warning: rgb(176, 114, 3),               // #b07203
             fuzzy_accent: rgb(29, 97, 186),          // #1d61ba
             accent_plan: rgb(8, 112, 228),           // #0870e4
             accent_verify: rgb(204, 55, 250),        // #cc37fa
             accent_remember: rgb(20, 131, 94),       // #14835e
-            selection_border: rgb(42, 125, 235),     // #2a7deb
-            hover_border: rgb(209, 209, 209),        // #d1d1d1
+            selection_border: rgb(126, 170, 175),    // #7eaaaf
+            hover_border: rgb(216, 216, 217),        // #d8d8d9
             prompt_border: rgb(209, 209, 209),       // #d1d1d1
             prompt_border_active: rgb(42, 125, 235), // #2a7deb
             accent_model: rgb(23, 73, 189),          // #1749bd
-            scrollbar_bg: rgb(255, 255, 255),        // #ffffff
+            scrollbar_bg: rgb(241, 241, 241),        // #f1f1f1
             scrollbar_fg: rgb(209, 209, 209),        // #d1d1d1
             diff_delete_bg: rgb(247, 214, 220),      // #f7d6dc
             diff_delete_fg: rgb(215, 50, 81),        // #d73251
@@ -1333,16 +1333,16 @@ impl Theme {
             diff_equal_fg: rgb(116, 117, 118),       // #747576
             diff_gutter_fg: rgb(137, 142, 148),      // #898e94
             bg_visual: rgb(168, 198, 244),           // #a8c6f4
-            paste_bg: rgb(248, 248, 249),            // #f8f8f9
+            paste_bg: rgb(252, 252, 252),            // #fcfcfc
             paste_fg: rgb(110, 116, 123),            // #6e747b
-            paste_dim: rgb(110, 116, 123),           // #6e747b
+            paste_dim: rgb(142, 142, 142),           // #8e8e8e
             md_heading_h1: rgb(85, 17, 191),         // #5511bf
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(85, 17, 191), // #5511bf
+            md_heading_h2: rgb(20, 100, 110), // #14646e
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(85, 17, 191), // #5511bf
+            md_heading_h3: rgb(23, 73, 189), // #1749bd
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(85, 17, 191), // #5511bf
+            md_heading_h4: rgb(8, 110, 20), // #086e14
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(110, 116, 123), // #6e747b
             md_heading_h5_mod: Modifier::BOLD,
@@ -1353,7 +1353,7 @@ impl Theme {
             md_task_unchecked: rgb(110, 116, 123), // #6e747b
             md_muted: rgb(116, 117, 118),          // #747576
             md_quote: rgb(163, 29, 141),           // #a31d8d
-            md_code_bg: rgb(248, 248, 249),        // #f8f8f9
+            md_code_bg: rgb(229, 229, 229),        // #e5e5e5
             md_text: rgb(9, 9, 9),                 // #090909
             link_fg: rgb(29, 97, 186),             // #1d61ba
         }
@@ -1367,36 +1367,36 @@ impl Theme {
             bg_dark: rgb(228, 220, 212),              // #e4dcd4
             bg_highlight: rgb(229, 217, 205),         // #e5d9cd
             bg_hover: rgb(201, 215, 214),             // #c9d7d6
-            bg_terminal: rgb(246, 242, 238),          // #f6f2ee
-            accent_user: rgb(61, 43, 90),             // #3d2b5a
+            bg_terminal: rgb(220, 216, 212),          // #dcd8d4
+            accent_user: rgb(34, 61, 144),            // #223d90
             accent_assistant: rgb(110, 51, 206),      // #6e33ce
-            accent_thinking: rgb(110, 51, 206),       // #6e33ce
-            accent_tool: rgb(61, 43, 90),             // #3d2b5a
+            accent_thinking: rgb(104, 73, 168),       // #6849a8
+            accent_tool: rgb(43, 30, 63),             // #2b1e3f
             accent_system: rgb(40, 72, 169),          // #2848a9
             accent_error: rgb(165, 34, 47),           // #a5222f
             accent_success: rgb(57, 104, 71),         // #396847
-            accent_running: rgb(110, 51, 206),        // #6e33ce
-            accent_skill: rgb(40, 72, 169),           // #2848a9
+            accent_running: rgb(100, 63, 97),         // #643f61
+            accent_skill: rgb(34, 103, 109),          // #22676d
             text_primary: rgb(48, 43, 93),            // #302b5d
             text_secondary: rgb(61, 43, 90),          // #3d2b5a
-            gray_dim: rgb(130, 77, 91),               // #824d5b
-            gray: rgb(131, 122, 114),                 // #837a72
-            gray_bright: rgb(61, 43, 90),             // #3d2b5a
-            command: rgb(172, 84, 2),                 // #ac5402
+            gray_dim: rgb(131, 122, 114),             // #837a72
+            gray: rgb(99, 95, 131),                   // #635f83
+            gray_bright: rgb(130, 77, 91),            // #824d5b
+            command: rgb(184, 110, 40),               // #b86e28
             path: rgb(127, 81, 82),                   // #7f5152
             running: rgb(40, 121, 128),               // #287980
             warning: rgb(172, 84, 2),                 // #ac5402
             fuzzy_accent: rgb(149, 95, 97),           // #955f61
-            accent_plan: rgb(172, 84, 2),             // #ac5402
-            accent_verify: rgb(110, 51, 206),         // #6e33ce
-            accent_remember: rgb(57, 104, 71),        // #396847
+            accent_plan: rgb(150, 87, 41),            // #965729
+            accent_verify: rgb(132, 82, 213),         // #8452d5
+            accent_remember: rgb(87, 127, 99),        // #577f63
             selection_border: rgb(164, 193, 194),     // #a4c1c2
             hover_border: rgb(170, 176, 173),         // #aab0ad
             prompt_border: rgb(222, 213, 223),        // #ded5df
-            prompt_border_active: rgb(231, 210, 190), // #e7d2be
-            accent_model: rgb(172, 84, 2),            // #ac5402
-            scrollbar_bg: rgb(241, 231, 222),         // #f1e7de
-            scrollbar_fg: rgb(233, 214, 195),         // #e9d6c3
+            prompt_border_active: rgb(198, 164, 153), // #c6a499
+            accent_model: rgb(135, 72, 29),           // #87481d
+            scrollbar_bg: rgb(239, 227, 216),         // #efe3d8
+            scrollbar_fg: rgb(213, 196, 185),         // #d5c4b9
             diff_delete_bg: rgb(228, 196, 196),       // #e4c4c4
             diff_delete_fg: rgb(165, 34, 47),         // #a5222f
             diff_insert_bg: rgb(204, 212, 201),       // #ccd4c9
@@ -1404,29 +1404,29 @@ impl Theme {
             diff_equal_fg: rgb(131, 122, 114),        // #837a72
             diff_gutter_fg: rgb(130, 77, 91),         // #824d5b
             bg_visual: rgb(182, 195, 181),            // #b6c3b5
-            paste_bg: rgb(228, 220, 212),             // #e4dcd4
-            paste_fg: rgb(61, 43, 90),                // #3d2b5a
-            paste_dim: rgb(130, 77, 91),              // #824d5b
+            paste_bg: rgb(240, 234, 229),             // #f0eae5
+            paste_fg: rgb(130, 77, 91),               // #824d5b
+            paste_dim: rgb(131, 122, 114),            // #837a72
             md_heading_h1: rgb(34, 61, 144),          // #223d90
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(34, 61, 144), // #223d90
+            md_heading_h2: rgb(110, 51, 206), // #6e33ce
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(34, 61, 144), // #223d90
+            md_heading_h3: rgb(172, 84, 2), // #ac5402
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(34, 61, 144), // #223d90
+            md_heading_h4: rgb(57, 104, 71), // #396847
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(61, 43, 90), // #3d2b5a
             md_heading_h5_mod: Modifier::BOLD,
             md_heading_h6: rgb(131, 122, 114), // #837a72
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(57, 104, 71),          // #396847
-            md_task_checked: rgb(57, 104, 71),  // #396847
-            md_task_unchecked: rgb(61, 43, 90), // #3d2b5a
-            md_muted: rgb(131, 122, 114),       // #837a72
-            md_quote: rgb(172, 84, 2),          // #ac5402
-            md_code_bg: rgb(228, 220, 212),     // #e4dcd4
-            md_text: rgb(61, 43, 90),           // #3d2b5a
-            link_fg: rgb(34, 61, 144),          // #223d90
+            md_code: rgb(57, 104, 71),           // #396847
+            md_task_checked: rgb(52, 94, 100),   // #345e64
+            md_task_unchecked: rgb(55, 52, 114), // #373472
+            md_muted: rgb(131, 122, 114),        // #837a72
+            md_quote: rgb(172, 84, 2),           // #ac5402
+            md_code_bg: rgb(233, 227, 220),      // #e9e3dc
+            md_text: rgb(61, 43, 90),            // #3d2b5a
+            link_fg: rgb(34, 61, 144),           // #223d90
         }
     }
 
@@ -1436,66 +1436,66 @@ impl Theme {
             bg_base: rgb(242, 236, 188),            // #f2ecbc
             bg_light: rgb(234, 228, 184),           // #eae4b8
             bg_dark: rgb(220, 213, 172),            // #dcd5ac
-            bg_highlight: rgb(165, 160, 133),       // #a5a085
-            bg_hover: rgb(211, 206, 170),           // #d3ceaa
-            bg_terminal: rgb(242, 236, 188),        // #f2ecbc
-            accent_user: rgb(84, 84, 100),          // #545464
+            bg_highlight: rgb(211, 206, 166),       // #d3cea6
+            bg_hover: rgb(226, 221, 179),           // #e2ddb3
+            bg_terminal: rgb(254, 248, 200),        // #fef8c8
+            accent_user: rgb(80, 94, 128),          // #505e80
             accent_assistant: rgb(118, 107, 144),   // #766b90
-            accent_thinking: rgb(118, 107, 144),    // #766b90
-            accent_tool: rgb(138, 137, 128),        // #8a8980
+            accent_thinking: rgb(152, 86, 112),     // #985670
+            accent_tool: rgb(135, 134, 127),        // #87867f
             accent_system: rgb(90, 119, 133),       // #5a7785
             accent_error: rgb(232, 36, 36),         // #e82424
-            accent_success: rgb(110, 145, 95),      // #6e915f
-            accent_running: rgb(118, 107, 144),     // #766b90
-            accent_skill: rgb(90, 119, 133),        // #5a7785
+            accent_success: rgb(109, 142, 95),      // #6d8e5f
+            accent_running: rgb(122, 132, 150),     // #7a8496
+            accent_skill: rgb(200, 64, 83),         // #c84053
             text_primary: rgb(84, 84, 100),         // #545464
-            text_secondary: rgb(84, 84, 100),       // #545464
+            text_secondary: rgb(103, 102, 111),     // #67666f
             gray_dim: rgb(138, 137, 128),           // #8a8980
-            gray: rgb(138, 137, 128),               // #8a8980
-            gray_bright: rgb(138, 137, 128),        // #8a8980
-            command: rgb(222, 152, 0),              // #de9800
-            path: rgb(204, 109, 0),                 // #cc6d00
-            running: rgb(94, 133, 122),             // #5e857a
+            gray: rgb(135, 134, 127),               // #87867f
+            gray_bright: rgb(128, 127, 125),        // #807f7d
+            command: rgb(167, 125, 40),             // #a77d28
+            path: rgb(168, 102, 30),                // #a8661e
+            running: rgb(131, 111, 74),             // #836f4a
             warning: rgb(204, 109, 0),              // #cc6d00
-            fuzzy_accent: rgb(118, 107, 144),       // #766b90
-            accent_plan: rgb(222, 152, 0),          // #de9800
-            accent_verify: rgb(118, 107, 144),      // #766b90
-            accent_remember: rgb(110, 145, 95),     // #6e915f
+            fuzzy_accent: rgb(77, 105, 155),        // #4d699b
+            accent_plan: rgb(157, 128, 66),         // #9d8042
+            accent_verify: rgb(179, 91, 121),       // #b35b79
+            accent_remember: rgb(76, 99, 66),       // #4c6342
             selection_border: rgb(67, 42, 98),      // #432a62
             hover_border: rgb(118, 107, 144),       // #766b90
             prompt_border: rgb(113, 110, 97),       // #716e61
             prompt_border_active: rgb(93, 87, 163), // #5d57a3
             accent_model: rgb(94, 133, 122),        // #5e857a
-            scrollbar_bg: rgb(242, 236, 188),       // #f2ecbc
-            scrollbar_fg: rgb(217, 210, 179),       // #d9d2b3
+            scrollbar_bg: rgb(232, 226, 178),       // #e8e2b2
+            scrollbar_fg: rgb(201, 195, 169),       // #c9c3a9
             diff_delete_bg: rgb(233, 198, 165),     // #e9c6a5
             diff_delete_fg: rgb(200, 64, 83),       // #c84053
             diff_insert_bg: rgb(213, 216, 168),     // #d5d8a8
-            diff_insert_fg: rgb(110, 145, 95),      // #6e915f
-            diff_equal_fg: rgb(138, 137, 128),      // #8a8980
+            diff_insert_fg: rgb(94, 123, 81),       // #5e7b51
+            diff_equal_fg: rgb(135, 134, 127),      // #87867f
             diff_gutter_fg: rgb(118, 107, 144),     // #766b90
             bg_visual: rgb(192, 208, 156),          // #c0d09c
-            paste_bg: rgb(220, 213, 172),           // #dcd5ac
-            paste_fg: rgb(138, 137, 128),           // #8a8980
+            paste_bg: rgb(247, 241, 193),           // #f7f1c1
+            paste_fg: rgb(128, 127, 125),           // #807f7d
             paste_dim: rgb(138, 137, 128),          // #8a8980
             md_heading_h1: rgb(84, 84, 100),        // #545464
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(84, 84, 100), // #545464
+            md_heading_h2: rgb(77, 105, 155), // #4d699b
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(84, 84, 100), // #545464
+            md_heading_h3: rgb(94, 133, 122), // #5e857a
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(84, 84, 100), // #545464
+            md_heading_h4: rgb(111, 137, 78), // #6f894e
             md_heading_h4_mod: Modifier::BOLD,
-            md_heading_h5: rgb(138, 137, 128), // #8a8980
+            md_heading_h5: rgb(135, 134, 127), // #87867f
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(138, 137, 128), // #8a8980
+            md_heading_h6: rgb(164, 105, 100), // #a46964
             md_heading_h6_mod: Modifier::empty(),
             md_code: rgb(111, 137, 78),            // #6f894e
-            md_task_checked: rgb(110, 145, 95),    // #6e915f
-            md_task_unchecked: rgb(138, 137, 128), // #8a8980
-            md_muted: rgb(138, 137, 128),          // #8a8980
+            md_task_checked: rgb(109, 142, 95),    // #6d8e5f
+            md_task_unchecked: rgb(112, 112, 115), // #707073
+            md_muted: rgb(135, 134, 127),          // #87867f
             md_quote: rgb(143, 76, 0),             // #8f4c00
-            md_code_bg: rgb(220, 213, 172),        // #dcd5ac
+            md_code_bg: rgb(216, 210, 162),        // #d8d2a2
             md_text: rgb(84, 84, 100),             // #545464
             link_fg: rgb(77, 105, 155),            // #4d699b
         }
@@ -1506,69 +1506,1205 @@ impl Theme {
         Self {
             bg_base: rgb(242, 241, 239),              // #f2f1ef
             bg_light: rgb(226, 225, 223),             // #e2e1df
-            bg_dark: rgb(226, 225, 223),              // #e2e1df
+            bg_dark: rgb(237, 236, 234),              // #edecea
             bg_highlight: rgb(221, 221, 219),         // #dddddb
-            bg_hover: rgb(221, 221, 219),             // #dddddb
-            bg_terminal: rgb(242, 241, 239),          // #f2f1ef
-            accent_user: rgb(34, 38, 45),             // #22262d
+            bg_hover: rgb(232, 231, 229),             // #e8e7e5
+            bg_terminal: rgb(247, 246, 244),          // #f7f6f4
+            accent_user: rgb(64, 86, 84),             // #405654
             accent_assistant: rgb(98, 76, 131),       // #624c83
-            accent_thinking: rgb(98, 76, 131),        // #624c83
-            accent_tool: rgb(109, 109, 105),          // #6d6d69
-            accent_system: rgb(102, 147, 191),        // #6693bf
+            accent_thinking: rgb(133, 74, 114),       // #854a72
+            accent_tool: rgb(141, 98, 96),            // #8d6260
+            accent_system: rgb(99, 142, 184),         // #638eb8
             accent_error: rgb(215, 71, 75),           // #d7474b
             accent_success: rgb(110, 145, 95),        // #6e915f
-            accent_running: rgb(98, 76, 131),         // #624c83
-            accent_skill: rgb(102, 147, 191),         // #6693bf
+            accent_running: rgb(79, 65, 105),         // #4f4169
+            accent_skill: rgb(69, 99, 129),           // #456381
             text_primary: rgb(34, 38, 45),            // #22262d
-            text_secondary: rgb(34, 38, 45),          // #22262d
-            gray_dim: rgb(109, 109, 105),             // #6d6d69
-            gray: rgb(109, 109, 105),                 // #6d6d69
+            text_secondary: rgb(59, 62, 68),          // #3b3e44
+            gray_dim: rgb(146, 148, 150),             // #929496
+            gray: rgb(117, 119, 123),                 // #75777b
             gray_bright: rgb(109, 109, 105),          // #6d6d69
-            command: rgb(119, 113, 63),               // #77713f
+            command: rgb(77, 105, 155),               // #4d699b
             path: rgb(204, 109, 0),                   // #cc6d00
-            running: rgb(89, 123, 117),               // #597b75
+            running: rgb(78, 140, 162),               // #4e8ca2
             warning: rgb(119, 113, 63),               // #77713f
             fuzzy_accent: rgb(94, 133, 122),          // #5e857a
-            accent_plan: rgb(222, 152, 0),            // #de9800
+            accent_plan: rgb(184, 129, 9),            // #b88109
             accent_verify: rgb(118, 107, 144),        // #766b90
-            accent_remember: rgb(110, 145, 95),       // #6e915f
+            accent_remember: rgb(87, 113, 80),        // #577150
             selection_border: rgb(221, 221, 219),     // #dddddb
-            hover_border: rgb(221, 221, 219),         // #dddddb
-            prompt_border: rgb(221, 221, 219),        // #dddddb
-            prompt_border_active: rgb(221, 221, 219), // #dddddb
+            hover_border: rgb(207, 207, 207),         // #cfcfcf
+            prompt_border: rgb(186, 186, 187),        // #bababb
+            prompt_border_active: rgb(151, 173, 166), // #97ada6
             accent_model: rgb(89, 123, 117),          // #597b75
-            scrollbar_bg: rgb(242, 241, 239),         // #f2f1ef
+            scrollbar_bg: rgb(254, 253, 251),         // #fefdfb
             scrollbar_fg: rgb(215, 214, 212),         // #d7d6d4
             diff_delete_bg: rgb(237, 224, 219),       // #ede0db
-            diff_delete_fg: rgb(217, 165, 148),       // #d9a594
+            diff_delete_fg: rgb(152, 115, 104),       // #987368
             diff_insert_bg: rgb(213, 220, 207),       // #d5dccf
-            diff_insert_fg: rgb(110, 145, 95),        // #6e915f
+            diff_insert_fg: rgb(99, 130, 86),         // #638256
             diff_equal_fg: rgb(109, 109, 105),        // #6d6d69
             diff_gutter_fg: rgb(159, 159, 153),       // #9f9f99
             bg_visual: rgb(198, 198, 197),            // #c6c6c5
-            paste_bg: rgb(226, 225, 223),             // #e2e1df
+            paste_bg: rgb(208, 207, 205),             // #d0cfcd
             paste_fg: rgb(109, 109, 105),             // #6d6d69
-            paste_dim: rgb(109, 109, 105),            // #6d6d69
+            paste_dim: rgb(139, 141, 142),            // #8b8d8e
             md_heading_h1: rgb(34, 38, 45),           // #22262d
             md_heading_h1_mod: Modifier::BOLD,
-            md_heading_h2: rgb(34, 38, 45), // #22262d
+            md_heading_h2: rgb(77, 105, 155), // #4d699b
             md_heading_h2_mod: Modifier::BOLD,
-            md_heading_h3: rgb(34, 38, 45), // #22262d
+            md_heading_h3: rgb(89, 123, 117), // #597b75
             md_heading_h3_mod: Modifier::BOLD,
-            md_heading_h4: rgb(34, 38, 45), // #22262d
+            md_heading_h4: rgb(111, 137, 78), // #6f894e
             md_heading_h4_mod: Modifier::BOLD,
             md_heading_h5: rgb(109, 109, 105), // #6d6d69
             md_heading_h5_mod: Modifier::BOLD,
-            md_heading_h6: rgb(109, 109, 105), // #6d6d69
+            md_heading_h6: rgb(86, 88, 87), // #565857
             md_heading_h6_mod: Modifier::empty(),
-            md_code: rgb(34, 38, 45),              // #22262d
-            md_task_checked: rgb(110, 145, 95),    // #6e915f
-            md_task_unchecked: rgb(109, 109, 105), // #6d6d69
-            md_muted: rgb(109, 109, 105),          // #6d6d69
-            md_quote: rgb(194, 64, 68),            // #c24044
-            md_code_bg: rgb(226, 225, 223),        // #e2e1df
-            md_text: rgb(34, 38, 45),              // #22262d
-            link_fg: rgb(109, 109, 105),           // #6d6d69
+            md_code: rgb(204, 109, 0),          // #cc6d00
+            md_task_checked: rgb(110, 145, 95), // #6e915f
+            md_task_unchecked: rgb(86, 88, 87), // #565857
+            md_muted: rgb(106, 119, 129),       // #6a7781
+            md_quote: rgb(194, 64, 68),         // #c24044
+            md_code_bg: rgb(216, 215, 213),     // #d8d7d5
+            md_text: rgb(34, 38, 45),           // #22262d
+            link_fg: rgb(109, 109, 105),        // #6d6d69
+        }
+    }
+
+    /// Nord Dark (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn nord() -> Self {
+        Self {
+            bg_base: rgb(46, 52, 64),                 // #2e3440
+            bg_light: rgb(59, 66, 82),                // #3b4252
+            bg_dark: rgb(52, 59, 73),                 // #343b49
+            bg_highlight: rgb(74, 97, 110),           // #4a616e
+            bg_hover: rgb(71, 92, 105),               // #475c69
+            bg_terminal: rgb(80, 86, 98),             // #505662
+            accent_user: rgb(176, 207, 220),          // #b0cfdc
+            accent_assistant: rgb(129, 161, 193),     // #81a1c1
+            accent_thinking: rgb(177, 180, 169),      // #b1b4a9
+            accent_tool: rgb(200, 212, 205),          // #c8d4cd
+            accent_system: rgb(94, 129, 172),         // #5e81ac
+            accent_error: rgb(191, 97, 106),          // #bf616a
+            accent_success: rgb(163, 190, 140),       // #a3be8c
+            accent_running: rgb(148, 142, 167),       // #948ea7
+            accent_skill: rgb(120, 133, 172),         // #7885ac
+            text_primary: rgb(236, 239, 244),         // #eceff4
+            text_secondary: rgb(216, 222, 233),       // #d8dee9
+            gray_dim: rgb(114, 120, 132),             // #727884
+            gray: rgb(124, 132, 147),                 // #7c8493
+            gray_bright: rgb(187, 190, 197),          // #bbbec5
+            command: rgb(235, 214, 170),              // #ebd6aa
+            path: rgb(161, 184, 208),                 // #a1b8d0
+            running: rgb(108, 153, 166),              // #6c99a6
+            warning: rgb(235, 203, 139),              // #ebcb8b
+            fuzzy_accent: rgb(136, 192, 208),         // #88c0d0
+            accent_plan: rgb(205, 195, 167),          // #cdc3a7
+            accent_verify: rgb(180, 142, 173),        // #b48ead
+            accent_remember: rgb(149, 178, 161),      // #95b2a1
+            selection_border: rgb(92, 112, 135),      // #5c7087
+            hover_border: rgb(75, 82, 98),            // #4b5262
+            prompt_border: rgb(59, 66, 82),           // #3b4252
+            prompt_border_active: rgb(108, 153, 166), // #6c99a6
+            accent_model: rgb(143, 188, 187),         // #8fbcbb
+            scrollbar_bg: rgb(41, 47, 59),            // #292f3b
+            scrollbar_fg: rgb(59, 66, 82),            // #3b4252
+            diff_delete_bg: rgb(78, 62, 73),          // #4e3e49
+            diff_delete_fg: rgb(201, 121, 128),       // #c97980
+            diff_insert_bg: rgb(72, 82, 81),          // #485251
+            diff_insert_fg: rgb(163, 190, 140),       // #a3be8c
+            diff_equal_fg: rgb(124, 132, 147),        // #7c8493
+            diff_gutter_fg: rgb(92, 101, 120),        // #5c6578
+            bg_visual: rgb(66, 83, 96),               // #425360
+            paste_bg: rgb(72, 78, 90),                // #484e5a
+            paste_fg: rgb(187, 190, 197),             // #bbbec5
+            paste_dim: rgb(121, 127, 138),            // #797f8a
+            md_heading_h1: rgb(129, 161, 193),        // #81a1c1
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(136, 192, 208), // #88c0d0
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(180, 142, 173), // #b48ead
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(163, 190, 140), // #a3be8c
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(216, 222, 233), // #d8dee9
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(124, 132, 147), // #7c8493
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(163, 190, 140),           // #a3be8c
+            md_task_checked: rgb(142, 172, 150),   // #8eac96
+            md_task_unchecked: rgb(179, 194, 215), // #b3c2d7
+            md_muted: rgb(124, 132, 147),          // #7c8493
+            md_quote: rgb(235, 203, 139),          // #ebcb8b
+            md_code_bg: rgb(64, 72, 89),           // #404859
+            md_text: rgb(216, 222, 233),           // #d8dee9
+            link_fg: rgb(136, 192, 208),           // #88c0d0
+        }
+    }
+
+    /// Catppuccin Mocha (Blur) (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn catppuccin_mocha() -> Self {
+        Self {
+            bg_base: rgb(30, 30, 46),                 // #1e1e2e
+            bg_light: rgb(49, 50, 68),                // #313244
+            bg_dark: rgb(24, 24, 37),                 // #181825
+            bg_highlight: rgb(36, 36, 53),            // #242435
+            bg_hover: rgb(43, 44, 61),                // #2b2c3d
+            bg_terminal: rgb(18, 18, 34),             // #121222
+            accent_user: rgb(171, 197, 247),          // #abc5f7
+            accent_assistant: rgb(203, 166, 247),     // #cba6f7
+            accent_thinking: rgb(175, 160, 212),      // #afa0d4
+            accent_tool: rgb(203, 177, 206),          // #cbb1ce
+            accent_system: rgb(148, 226, 213),        // #94e2d5
+            accent_error: rgb(243, 139, 168),         // #f38ba8
+            accent_success: rgb(166, 227, 161),       // #a6e3a1
+            accent_running: rgb(137, 220, 235),       // #89dceb
+            accent_skill: rgb(148, 204, 202),         // #94ccca
+            text_primary: rgb(205, 214, 244),         // #cdd6f4
+            text_secondary: rgb(177, 185, 212),       // #b1b9d4
+            gray_dim: rgb(88, 91, 112),               // #585b70
+            gray: rgb(147, 153, 178),                 // #9399b2
+            gray_bright: rgb(186, 194, 222),          // #bac2de
+            command: rgb(235, 211, 145),              // #ebd391
+            path: rgb(250, 179, 135),                 // #fab387
+            running: rgb(107, 215, 202),              // #6bd7ca
+            warning: rgb(249, 226, 175),              // #f9e2af
+            fuzzy_accent: rgb(137, 180, 250),         // #89b4fa
+            accent_plan: rgb(218, 204, 176),          // #daccb0
+            accent_verify: rgb(245, 194, 231),        // #f5c2e7
+            accent_remember: rgb(137, 216, 139),      // #89d88b
+            selection_border: rgb(203, 166, 247),     // #cba6f7
+            hover_border: rgb(49, 50, 68),            // #313244
+            prompt_border: rgb(83, 85, 105),          // #535569
+            prompt_border_active: rgb(180, 190, 254), // #b4befe
+            accent_model: rgb(242, 205, 205),         // #f2cdcd
+            scrollbar_bg: rgb(40, 40, 56),            // #282838
+            scrollbar_fg: rgb(91, 94, 115),           // #5b5e73
+            diff_delete_bg: rgb(62, 46, 64),          // #3e2e40
+            diff_delete_fg: rgb(243, 139, 168),       // #f38ba8
+            diff_insert_bg: rgb(50, 59, 63),          // #323b3f
+            diff_insert_fg: rgb(166, 227, 161),       // #a6e3a1
+            diff_equal_fg: rgb(147, 153, 178),        // #9399b2
+            diff_gutter_fg: rgb(80, 81, 98),          // #505162
+            bg_visual: rgb(66, 68, 87),               // #424457
+            paste_bg: rgb(64, 64, 80),                // #404050
+            paste_fg: rgb(186, 194, 222),             // #bac2de
+            paste_dim: rgb(113, 116, 133),            // #717485
+            md_heading_h1: rgb(205, 214, 244),        // #cdd6f4
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(137, 180, 250), // #89b4fa
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(249, 226, 175), // #f9e2af
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(166, 227, 161), // #a6e3a1
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(186, 194, 222), // #bac2de
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(147, 153, 178), // #9399b2
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(166, 227, 161),           // #a6e3a1
+            md_task_checked: rgb(178, 223, 186),   // #b2dfba
+            md_task_unchecked: rgb(186, 194, 222), // #bac2de
+            md_muted: rgb(147, 153, 178),          // #9399b2
+            md_quote: rgb(250, 179, 135),          // #fab387
+            md_code_bg: rgb(56, 56, 72),           // #383848
+            md_text: rgb(205, 214, 244),           // #cdd6f4
+            link_fg: rgb(180, 190, 254),           // #b4befe
+        }
+    }
+
+    /// Nightfox - opaque (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn nightfox() -> Self {
+        Self {
+            bg_base: rgb(25, 35, 48),              // #192330
+            bg_light: rgb(31, 43, 59),             // #1f2b3b
+            bg_dark: rgb(19, 26, 36),              // #131a24
+            bg_highlight: rgb(43, 53, 66),         // #2b3542
+            bg_hover: rgb(44, 61, 84),             // #2c3d54
+            bg_terminal: rgb(59, 69, 82),          // #3b4552
+            accent_user: rgb(177, 184, 191),       // #b1b8bf
+            accent_assistant: rgb(157, 121, 214),  // #9d79d6
+            accent_thinking: rgb(135, 126, 184),   // #877eb8
+            accent_tool: rgb(204, 168, 178),       // #cca8b2
+            accent_system: rgb(113, 156, 214),     // #719cd6
+            accent_error: rgb(201, 79, 109),       // #c94f6d
+            accent_success: rgb(129, 178, 154),    // #81b29a
+            accent_running: rgb(170, 108, 182),    // #aa6cb6
+            accent_skill: rgb(122, 213, 214),      // #7ad5d6
+            text_primary: rgb(214, 214, 215),      // #d6d6d7
+            text_secondary: rgb(205, 206, 207),    // #cdcecf
+            gray_dim: rgb(115, 128, 145),          // #738091
+            gray: rgb(113, 131, 155),              // #71839b
+            gray_bright: rgb(165, 167, 172),       // #a5a7ac
+            command: rgb(134, 171, 220),           // #86abdc
+            path: rgb(246, 176, 121),              // #f6b079
+            running: rgb(99, 205, 207),            // #63cdcf
+            warning: rgb(219, 192, 116),           // #dbc074
+            fuzzy_accent: rgb(244, 162, 97),       // #f4a261
+            accent_plan: rgb(214, 164, 114),       // #d6a472
+            accent_verify: rgb(186, 161, 226),     // #baa1e2
+            accent_remember: rgb(140, 155, 178),   // #8c9bb2
+            selection_border: rgb(60, 83, 114),    // #3c5372
+            hover_border: rgb(57, 80, 109),        // #39506d
+            prompt_border: rgb(32, 45, 61),        // #202d3d
+            prompt_border_active: rgb(93, 85, 85), // #5d5555
+            accent_model: rgb(218, 199, 146),      // #dac792
+            scrollbar_bg: rgb(28, 39, 54),         // #1c2736
+            scrollbar_fg: rgb(45, 60, 81),         // #2d3c51
+            diff_delete_bg: rgb(64, 45, 61),       // #402d3d
+            diff_delete_fg: rgb(204, 88, 116),     // #cc5874
+            diff_insert_bg: rgb(48, 66, 71),       // #304247
+            diff_insert_fg: rgb(129, 178, 154),    // #81b29a
+            diff_equal_fg: rgb(115, 128, 145),     // #738091
+            diff_gutter_fg: rgb(113, 131, 155),    // #71839b
+            bg_visual: rgb(60, 84, 84),            // #3c5454
+            paste_bg: rgb(51, 61, 74),             // #333d4a
+            paste_fg: rgb(165, 167, 172),          // #a5a7ac
+            paste_dim: rgb(115, 128, 145),         // #738091
+            md_heading_h1: rgb(134, 171, 220),     // #86abdc
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(157, 121, 214), // #9d79d6
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(219, 192, 116), // #dbc074
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(129, 178, 154), // #81b29a
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(205, 206, 207), // #cdcecf
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(115, 128, 145), // #738091
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(129, 178, 154),           // #81b29a
+            md_task_checked: rgb(154, 189, 172),   // #9abdac
+            md_task_unchecked: rgb(177, 191, 209), // #b1bfd1
+            md_muted: rgb(115, 128, 145),          // #738091
+            md_quote: rgb(246, 176, 121),          // #f6b079
+            md_code_bg: rgb(22, 30, 42),           // #161e2a
+            md_text: rgb(205, 206, 207),           // #cdcecf
+            link_fg: rgb(134, 171, 220),           // #86abdc
+        }
+    }
+
+    /// Terafox - opaque (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn terafox() -> Self {
+        Self {
+            bg_base: rgb(21, 37, 40),              // #152528
+            bg_light: rgb(28, 46, 48),             // #1c2e30
+            bg_dark: rgb(15, 28, 30),              // #0f1c1e
+            bg_highlight: rgb(39, 55, 58),         // #27373a
+            bg_hover: rgb(46, 68, 70),             // #2e4446
+            bg_terminal: rgb(9, 25, 28),           // #09191c
+            accent_user: rgb(213, 191, 201),       // #d5bfc9
+            accent_assistant: rgb(173, 92, 124),   // #ad5c7c
+            accent_thinking: rgb(141, 110, 132),   // #8d6e84
+            accent_tool: rgb(237, 213, 202),       // #edd5ca
+            accent_system: rgb(90, 147, 170),      // #5a93aa
+            accent_error: rgb(232, 92, 81),        // #e85c51
+            accent_success: rgb(122, 164, 161),    // #7aa4a1
+            accent_running: rgb(203, 217, 216),    // #cbd9d8
+            accent_skill: rgb(115, 130, 156),      // #73829c
+            text_primary: rgb(234, 238, 238),      // #eaeeee
+            text_secondary: rgb(230, 234, 234),    // #e6eaea
+            gray_dim: rgb(88, 123, 123),           // #587b7b
+            gray: rgb(109, 127, 139),              // #6d7f8b
+            gray_bright: rgb(179, 186, 187),       // #b3babb
+            command: rgb(210, 153, 131),           // #d29983
+            path: rgb(255, 150, 100),              // #ff9664
+            running: rgb(161, 205, 216),           // #a1cdd8
+            warning: rgb(253, 164, 127),           // #fda47f
+            fuzzy_accent: rgb(255, 131, 73),       // #ff8349
+            accent_plan: rgb(225, 176, 154),       // #e1b09a
+            accent_verify: rgb(185, 116, 144),     // #b97490
+            accent_remember: rgb(142, 178, 175),   // #8eb2af
+            selection_border: rgb(66, 94, 94),     // #425e5e
+            hover_border: rgb(45, 79, 86),         // #2d4f56
+            prompt_border: rgb(28, 49, 53),        // #1c3135
+            prompt_border_active: rgb(94, 79, 66), // #5e4f42
+            accent_model: rgb(247, 186, 160),      // #f7baa0
+            scrollbar_bg: rgb(24, 42, 44),         // #182a2c
+            scrollbar_fg: rgb(42, 62, 65),         // #2a3e41
+            diff_delete_bg: rgb(67, 49, 49),       // #433131
+            diff_delete_fg: rgb(232, 92, 81),      // #e85c51
+            diff_insert_bg: rgb(43, 65, 67),       // #2b4143
+            diff_insert_fg: rgb(122, 164, 161),    // #7aa4a1
+            diff_equal_fg: rgb(109, 127, 139),     // #6d7f8b
+            diff_gutter_fg: rgb(88, 123, 123),     // #587b7b
+            bg_visual: rgb(55, 80, 81),            // #375051
+            paste_bg: rgb(55, 71, 74),             // #37474a
+            paste_fg: rgb(179, 186, 187),          // #b3babb
+            paste_dim: rgb(88, 123, 123),          // #587b7b
+            md_heading_h1: rgb(115, 163, 183),     // #73a3b7
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(173, 92, 124), // #ad5c7c
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(253, 164, 127), // #fda47f
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(90, 147, 170), // #5a93aa
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(230, 234, 234), // #e6eaea
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(109, 127, 139), // #6d7f8b
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(122, 164, 161),           // #7aa4a1
+            md_task_checked: rgb(156, 186, 184),   // #9cbab8
+            md_task_unchecked: rgb(188, 208, 215), // #bcd0d7
+            md_muted: rgb(109, 127, 139),          // #6d7f8b
+            md_quote: rgb(255, 150, 100),          // #ff9664
+            md_code_bg: rgb(18, 32, 35),           // #122023
+            md_text: rgb(230, 234, 234),           // #e6eaea
+            link_fg: rgb(115, 163, 183),           // #73a3b7
+        }
+    }
+
+    /// Tokyo Night Dark (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn tokyo_night_dark() -> Self {
+        Self {
+            bg_base: rgb(10, 10, 13),              // #0a0a0d
+            bg_light: rgb(30, 32, 46),             // #1e202e
+            bg_dark: rgb(20, 20, 23),              // #141417
+            bg_highlight: rgb(32, 35, 48),         // #202330
+            bg_hover: rgb(23, 25, 35),             // #171923
+            bg_terminal: rgb(36, 36, 39),          // #242427
+            accent_user: rgb(247, 118, 142),       // #f7768e
+            accent_assistant: rgb(187, 154, 247),  // #bb9af7
+            accent_thinking: rgb(138, 124, 188),   // #8a7cbc
+            accent_tool: rgb(88, 135, 163),        // #5887a3
+            accent_system: rgb(13, 160, 186),      // #0da0ba
+            accent_error: rgb(219, 75, 75),        // #db4b4b
+            accent_success: rgb(68, 157, 171),     // #449dab
+            accent_running: rgb(162, 175, 250),    // #a2affa
+            accent_skill: rgb(60, 165, 194),       // #3ca5c2
+            text_primary: rgb(169, 177, 214),      // #a9b1d6
+            text_secondary: rgb(150, 157, 190),    // #969dbe
+            gray_dim: rgb(70, 72, 89),             // #464859
+            gray: rgb(88, 95, 128),                // #585f80
+            gray_bright: rgb(120, 124, 153),       // #787c99
+            command: rgb(122, 162, 247),           // #7aa2f7
+            path: rgb(192, 118, 142),              // #c0768e
+            running: rgb(125, 207, 255),           // #7dcfff
+            warning: rgb(224, 175, 104),           // #e0af68
+            fuzzy_accent: rgb(115, 122, 162),      // #737aa2
+            accent_plan: rgb(225, 192, 141),       // #e1c08d
+            accent_verify: rgb(157, 136, 211),     // #9d88d3
+            accent_remember: rgb(116, 201, 145),   // #74c991
+            selection_border: rgb(32, 35, 48),     // #202330
+            hover_border: rgb(20, 20, 26),         // #14141a
+            prompt_border: rgb(25, 25, 33),        // #191921
+            prompt_border_active: rgb(66, 69, 93), // #42455d
+            accent_model: rgb(13, 185, 215),       // #0db9d7
+            scrollbar_bg: rgb(44, 44, 47),         // #2c2c2f
+            scrollbar_fg: rgb(20, 21, 28),         // #14151c
+            diff_delete_bg: rgb(41, 21, 20),       // #291514
+            diff_delete_fg: rgb(162, 80, 68),      // #a25044
+            diff_insert_bg: rgb(33, 52, 42),       // #21342a
+            diff_insert_fg: rgb(116, 201, 145),    // #74c991
+            diff_equal_fg: rgb(88, 95, 128),       // #585f80
+            diff_gutter_fg: rgb(66, 71, 97),       // #424761
+            bg_visual: rgb(45, 50, 68),            // #2d3244
+            paste_bg: rgb(15, 15, 18),             // #0f0f12
+            paste_fg: rgb(120, 124, 153),          // #787c99
+            paste_dim: rgb(70, 72, 89),            // #464859
+            md_heading_h1: rgb(187, 154, 247),     // #bb9af7
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(122, 162, 247), // #7aa2f7
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(13, 185, 215), // #0db9d7
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(133, 208, 183), // #85d0b7
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(120, 124, 153), // #787c99
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(88, 95, 128), // #585f80
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(133, 208, 183),           // #85d0b7
+            md_task_checked: rgb(116, 201, 145),   // #74c991
+            md_task_unchecked: rgb(120, 124, 153), // #787c99
+            md_muted: rgb(88, 95, 128),            // #585f80
+            md_quote: rgb(192, 118, 142),          // #c0768e
+            md_code_bg: rgb(28, 28, 31),           // #1c1c1f
+            md_text: rgb(169, 177, 214),           // #a9b1d6
+            link_fg: rgb(122, 162, 247),           // #7aa2f7
+        }
+    }
+
+    /// Serendipity Sunset (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn serendipity_sunset() -> Self {
+        Self {
+            bg_base: rgb(32, 34, 49),                 // #202231
+            bg_light: rgb(43, 45, 60),                // #2b2d3c
+            bg_dark: rgb(39, 41, 56),                 // #272938
+            bg_highlight: rgb(47, 49, 64),            // #2f3140
+            bg_hover: rgb(52, 54, 69),                // #343645
+            bg_terminal: rgb(27, 29, 44),             // #1b1d2c
+            accent_user: rgb(242, 243, 249),          // #f2f3f9
+            accent_assistant: rgb(112, 155, 189),     // #709bbd
+            accent_thinking: rgb(143, 162, 186),      // #8fa2ba
+            accent_tool: rgb(184, 186, 196),          // #b8bac4
+            accent_system: rgb(145, 176, 204),        // #91b0cc
+            accent_error: rgb(209, 145, 143),         // #d1918f
+            accent_success: rgb(130, 173, 154),       // #82ad9a
+            accent_running: rgb(129, 148, 170),       // #8194aa
+            accent_skill: rgb(185, 148, 154),         // #b9949a
+            text_primary: rgb(222, 224, 239),         // #dee0ef
+            text_secondary: rgb(199, 201, 216),       // #c7c9d8
+            gray_dim: rgb(107, 109, 124),             // #6b6d7c
+            gray: rgb(141, 143, 158),                 // #8d8f9e
+            gray_bright: rgb(154, 156, 171),          // #9a9cab
+            command: rgb(207, 185, 153),              // #cfb999
+            path: rgb(214, 180, 180),                 // #d6b4b4
+            running: rgb(135, 151, 203),              // #8797cb
+            warning: rgb(201, 168, 116),              // #c9a874
+            fuzzy_accent: rgb(192, 169, 173),         // #c0a9ad
+            accent_plan: rgb(174, 164, 138),          // #aea48a
+            accent_verify: rgb(163, 146, 220),        // #a392dc
+            accent_remember: rgb(158, 188, 180),      // #9ebcb4
+            selection_border: rgb(165, 141, 145),     // #a58d91
+            hover_border: rgb(42, 44, 59),            // #2a2c3b
+            prompt_border: rgb(47, 49, 64),           // #2f3140
+            prompt_border_active: rgb(117, 102, 110), // #75666e
+            accent_model: rgb(160, 182, 232),         // #a0b6e8
+            scrollbar_bg: rgb(20, 22, 37),            // #141625
+            scrollbar_fg: rgb(57, 59, 74),            // #393b4a
+            diff_delete_bg: rgb(58, 51, 63),          // #3a333f
+            diff_delete_fg: rgb(209, 145, 143),       // #d1918f
+            diff_insert_bg: rgb(47, 55, 65),          // #2f3741
+            diff_insert_fg: rgb(130, 173, 154),       // #82ad9a
+            diff_equal_fg: rgb(141, 143, 158),        // #8d8f9e
+            diff_gutter_fg: rgb(107, 109, 124),       // #6b6d7c
+            bg_visual: rgb(68, 63, 75),               // #443f4b
+            paste_bg: rgb(66, 68, 83),                // #424453
+            paste_fg: rgb(154, 156, 171),             // #9a9cab
+            paste_dim: rgb(114, 116, 131),            // #727483
+            md_heading_h1: rgb(209, 145, 143),        // #d1918f
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(214, 180, 180), // #d6b4b4
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(160, 182, 232), // #a0b6e8
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(163, 146, 220), // #a392dc
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(154, 156, 171), // #9a9cab
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(141, 143, 158), // #8d8f9e
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(163, 146, 220),           // #a392dc
+            md_task_checked: rgb(130, 173, 154),   // #82ad9a
+            md_task_unchecked: rgb(154, 156, 171), // #9a9cab
+            md_muted: rgb(141, 143, 158),          // #8d8f9e
+            md_quote: rgb(201, 168, 116),          // #c9a874
+            md_code_bg: rgb(58, 60, 75),           // #3a3c4b
+            md_text: rgb(222, 224, 239),           // #dee0ef
+            link_fg: rgb(214, 180, 180),           // #d6b4b4
+        }
+    }
+
+    /// Vercel Dark (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn vercel_dark() -> Self {
+        Self {
+            bg_base: rgb(10, 10, 10),              // #0a0a0a
+            bg_light: rgb(26, 26, 26),             // #1a1a1a
+            bg_dark: rgb(0, 0, 0),                 // #000000
+            bg_highlight: rgb(18, 18, 18),         // #121212
+            bg_hover: rgb(32, 32, 32),             // #202020
+            bg_terminal: rgb(48, 48, 48),          // #303030
+            accent_user: rgb(169, 199, 230),       // #a9c7e6
+            accent_assistant: rgb(241, 43, 130),   // #f12b82
+            accent_thinking: rgb(194, 94, 138),    // #c25e8a
+            accent_tool: rgb(137, 162, 188),       // #89a2bc
+            accent_system: rgb(82, 168, 255),      // #52a8ff
+            accent_error: rgb(243, 46, 64),        // #f32e40
+            accent_success: rgb(0, 172, 58),       // #00ac3a
+            accent_running: rgb(145, 94, 138),     // #915e8a
+            accent_skill: rgb(130, 130, 218),      // #8282da
+            text_primary: rgb(237, 237, 237),      // #ededed
+            text_secondary: rgb(210, 210, 210),    // #d2d2d2
+            gray_dim: rgb(135, 135, 135),          // #878787
+            gray: rgb(146, 146, 146),              // #929292
+            gray_bright: rgb(160, 160, 160),       // #a0a0a0
+            command: rgb(250, 193, 71),            // #fac147
+            path: rgb(128, 189, 250),              // #80bdfa
+            running: rgb(0, 170, 149),             // #00aa95
+            warning: rgb(255, 174, 0),             // #ffae00
+            fuzzy_accent: rgb(101, 161, 222),      // #65a1de
+            accent_plan: rgb(204, 180, 100),       // #ccb464
+            accent_verify: rgb(148, 64, 213),      // #9440d5
+            accent_remember: rgb(96, 120, 87),     // #607857
+            selection_border: rgb(46, 46, 46),     // #2e2e2e
+            hover_border: rgb(59, 59, 59),         // #3b3b3b
+            prompt_border: rgb(71, 71, 71),        // #474747
+            prompt_border_active: rgb(52, 73, 95), // #34495f
+            accent_model: rgb(196, 114, 251),      // #c472fb
+            scrollbar_bg: rgb(15, 15, 15),         // #0f0f0f
+            scrollbar_fg: rgb(70, 70, 70),         // #464646
+            diff_delete_bg: rgb(61, 18, 22),       // #3d1216
+            diff_delete_fg: rgb(243, 46, 64),      // #f32e40
+            diff_insert_bg: rgb(8, 46, 21),        // #082e15
+            diff_insert_fg: rgb(0, 172, 58),       // #00ac3a
+            diff_equal_fg: rgb(161, 161, 161),     // #a1a1a1
+            diff_gutter_fg: rgb(135, 135, 135),    // #878787
+            bg_visual: rgb(28, 50, 71),            // #1c3247
+            paste_bg: rgb(40, 40, 40),             // #282828
+            paste_fg: rgb(160, 160, 160),          // #a0a0a0
+            paste_dim: rgb(135, 135, 135),         // #878787
+            md_heading_h1: rgb(82, 168, 255),      // #52a8ff
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(196, 114, 251), // #c472fb
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(128, 189, 250), // #80bdfa
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(0, 172, 58), // #00ac3a
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(160, 160, 160), // #a0a0a0
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(184, 184, 184), // #b8b8b8
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(0, 172, 58),              // #00ac3a
+            md_task_checked: rgb(25, 171, 117),    // #19ab75
+            md_task_unchecked: rgb(137, 162, 188), // #89a2bc
+            md_muted: rgb(161, 161, 161),          // #a1a1a1
+            md_quote: rgb(255, 174, 0),            // #ffae00
+            md_code_bg: rgb(5, 5, 5),              // #050505
+            md_text: rgb(237, 237, 237),           // #ededed
+            link_fg: rgb(82, 168, 255),            // #52a8ff
+        }
+    }
+
+    /// 0x96f Theme (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn x96f() -> Self {
+        Self {
+            bg_base: rgb(38, 36, 39),               // #262427
+            bg_light: rgb(51, 48, 50),              // #333032
+            bg_dark: rgb(56, 54, 57),               // #383639
+            bg_highlight: rgb(46, 42, 46),          // #2e2a2e
+            bg_hover: rgb(69, 64, 69),              // #454045
+            bg_terminal: rgb(60, 58, 61),           // #3c3a3d
+            accent_user: rgb(253, 217, 217),        // #fdd9d9
+            accent_assistant: rgb(255, 135, 135),   // #ff8787
+            accent_thinking: rgb(210, 150, 150),    // #d29696
+            accent_tool: rgb(154, 192, 200),        // #9ac0c8
+            accent_system: rgb(73, 202, 228),       // #49cae4
+            accent_error: rgb(255, 114, 114),       // #ff7272
+            accent_success: rgb(198, 228, 114),     // #c6e472
+            accent_running: rgb(222, 166, 169),     // #dea6a9
+            accent_skill: rgb(127, 217, 235),       // #7fd9eb
+            text_primary: rgb(252, 252, 252),       // #fcfcfc
+            text_secondary: rgb(226, 226, 226),     // #e2e2e2
+            gray_dim: rgb(117, 112, 117),           // #757075
+            gray: rgb(166, 166, 165),               // #a6a6a5
+            gray_bright: rgb(188, 188, 188),        // #bcbcbc
+            command: rgb(255, 202, 88),             // #ffca58
+            path: rgb(198, 239, 247),               // #c6eff7
+            running: rgb(172, 212, 220),            // #acd4dc
+            warning: rgb(252, 157, 111),            // #fc9d6f
+            fuzzy_accent: rgb(100, 210, 232),       // #64d2e8
+            accent_plan: rgb(255, 210, 113),        // #ffd271
+            accent_verify: rgb(160, 147, 226),      // #a093e2
+            accent_remember: rgb(188, 223, 89),     // #bcdf59
+            selection_border: rgb(21, 16, 21),      // #151015
+            hover_border: rgb(74, 72, 74),          // #4a484a
+            prompt_border: rgb(96, 94, 96),         // #605e60
+            prompt_border_active: rgb(53, 94, 105), // #355e69
+            accent_model: rgb(174, 232, 244),       // #aee8f4
+            scrollbar_bg: rgb(64, 62, 65),          // #403e41
+            scrollbar_fg: rgb(82, 79, 83),          // #524f53
+            diff_delete_bg: rgb(81, 52, 54),        // #513436
+            diff_delete_fg: rgb(255, 114, 114),     // #ff7272
+            diff_insert_bg: rgb(68, 73, 49),        // #444931
+            diff_insert_fg: rgb(188, 223, 89),      // #bcdf59
+            diff_equal_fg: rgb(117, 112, 117),      // #757075
+            diff_gutter_fg: rgb(166, 166, 165),     // #a6a6a5
+            bg_visual: rgb(74, 68, 75),             // #4a444b
+            paste_bg: rgb(26, 24, 27),              // #1a181b
+            paste_fg: rgb(188, 188, 188),           // #bcbcbc
+            paste_dim: rgb(117, 112, 117),          // #757075
+            md_heading_h1: rgb(255, 210, 113),      // #ffd271
+            md_heading_h1_mod: Modifier::BOLD.union(Modifier::ITALIC),
+            md_heading_h2: rgb(198, 228, 114), // #c6e472
+            md_heading_h2_mod: Modifier::BOLD.union(Modifier::ITALIC),
+            md_heading_h3: rgb(174, 232, 244), // #aee8f4
+            md_heading_h3_mod: Modifier::BOLD.union(Modifier::ITALIC),
+            md_heading_h4: rgb(100, 210, 232), // #64d2e8
+            md_heading_h4_mod: Modifier::BOLD.union(Modifier::ITALIC),
+            md_heading_h5: rgb(188, 188, 188), // #bcbcbc
+            md_heading_h5_mod: Modifier::BOLD.union(Modifier::ITALIC),
+            md_heading_h6: rgb(117, 112, 117), // #757075
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(198, 228, 114),           // #c6e472
+            md_task_checked: rgb(188, 223, 89),    // #bcdf59
+            md_task_unchecked: rgb(188, 188, 188), // #bcbcbc
+            md_muted: rgb(117, 112, 117),          // #757075
+            md_quote: rgb(252, 157, 111),          // #fc9d6f
+            md_code_bg: rgb(33, 31, 34),           // #211f22
+            md_text: rgb(252, 252, 252),           // #fcfcfc
+            link_fg: rgb(100, 210, 232),           // #64d2e8
+        }
+    }
+
+    /// Ayu Glass Mirage (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn ayu_glass_mirage() -> Self {
+        Self {
+            bg_base: rgb(36, 40, 53),               // #242835
+            bg_light: rgb(53, 57, 68),              // #353944
+            bg_dark: rgb(62, 66, 79),               // #3e424f
+            bg_highlight: rgb(59, 63, 73),          // #3b3f49
+            bg_hover: rgb(44, 48, 60),              // #2c303c
+            bg_terminal: rgb(24, 28, 41),           // #181c29
+            accent_user: rgb(158, 192, 207),        // #9ec0cf
+            accent_assistant: rgb(255, 173, 101),   // #ffad65
+            accent_thinking: rgb(182, 148, 122),    // #b6947a
+            accent_tool: rgb(150, 169, 177),        // #96a9b1
+            accent_system: rgb(141, 205, 236),      // #8dcdec
+            accent_error: rgb(241, 135, 121),       // #f18779
+            accent_success: rgb(213, 254, 128),     // #d5fe80
+            accent_running: rgb(74, 123, 149),      // #4a7b95
+            accent_skill: rgb(255, 223, 179),       // #ffdfb3
+            text_primary: rgb(204, 202, 194),       // #cccac2
+            text_secondary: rgb(184, 183, 177),     // #b8b7b1
+            gray_dim: rgb(85, 88, 95),              // #55585f
+            gray: rgb(110, 124, 142),               // #6e7c8e
+            gray_bright: rgb(154, 154, 152),        // #9a9a98
+            command: rgb(147, 114, 55),             // #937237
+            path: rgb(223, 191, 255),               // #dfbfff
+            running: rgb(149, 229, 203),            // #95e5cb
+            warning: rgb(254, 207, 114),            // #fecf72
+            fuzzy_accent: rgb(113, 182, 220),       // #71b6dc
+            accent_plan: rgb(242, 201, 170),        // #f2c9aa
+            accent_verify: rgb(91, 205, 229),       // #5bcde5
+            accent_remember: rgb(117, 153, 60),     // #75993c
+            selection_border: rgb(36, 85, 111),     // #24556f
+            hover_border: rgb(67, 70, 79),          // #43464f
+            prompt_border: rgb(83, 86, 93),         // #53565d
+            prompt_border_active: rgb(44, 95, 122), // #2c5f7a
+            accent_model: rgb(115, 207, 255),       // #73cfff
+            scrollbar_bg: rgb(66, 70, 83),          // #424653
+            scrollbar_fg: rgb(86, 88, 95),          // #56585f
+            diff_delete_bg: rgb(54, 33, 40),        // #362128
+            diff_delete_fg: rgb(241, 135, 121),     // #f18779
+            diff_insert_bg: rgb(51, 68, 38),        // #334426
+            diff_insert_fg: rgb(213, 254, 128),     // #d5fe80
+            diff_equal_fg: rgb(110, 124, 142),      // #6e7c8e
+            diff_gutter_fg: rgb(87, 92, 107),       // #575c6b
+            bg_visual: rgb(55, 80, 101),            // #375065
+            paste_bg: rgb(31, 35, 48),              // #1f2330
+            paste_fg: rgb(154, 154, 152),           // #9a9a98
+            paste_dim: rgb(85, 88, 95),             // #55585f
+            md_heading_h1: rgb(204, 202, 194),      // #cccac2
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(255, 209, 115), // #ffd173
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(115, 207, 255), // #73cfff
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(212, 254, 127), // #d4fe7f
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(154, 154, 152), // #9a9a98
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(110, 124, 142), // #6e7c8e
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(254, 173, 102),           // #fead66
+            md_task_checked: rgb(213, 254, 128),   // #d5fe80
+            md_task_unchecked: rgb(154, 154, 152), // #9a9a98
+            md_muted: rgb(110, 124, 142),          // #6e7c8e
+            md_quote: rgb(223, 191, 255),          // #dfbfff
+            md_code_bg: rgb(70, 74, 87),           // #464a57
+            md_text: rgb(204, 202, 194),           // #cccac2
+            link_fg: rgb(255, 209, 115),           // #ffd173
+        }
+    }
+
+    /// Dark Glass (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn dark_glass() -> Self {
+        Self {
+            bg_base: rgb(6, 8, 12),                 // #06080c
+            bg_light: rgb(24, 25, 29),              // #18191d
+            bg_dark: rgb(9, 12, 17),                // #090c11
+            bg_highlight: rgb(30, 33, 38),          // #1e2126
+            bg_hover: rgb(14, 16, 20),              // #0e1014
+            bg_terminal: rgb(1, 3, 7),              // #010307
+            accent_user: rgb(160, 210, 238),        // #a0d2ee
+            accent_assistant: rgb(255, 143, 64),    // #ff8f40
+            accent_thinking: rgb(188, 134, 96),     // #bc8660
+            accent_tool: rgb(164, 188, 204),        // #a4bccc
+            accent_system: rgb(99, 173, 217),       // #63add9
+            accent_error: rgb(217, 87, 87),         // #d95757
+            accent_success: rgb(170, 217, 76),      // #aad94c
+            accent_running: rgb(242, 150, 104),     // #f29668
+            accent_skill: rgb(139, 212, 255),       // #8bd4ff
+            text_primary: rgb(238, 241, 246),       // #eef1f6
+            text_secondary: rgb(205, 211, 220),     // #cdd3dc
+            gray_dim: rgb(104, 109, 116),           // #686d74
+            gray: rgb(122, 125, 129),               // #7a7d81
+            gray_bright: rgb(192, 194, 199),        // #c0c2c7
+            command: rgb(255, 180, 84),             // #ffb454
+            path: rgb(184, 154, 217),               // #b89ad9
+            running: rgb(149, 230, 203),            // #95e6cb
+            warning: rgb(230, 180, 80),             // #e6b450
+            fuzzy_accent: rgb(115, 208, 255),       // #73d0ff
+            accent_plan: rgb(255, 209, 115),        // #ffd173
+            accent_verify: rgb(210, 166, 255),      // #d2a6ff
+            accent_remember: rgb(194, 217, 76),     // #c2d94c
+            selection_border: rgb(30, 33, 38),      // #1e2126
+            hover_border: rgb(48, 50, 54),          // #303236
+            prompt_border: rgb(34, 37, 42),         // #22252a
+            prompt_border_active: rgb(32, 97, 121), // #206179
+            accent_model: rgb(89, 194, 255),        // #59c2ff
+            scrollbar_bg: rgb(0, 0, 0),             // #000000
+            scrollbar_fg: rgb(34, 37, 42),          // #22252a
+            diff_delete_bg: rgb(52, 25, 28),        // #34191c
+            diff_delete_fg: rgb(217, 87, 87),       // #d95757
+            diff_insert_bg: rgb(42, 54, 26),        // #2a361a
+            diff_insert_fg: rgb(170, 217, 76),      // #aad94c
+            diff_equal_fg: rgb(104, 109, 116),      // #686d74
+            diff_gutter_fg: rgb(66, 69, 75),        // #42454b
+            bg_visual: rgb(62, 51, 29),             // #3e331d
+            paste_bg: rgb(44, 46, 50),              // #2c2e32
+            paste_fg: rgb(192, 194, 199),           // #c0c2c7
+            paste_dim: rgb(104, 109, 116),          // #686d74
+            md_heading_h1: rgb(255, 180, 84),       // #ffb454
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(255, 143, 64), // #ff8f40
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(89, 194, 255), // #59c2ff
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(170, 217, 76), // #aad94c
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(192, 194, 199), // #c0c2c7
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(104, 109, 116), // #686d74
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(170, 217, 76),            // #aad94c
+            md_task_checked: rgb(149, 204, 118),   // #95cc76
+            md_task_unchecked: rgb(192, 194, 199), // #c0c2c7
+            md_muted: rgb(104, 109, 116),          // #686d74
+            md_quote: rgb(230, 180, 80),           // #e6b450
+            md_code_bg: rgb(36, 38, 42),           // #24262a
+            md_text: rgb(205, 211, 220),           // #cdd3dc
+            link_fg: rgb(210, 166, 255),           // #d2a6ff
+        }
+    }
+
+    /// Nord Light (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn nord_light() -> Self {
+        Self {
+            bg_base: rgb(236, 239, 244),             // #eceff4
+            bg_light: rgb(246, 248, 250),            // #f6f8fa
+            bg_dark: rgb(250, 251, 252),             // #fafbfc
+            bg_highlight: rgb(226, 229, 233),        // #e2e5e9
+            bg_hover: rgb(218, 221, 226),            // #dadde2
+            bg_terminal: rgb(231, 234, 239),         // #e7eaef
+            accent_user: rgb(40, 80, 125),           // #28507d
+            accent_assistant: rgb(215, 58, 73),      // #d73a49
+            accent_thinking: rgb(172, 96, 108),      // #ac606c
+            accent_tool: rgb(84, 121, 164),          // #5479a4
+            accent_system: rgb(33, 136, 255),        // #2188ff
+            accent_error: rgb(171, 64, 77),          // #ab404d
+            accent_success: rgb(44, 154, 72),        // #2c9a48
+            accent_running: rgb(142, 89, 146),       // #8e5992
+            accent_skill: rgb(36, 141, 200),         // #248dc8
+            text_primary: rgb(68, 77, 86),           // #444d56
+            text_secondary: rgb(36, 41, 46),         // #24292e
+            gray_dim: rgb(163, 166, 172),            // #a3a6ac
+            gray: rgb(128, 135, 143),                // #80878f
+            gray_bright: rgb(106, 115, 125),         // #6a737d
+            command: rgb(124, 118, 96),              // #7c7660
+            path: rgb(59, 66, 82),                   // #3b4252
+            running: rgb(203, 92, 105),              // #cb5c69
+            warning: rgb(148, 136, 100),             // #948864
+            fuzzy_accent: rgb(44, 118, 204),         // #2c76cc
+            accent_plan: rgb(68, 118, 210),          // #4476d2
+            accent_verify: rgb(12, 96, 165),         // #0c60a5
+            accent_remember: rgb(3, 47, 98),         // #032f62
+            selection_border: rgb(225, 228, 232),    // #e1e4e8
+            hover_border: rgb(206, 210, 216),        // #ced2d8
+            prompt_border: rgb(187, 192, 199),       // #bbc0c7
+            prompt_border_active: rgb(33, 136, 255), // #2188ff
+            accent_model: rgb(13, 117, 121),         // #0d7579
+            scrollbar_bg: rgb(210, 213, 218),        // #d2d5da
+            scrollbar_fg: rgb(178, 183, 190),        // #b2b7be
+            diff_delete_bg: rgb(231, 199, 206),      // #e7c7ce
+            diff_delete_fg: rgb(204, 55, 69),        // #cc3745
+            diff_insert_bg: rgb(193, 223, 206),      // #c1dfce
+            diff_insert_fg: rgb(32, 134, 55),        // #208637
+            diff_equal_fg: rgb(106, 115, 125),       // #6a737d
+            diff_gutter_fg: rgb(163, 166, 172),      // #a3a6ac
+            bg_visual: rgb(191, 216, 246),           // #bfd8f6
+            paste_bg: rgb(255, 255, 255),            // #ffffff
+            paste_fg: rgb(106, 115, 125),            // #6a737d
+            paste_dim: rgb(163, 166, 172),           // #a3a6ac
+            md_heading_h1: rgb(80, 149, 70),         // #509546
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(215, 58, 73), // #d73a49
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(59, 66, 82), // #3b4252
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(3, 47, 98), // #032f62
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(106, 115, 125), // #6a737d
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(139, 98, 109), // #8b626d
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(3, 47, 98),              // #032f62
+            md_task_checked: rgb(44, 154, 72),    // #2c9a48
+            md_task_unchecked: rgb(84, 121, 164), // #5479a4
+            md_muted: rgb(106, 115, 125),         // #6a737d
+            md_quote: rgb(68, 108, 179),          // #446cb3
+            md_code_bg: rgb(241, 243, 247),       // #f1f3f7
+            md_text: rgb(36, 41, 46),             // #24292e
+            link_fg: rgb(203, 92, 105),           // #cb5c69
+        }
+    }
+
+    /// Catppuccin Latte (Blur) (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn catppuccin_latte() -> Self {
+        Self {
+            bg_base: rgb(249, 250, 252),              // #f9fafc
+            bg_light: rgb(218, 221, 228),             // #dadde4
+            bg_dark: rgb(211, 214, 223),              // #d3d6df
+            bg_highlight: rgb(235, 237, 242),         // #ebedf2
+            bg_hover: rgb(226, 229, 235),             // #e2e5eb
+            bg_terminal: rgb(254, 255, 255),          // #feffff
+            accent_user: rgb(53, 90, 175),            // #355aaf
+            accent_assistant: rgb(136, 57, 239),      // #8839ef
+            accent_thinking: rgb(130, 92, 193),       // #825cc1
+            accent_tool: rgb(71, 110, 129),           // #476e81
+            accent_system: rgb(23, 146, 153),         // #179299
+            accent_error: rgb(210, 15, 57),           // #d20f39
+            accent_success: rgb(64, 160, 43),         // #40a02b
+            accent_running: rgb(15, 152, 210),        // #0f98d2
+            accent_skill: rgb(39, 126, 139),          // #277e8b
+            text_primary: rgb(76, 79, 105),           // #4c4f69
+            text_secondary: rgb(104, 106, 129),       // #686a81
+            gray_dim: rgb(172, 176, 190),             // #acb0be
+            gray: rgb(124, 127, 147),                 // #7c7f93
+            gray_bright: rgb(92, 95, 119),            // #5c5f77
+            command: rgb(181, 132, 66),               // #b58442
+            path: rgb(245, 99, 16),                   // #f56310
+            running: rgb(45, 159, 168),               // #2d9fa8
+            warning: rgb(194, 129, 44),               // #c2812c
+            fuzzy_accent: rgb(30, 102, 245),          // #1e66f5
+            accent_plan: rgb(214, 117, 33),           // #d67521
+            accent_verify: rgb(202, 110, 183),        // #ca6eb7
+            accent_remember: rgb(73, 161, 68),        // #49a144
+            selection_border: rgb(136, 57, 239),      // #8839ef
+            hover_border: rgb(204, 208, 218),         // #ccd0da
+            prompt_border: rgb(245, 247, 249),        // #f5f7f9
+            prompt_border_active: rgb(114, 135, 253), // #7287fd
+            accent_model: rgb(206, 116, 118),         // #ce7476
+            scrollbar_bg: rgb(239, 240, 242),         // #eff0f2
+            scrollbar_fg: rgb(181, 183, 195),         // #b5b7c3
+            diff_delete_bg: rgb(243, 215, 223),       // #f3d7df
+            diff_delete_fg: rgb(210, 15, 57),         // #d20f39
+            diff_insert_bg: rgb(221, 237, 221),       // #ddeddd
+            diff_insert_fg: rgb(61, 152, 41),         // #3d9829
+            diff_equal_fg: rgb(124, 127, 147),        // #7c7f93
+            diff_gutter_fg: rgb(175, 177, 186),       // #afb1ba
+            bg_visual: rgb(195, 197, 207),            // #c3c5cf
+            paste_bg: rgb(211, 212, 214),             // #d3d4d6
+            paste_fg: rgb(92, 95, 119),               // #5c5f77
+            paste_dim: rgb(138, 141, 152),            // #8a8d98
+            md_heading_h1: rgb(76, 79, 105),          // #4c4f69
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(30, 102, 245), // #1e66f5
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(194, 129, 44), // #c2812c
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(64, 160, 43), // #40a02b
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(92, 95, 119), // #5c5f77
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(124, 127, 147), // #7c7f93
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(64, 160, 43),           // #40a02b
+            md_task_checked: rgb(52, 156, 76),   // #349c4c
+            md_task_unchecked: rgb(92, 95, 119), // #5c5f77
+            md_muted: rgb(124, 127, 147),        // #7c7f93
+            md_quote: rgb(177, 91, 52),          // #b15b34
+            md_code_bg: rgb(244, 245, 247),      // #f4f5f7
+            md_text: rgb(76, 79, 105),           // #4c4f69
+            link_fg: rgb(114, 135, 253),         // #7287fd
+        }
+    }
+
+    /// Rosé Pine Dawn (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn rosepine_dawn() -> Self {
+        Self {
+            bg_base: rgb(250, 244, 237),              // #faf4ed
+            bg_light: rgb(255, 250, 243),             // #fffaf3
+            bg_dark: rgb(232, 226, 219),              // #e8e2db
+            bg_highlight: rgb(208, 204, 207),         // #d0cccf
+            bg_hover: rgb(242, 233, 225),             // #f2e9e1
+            bg_terminal: rgb(216, 210, 203),          // #d8d2cb
+            accent_user: rgb(61, 57, 85),             // #3d3955
+            accent_assistant: rgb(40, 105, 131),      // #286983
+            accent_thinking: rgb(16, 42, 52),         // #102a34
+            accent_tool: rgb(126, 102, 120),          // #7e6678
+            accent_system: rgb(28, 74, 92),           // #1c4a5c
+            accent_error: rgb(180, 99, 122),          // #b4637a
+            accent_success: rgb(71, 115, 139),        // #47738b
+            accent_running: rgb(83, 113, 114),        // #537172
+            accent_skill: rgb(22, 58, 72),            // #163a48
+            text_primary: rgb(87, 82, 121),           // #575279
+            text_secondary: rgb(107, 101, 135),       // #6b6587
+            gray_dim: rgb(152, 147, 165),             // #9893a5
+            gray: rgb(142, 137, 158),                 // #8e899e
+            gray_bright: rgb(121, 117, 147),          // #797593
+            command: rgb(154, 116, 90),               // #9a745a
+            path: rgb(158, 109, 124),                 // #9e6d7c
+            running: rgb(189, 120, 125),              // #bd787d
+            warning: rgb(183, 131, 76),               // #b7834c
+            fuzzy_accent: rgb(60, 104, 111),          // #3c686f
+            accent_plan: rgb(132, 84, 88),            // #845458
+            accent_verify: rgb(144, 122, 169),        // #907aa9
+            accent_remember: rgb(115, 143, 134),      // #738f86
+            selection_border: rgb(255, 250, 243),     // #fffaf3
+            hover_border: rgb(220, 214, 215),         // #dcd6d7
+            prompt_border: rgb(201, 196, 201),        // #c9c4c9
+            prompt_border_active: rgb(158, 177, 177), // #9eb1b1
+            accent_model: rgb(86, 148, 159),          // #56949f
+            scrollbar_bg: rgb(255, 255, 249),         // #fffff9
+            scrollbar_fg: rgb(152, 147, 165),         // #9893a5
+            diff_delete_bg: rgb(235, 212, 212),       // #ebd4d4
+            diff_delete_fg: rgb(171, 94, 116),        // #ab5e74
+            diff_insert_bg: rgb(214, 223, 220),       // #d6dfdc
+            diff_insert_fg: rgb(77, 133, 143),        // #4d858f
+            diff_equal_fg: rgb(142, 137, 158),        // #8e899e
+            diff_gutter_fg: rgb(152, 147, 165),       // #9893a5
+            bg_visual: rgb(224, 218, 218),            // #e0dada
+            paste_bg: rgb(224, 218, 211),             // #e0dad3
+            paste_fg: rgb(121, 117, 147),             // #797593
+            paste_dim: rgb(152, 147, 165),            // #9893a5
+            md_heading_h1: rgb(180, 99, 122),         // #b4637a
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(40, 105, 131), // #286983
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(86, 148, 159), // #56949f
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(183, 131, 76), // #b7834c
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(121, 117, 147), // #797593
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(142, 137, 158), // #8e899e
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(183, 131, 76),            // #b7834c
+            md_task_checked: rgb(86, 148, 159),    // #56949f
+            md_task_unchecked: rgb(121, 117, 147), // #797593
+            md_muted: rgb(142, 137, 158),          // #8e899e
+            md_quote: rgb(153, 84, 104),           // #995468
+            md_code_bg: rgb(245, 239, 232),        // #f5efe8
+            md_text: rgb(87, 82, 121),             // #575279
+            link_fg: rgb(144, 122, 169),           // #907aa9
+        }
+    }
+
+    /// Tokyo Night Light (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn tokyo_night_light() -> Self {
+        Self {
+            bg_base: rgb(213, 214, 219),              // #d5d6db
+            bg_light: rgb(220, 222, 227),             // #dcdee3
+            bg_dark: rgb(203, 204, 209),              // #cbccd1
+            bg_highlight: rgb(166, 168, 177),         // #a6a8b1
+            bg_hover: rgb(190, 191, 198),             // #bebfc6
+            bg_terminal: rgb(183, 184, 189),          // #b7b8bd
+            accent_user: rgb(52, 72, 114),            // #344872
+            accent_assistant: rgb(90, 74, 120),       // #5a4a78
+            accent_thinking: rgb(50, 41, 66),         // #322942
+            accent_tool: rgb(53, 102, 122),           // #35667a
+            accent_system: rgb(25, 130, 157),         // #19829d
+            accent_error: rgb(140, 67, 81),           // #8c4351
+            accent_success: rgb(72, 94, 48),          // #485e30
+            accent_running: rgb(102, 95, 128),        // #665f80
+            accent_skill: rgb(52, 127, 151),          // #347f97
+            text_primary: rgb(52, 59, 88),            // #343b58
+            text_secondary: rgb(78, 84, 109),         // #4e546d
+            gray_dim: rgb(139, 143, 159),             // #8b8f9f
+            gray: rgb(116, 120, 137),                 // #747889
+            gray_bright: rgb(76, 80, 94),             // #4c505e
+            command: rgb(116, 84, 41),                // #745429
+            path: rgb(150, 80, 39),                   // #965027
+            running: rgb(15, 75, 110),                // #0f4b6e
+            warning: rgb(143, 94, 21),                // #8f5e15
+            fuzzy_accent: rgb(52, 84, 138),           // #34548a
+            accent_plan: rgb(135, 102, 56),           // #876638
+            accent_verify: rgb(106, 80, 90),          // #6a505a
+            accent_remember: rgb(51, 99, 92),         // #33635c
+            selection_border: rgb(193, 194, 199),     // #c1c2c7
+            hover_border: rgb(178, 180, 189),         // #b2b4bd
+            prompt_border: rgb(169, 172, 182),        // #a9acb6
+            prompt_border_active: rgb(138, 152, 178), // #8a98b2
+            accent_model: rgb(22, 103, 117),          // #166775
+            scrollbar_bg: rgb(175, 176, 181),         // #afb0b5
+            scrollbar_fg: rgb(148, 152, 164),         // #9498a4
+            diff_delete_bg: rgb(197, 182, 189),       // #c5b6bd
+            diff_delete_fg: rgb(140, 67, 81),         // #8c4351
+            diff_insert_bg: rgb(182, 188, 181),       // #b6bcb5
+            diff_insert_fg: rgb(72, 94, 48),          // #485e30
+            diff_equal_fg: rgb(116, 120, 137),        // #747889
+            diff_gutter_fg: rgb(146, 150, 163),       // #9296a3
+            bg_visual: rgb(171, 193, 208),            // #abc1d0
+            paste_bg: rgb(195, 196, 201),             // #c3c4c9
+            paste_fg: rgb(76, 80, 94),                // #4c505e
+            paste_dim: rgb(132, 136, 151),            // #848897
+            md_heading_h1: rgb(150, 80, 39),          // #965027
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(52, 84, 138), // #34548a
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(22, 103, 117), // #166775
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(72, 94, 48), // #485e30
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(76, 80, 94), // #4c505e
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(116, 120, 137), // #747889
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(72, 94, 48),           // #485e30
+            md_task_checked: rgb(85, 102, 75),  // #55664b
+            md_task_unchecked: rgb(76, 80, 94), // #4c505e
+            md_muted: rgb(116, 120, 137),       // #747889
+            md_quote: rgb(135, 77, 46),         // #874d2e
+            md_code_bg: rgb(208, 209, 214),     // #d0d1d6
+            md_text: rgb(52, 59, 89),           // #343b59
+            link_fg: rgb(51, 99, 92),           // #33635c
+        }
+    }
+
+    /// Serendipity Morning (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn serendipity_morning() -> Self {
+        Self {
+            bg_base: rgb(246, 247, 251),              // #f6f7fb
+            bg_light: rgb(224, 225, 233),             // #e0e1e9
+            bg_dark: rgb(234, 235, 238),              // #eaebee
+            bg_highlight: rgb(221, 223, 231),         // #dddfe7
+            bg_hover: rgb(218, 220, 226),             // #dadce2
+            bg_terminal: rgb(212, 213, 217),          // #d4d5d9
+            accent_user: rgb(110, 86, 105),           // #6e5669
+            accent_assistant: rgb(47, 122, 171),      // #2f7aab
+            accent_thinking: rgb(26, 67, 94),         // #1a435e
+            accent_tool: rgb(44, 47, 64),             // #2c2f40
+            accent_system: rgb(52, 105, 149),         // #346995
+            accent_error: rgb(194, 90, 77),           // #c25a4d
+            accent_success: rgb(63, 138, 106),        // #3f8a6a
+            accent_running: rgb(91, 112, 143),        // #5b708f
+            accent_skill: rgb(69, 114, 182),          // #4572b6
+            text_primary: rgb(63, 67, 99),            // #3f4363
+            text_secondary: rgb(92, 96, 123),         // #5c607b
+            gray_dim: rgb(146, 150, 171),             // #9296ab
+            gray: rgb(109, 114, 150),                 // #6d7296
+            gray_bright: rgb(80, 85, 117),            // #505575
+            command: rgb(136, 103, 63),               // #88673f
+            path: rgb(196, 121, 116),                 // #c47974
+            running: rgb(33, 85, 120),                // #215578
+            warning: rgb(168, 118, 47),               // #a8762f
+            fuzzy_accent: rgb(156, 105, 111),         // #9c696f
+            accent_plan: rgb(179, 119, 75),           // #b3774b
+            accent_verify: rgb(120, 95, 208),         // #785fd0
+            accent_remember: rgb(57, 132, 132),       // #398484
+            selection_border: rgb(234, 164, 155),     // #eaa49b
+            hover_border: rgb(224, 225, 233),         // #e0e1e9
+            prompt_border: rgb(213, 215, 224),        // #d5d7e0
+            prompt_border_active: rgb(209, 163, 162), // #d1a3a2
+            accent_model: rgb(98, 136, 216),          // #6288d8
+            scrollbar_bg: rgb(251, 252, 255),         // #fbfcff
+            scrollbar_fg: rgb(202, 204, 215),         // #caccd7
+            diff_delete_bg: rgb(240, 228, 230),       // #f0e4e6
+            diff_delete_fg: rgb(194, 90, 77),         // #c25a4d
+            diff_insert_bg: rgb(224, 234, 233),       // #e0eae9
+            diff_insert_fg: rgb(63, 138, 106),        // #3f8a6a
+            diff_equal_fg: rgb(109, 114, 150),        // #6d7296
+            diff_gutter_fg: rgb(146, 150, 171),       // #9296ab
+            bg_visual: rgb(238, 192, 187),            // #eec0bb
+            paste_bg: rgb(229, 230, 233),             // #e5e6e9
+            paste_fg: rgb(80, 85, 117),               // #505575
+            paste_dim: rgb(146, 150, 171),            // #9296ab
+            md_heading_h1: rgb(194, 90, 77),          // #c25a4d
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(196, 121, 116), // #c47974
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(98, 136, 216), // #6288d8
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(120, 95, 208), // #785fd0
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(80, 85, 117), // #505575
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(109, 114, 150), // #6d7296
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(120, 95, 208),          // #785fd0
+            md_task_checked: rgb(63, 138, 106),  // #3f8a6a
+            md_task_unchecked: rgb(80, 85, 117), // #505575
+            md_muted: rgb(109, 114, 150),        // #6d7296
+            md_quote: rgb(142, 105, 60),         // #8e693c
+            md_code_bg: rgb(240, 241, 244),      // #f0f1f4
+            md_text: rgb(63, 67, 99),            // #3f4363
+            link_fg: rgb(196, 121, 116),         // #c47974
+        }
+    }
+
+    /// v0-light (Zed), ported by scripts/themes/zed_port.py.
+    pub const fn v0_light() -> Self {
+        Self {
+            bg_base: rgb(255, 255, 255),              // #ffffff
+            bg_light: rgb(241, 241, 241),             // #f1f1f1
+            bg_dark: rgb(235, 235, 235),              // #ebebeb
+            bg_highlight: rgb(180, 212, 210),         // #b4d4d2
+            bg_hover: rgb(250, 250, 250),             // #fafafa
+            bg_terminal: rgb(245, 245, 245),          // #f5f5f5
+            accent_user: rgb(21, 57, 56),             // #153938
+            accent_assistant: rgb(190, 24, 93),       // #be185d
+            accent_thinking: rgb(152, 68, 108),       // #98446c
+            accent_tool: rgb(0, 0, 0),                // #000000
+            accent_system: rgb(35, 94, 255),          // #235eff
+            accent_error: rgb(193, 25, 25),           // #c11919
+            accent_success: rgb(140, 24, 73),         // #8c1849
+            accent_running: rgb(120, 62, 100),        // #783e64
+            accent_skill: rgb(32, 73, 187),           // #2049bb
+            text_primary: rgb(24, 24, 27),            // #18181b
+            text_secondary: rgb(52, 52, 54),          // #343436
+            gray_dim: rgb(147, 147, 156),             // #93939c
+            gray: rgb(113, 113, 122),                 // #71717a
+            gray_bright: rgb(84, 84, 86),             // #545456
+            command: rgb(117, 83, 15),                // #75530f
+            path: rgb(126, 34, 206),                  // #7e22ce
+            running: rgb(15, 118, 110),               // #0f766e
+            warning: rgb(193, 137, 25),               // #c18919
+            fuzzy_accent: rgb(18, 90, 85),            // #125a55
+            accent_plan: rgb(168, 119, 21),           // #a87715
+            accent_verify: rgb(239, 31, 118),         // #ef1f76
+            accent_remember: rgb(21, 128, 61),        // #15803d
+            selection_border: rgb(229, 229, 229),     // #e5e5e5
+            hover_border: rgb(215, 215, 218),         // #d7d7da
+            prompt_border: rgb(191, 191, 195),        // #bfbfc3
+            prompt_border_active: rgb(166, 187, 186), // #a6bbba
+            accent_model: rgb(29, 78, 216),           // #1d4ed8
+            scrollbar_bg: rgb(225, 225, 225),         // #e1e1e1
+            scrollbar_fg: rgb(194, 194, 195),         // #c2c2c3
+            diff_delete_bg: rgb(211, 138, 138),       // #d38a8a
+            diff_delete_fg: rgb(117, 15, 15),         // #750f0f
+            diff_insert_bg: rgb(138, 191, 158),       // #8abf9e
+            diff_insert_fg: rgb(18, 109, 52),         // #126d34
+            diff_equal_fg: rgb(147, 147, 156),        // #93939c
+            diff_gutter_fg: rgb(161, 161, 170),       // #a1a1aa
+            bg_visual: rgb(195, 221, 219),            // #c3dddb
+            paste_bg: rgb(221, 221, 221),             // #dddddd
+            paste_fg: rgb(84, 84, 86),                // #545456
+            paste_dim: rgb(147, 147, 156),            // #93939c
+            md_heading_h1: rgb(190, 24, 93),          // #be185d
+            md_heading_h1_mod: Modifier::BOLD,
+            md_heading_h2: rgb(126, 34, 206), // #7e22ce
+            md_heading_h2_mod: Modifier::BOLD,
+            md_heading_h3: rgb(29, 78, 216), // #1d4ed8
+            md_heading_h3_mod: Modifier::BOLD,
+            md_heading_h4: rgb(21, 128, 61), // #15803d
+            md_heading_h4_mod: Modifier::BOLD,
+            md_heading_h5: rgb(0, 0, 0), // #000000
+            md_heading_h5_mod: Modifier::BOLD,
+            md_heading_h6: rgb(147, 147, 156), // #93939c
+            md_heading_h6_mod: Modifier::empty(),
+            md_code: rgb(27, 45, 95),          // #1b2d5f
+            md_task_checked: rgb(21, 128, 61), // #15803d
+            md_task_unchecked: rgb(0, 0, 0),   // #000000
+            md_muted: rgb(147, 147, 156),      // #93939c
+            md_quote: rgb(126, 34, 206),       // #7e22ce
+            md_code_bg: rgb(229, 229, 229),    // #e5e5e5
+            md_text: rgb(24, 24, 27),          // #18181b
+            link_fg: rgb(15, 118, 110),        // #0f766e
         }
     }
 }

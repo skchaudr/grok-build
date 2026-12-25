@@ -57,6 +57,9 @@ impl AgentView {
                     return InputOutcome::Changed;
                 }
                 if self.hit_bg_status.contains(mouse.column, mouse.row) {
+                    if self.reach_running_subagent() {
+                        return InputOutcome::Changed;
+                    }
                     self.tasks.overlay.toggle();
                     self.tasks.on_state_change();
                     if self.tasks.overlay.focused {
@@ -166,6 +169,9 @@ impl AgentView {
                 if self.hit_watching_cue.contains(mouse.column, mouse.row)
                     && !self.pos_occluded(mouse.column, mouse.row)
                 {
+                    if self.reach_running_subagent() {
+                        return InputOutcome::Changed;
+                    }
                     let was_visible = self.tasks.overlay.visible;
                     self.tasks.overlay.toggle();
                     self.tasks.on_state_change();
@@ -910,6 +916,7 @@ impl AgentView {
                                         self.selection_created_at = None;
                                         if hit.entry_idx != BTW_OVERLAY_ENTRY_IDX {
                                             self.scrollback.set_selected(Some(hit.entry_idx));
+                                            self.place_line_cursor_at_click(click_row);
                                         }
                                         true
                                     }
@@ -965,6 +972,7 @@ impl AgentView {
                                         .scrollback
                                         .entry_screen_area(idx, self.pane_areas.scrollback)
                                         .is_some_and(|(a, _, _)| click_row == a.y);
+                                self.place_line_cursor_at_click(click_row);
                                 let (last_click, show_word_select_tip) =
                                     self.handle_scrollback_click(now, idx, header_row_click);
                                 self.last_click = last_click;

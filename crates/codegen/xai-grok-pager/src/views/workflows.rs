@@ -550,6 +550,7 @@ pub fn render_workflows(
 ) -> Option<Rect> {
     use crate::views::modal_window::{ModalWindowConfig, render_modal_window};
 
+    let _solid = crate::theme::glass::solid_scope();
     let theme = Theme::current();
     state.run_hits.clear();
     state.phase_hits.clear();

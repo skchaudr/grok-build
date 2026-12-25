@@ -58,11 +58,12 @@ pub fn section_for(key: SettingKey) -> &'static str {
     match key {
         // -- Appearance ------------------------------------------------------
         "tool_call_density" => "Tool calls",
-        "theme" | "auto_dark_theme" | "auto_light_theme" => "Theme",
+        "theme" | "auto_dark_theme" | "auto_light_theme" | "glass" => "Theme",
         "compact_mode"
         | "screen_mode"
         | "show_timestamps"
         | "show_timeline"
+        | "transcript_navigation"
         | "page_flip_on_send"
         | "progress_bar"
         | "remote_tui_footer"

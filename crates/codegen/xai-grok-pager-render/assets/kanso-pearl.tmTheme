@@ -276,7 +276,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#6693bf</string>
+				<string>#638eb8</string>
 				<key>fontStyle</key>
 				<string></string>
 			</dict>
@@ -458,7 +458,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#6693bf</string>
+				<string>#638eb8</string>
 				<key>fontStyle</key>
 				<string></string>
 			</dict>
@@ -482,7 +482,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#d9a594</string>
+				<string>#a27f75</string>
 			</dict>
 		</dict>
 		<dict>
@@ -493,7 +493,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#de9800</string>
+				<string>#b88109</string>
 			</dict>
 		</dict>
 		<dict>

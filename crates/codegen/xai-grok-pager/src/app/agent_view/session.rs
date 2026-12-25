@@ -158,6 +158,7 @@ impl AgentView {
             catalog: SubagentCatalogPane::new(),
             queue: QueuePane::new(),
             shared_queue: Vec::new(),
+            child_message: Default::default(),
             attached_as_viewer: false,
             self_originated_prompt_ids: VecDeque::new(),
             rewound_prompt_ids: VecDeque::new(),
@@ -561,24 +562,24 @@ impl AgentView {
             .unwrap_or_else(|| acp::SessionId::new("parent"));
         child_view.is_subagent_view = true;
         child_view.role = AgentRole::Child(ChildLink::persistent(parent_session_id));
+        child_view.queue.set_mutation(QueueMutation::ReadOnly);
         self.subagent_views.insert(child_sid, child_view);
     }
 
-    /// Register an upstream mirrored child with the explicit wire link. An
-    /// unaddressable child is transcript-only and keeps the upstream read-only
-    /// queue/composer behavior.
+    /// Register a child with an explicit link. Its queue rows are read-only, and a
+    /// child that can take no messages is transcript-only.
     pub(crate) fn insert_subagent_view_with_link(
         &mut self,
         child_sid: String,
         mut child_view: Box<AgentView>,
         link: ChildLink,
     ) {
-        let persistent = link.is_persistent();
+        let takes_messages = link.message_route().is_some();
         child_view.is_subagent_view = true;
         child_view.role = AgentRole::Child(link);
-        if !persistent {
+        child_view.queue.set_mutation(QueueMutation::ReadOnly);
+        if !takes_messages {
             child_view.active_pane = ActivePane::Scrollback;
-            child_view.queue.set_mutation(QueueMutation::ReadOnly);
         }
         self.subagent_views.insert(child_sid, child_view);
     }

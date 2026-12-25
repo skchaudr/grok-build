@@ -19,6 +19,7 @@ const LABEL_PREFIX: &str = "Name (optional): ";
 ///
 /// The dialog grows with the typed label up to the available width, then scrolls the input viewport to keep the live cursor visible.
 pub fn render_new_worktree_dialog(area: Rect, buf: &mut Buffer, state: &NewWorktreeDialogState) {
+    let _solid = crate::theme::glass::solid_scope();
     let theme = Theme::current();
 
     let dialog_width = dialog_width_for(area.width, state.label());

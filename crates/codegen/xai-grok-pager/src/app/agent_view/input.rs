@@ -94,7 +94,8 @@ impl AgentView {
         if !self.no_input_overlay_pending() {
             return true;
         }
-        !self.vim_mode && self.session.state.is_idle()
+        // Moving to the prompt would drop lines selected in the chat
+        !self.vim_mode && self.session.state.is_idle() && !self.line_selection_active()
     }
     /// Views that own input ahead of the dashboard overlay cascade.
     /// That cascade runs before `handle_input`, so without this guard Left/Esc on an empty prompt would exit the overlay.
@@ -145,6 +146,7 @@ impl AgentView {
     /// Shared by both overlay back-out guards so a future Esc consumer is added once here.
     pub(crate) fn no_esc_consumer_pending(&self) -> bool {
         self.persistent_text_selection.is_none()
+            && !self.line_selection_active()
             && self.highlighted_link_idx.is_none()
             && !self.show_goal_detail
             && !self.show_workflows
@@ -1559,6 +1561,7 @@ impl AgentView {
             if target != AgentPane::Queue {
                 self.queue.overlay.focused = false;
             }
+            self.leave_line_mode_for(target);
             self.active_pane = target;
             return true;
         }
@@ -1574,6 +1577,7 @@ impl AgentView {
         if target != AgentPane::Queue {
             self.queue.overlay.focused = false;
         }
+        self.leave_line_mode_for(target);
         self.active_pane = target;
         true
     }

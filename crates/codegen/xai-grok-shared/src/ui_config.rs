@@ -87,6 +87,33 @@ impl ToolCardClickAction {
     }
 }
 
+/// What the arrow keys move in the chat transcript.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TranscriptNavigation {
+    /// A cursor on one line of the wrapped text.
+    #[default]
+    Lines,
+    /// A selection box around one whole block.
+    Blocks,
+}
+
+impl TranscriptNavigation {
+    pub fn from_canonical(value: &str) -> Option<Self> {
+        match value {
+            "lines" => Some(Self::Lines),
+            "blocks" => Some(Self::Blocks),
+            _ => None,
+        }
+    }
+
+    pub fn as_canonical(self) -> &'static str {
+        match self {
+            Self::Lines => "lines",
+            Self::Blocks => "blocks",
+        }
+    }
+}
+
 /// Trackpad feedback for pointer landings on timeline ticks (macOS only).
 /// `Strong` is a historical setting with the same feedback as `Medium`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -478,6 +505,9 @@ pub struct UiConfig {
     /// Written by the pager's appearance persist module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_timestamps: Option<bool>,
+    /// Page backgrounds are not painted, so the terminal's own transparency or blur shows through. Unset means off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass: Option<bool>,
     /// Timeline sidebar (per-turn tick rail in place of the scrollbar).
     /// `None` means off (client default; opt-in). Written by the pager's settings modal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +649,9 @@ pub struct UiConfig {
     /// Tool-card click action: select (default), toggle, or open_viewer (same as Enter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_card_click_action: Option<String>,
+    /// What the arrow keys move in the chat: `lines` (default) or `blocks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_navigation: Option<String>,
     /// Trackpad feedback when the pointer moves onto a new timeline tick:
     /// `off` | `light` | `medium` (default) | `strong`.
     /// macOS only; other platforms never pulse. Written by the pager's settings
@@ -853,6 +886,7 @@ impl Default for UiConfig {
             approval_mode: None,
             default_selected_permission: None,
             show_timestamps: None,
+            glass: None,
             show_timeline: None,
             dashboard_preview: None,
             page_flip_on_send: None,
@@ -887,6 +921,7 @@ impl Default for UiConfig {
             codemode_expanded_by_default: None,
             ctrl_o_tool_expansion: None,
             tool_card_click_action: None,
+            transcript_navigation: None,
             timeline_haptics: None,
             pi_bash_run_display: None,
             prompt_suggestions: None,

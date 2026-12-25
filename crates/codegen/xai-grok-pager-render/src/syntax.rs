@@ -44,6 +44,22 @@ static SYNTECT_FLEET_LIGHT: OnceLock<Syntect> = OnceLock::new();
 static SYNTECT_DAYFOX: OnceLock<Syntect> = OnceLock::new();
 static SYNTECT_KANAGAWA_LOTUS: OnceLock<Syntect> = OnceLock::new();
 static SYNTECT_KANSO_PEARL: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_NORD: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_CATPPUCCIN_MOCHA: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_NIGHTFOX: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_TERAFOX: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_TOKYO_NIGHT_DARK: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_SERENDIPITY_SUNSET: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_VERCEL_DARK: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_X96F: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_AYU_GLASS_MIRAGE: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_DARK_GLASS: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_NORD_LIGHT: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_CATPPUCCIN_LATTE: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_ROSEPINE_DAWN: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_TOKYO_NIGHT_LIGHT: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_SERENDIPITY_MORNING: OnceLock<Syntect> = OnceLock::new();
+static SYNTECT_V0_LIGHT: OnceLock<Syntect> = OnceLock::new();
 
 /// Convert syntect style to ratatui foreground-only style, quantized for terminal color support (or polarity-safe under the terminal-native lock).
 pub fn syntect_to_ratatui_fg(style: syntect::highlighting::Style) -> Style {
@@ -197,6 +213,38 @@ pub fn get_syntect() -> &'static Syntect {
             .get_or_init(|| Syntect::new(include_bytes!("../assets/kanagawa-lotus.tmTheme"))),
         ThemeKind::KansoPearl => SYNTECT_KANSO_PEARL
             .get_or_init(|| Syntect::new(include_bytes!("../assets/kanso-pearl.tmTheme"))),
+        ThemeKind::Nord => SYNTECT_NORD
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/nord.tmTheme"))),
+        ThemeKind::CatppuccinMocha => SYNTECT_CATPPUCCIN_MOCHA
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/catppuccin-mocha.tmTheme"))),
+        ThemeKind::Nightfox => SYNTECT_NIGHTFOX
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/nightfox.tmTheme"))),
+        ThemeKind::Terafox => SYNTECT_TERAFOX
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/terafox.tmTheme"))),
+        ThemeKind::TokyoNightDark => SYNTECT_TOKYO_NIGHT_DARK
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/tokyo-night-dark.tmTheme"))),
+        ThemeKind::SerendipitySunset => SYNTECT_SERENDIPITY_SUNSET
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/serendipity-sunset.tmTheme"))),
+        ThemeKind::VercelDark => SYNTECT_VERCEL_DARK
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/vercel-dark.tmTheme"))),
+        ThemeKind::X96f => SYNTECT_X96F
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/0x96f.tmTheme"))),
+        ThemeKind::AyuGlassMirage => SYNTECT_AYU_GLASS_MIRAGE
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/ayu-glass-mirage.tmTheme"))),
+        ThemeKind::DarkGlass => SYNTECT_DARK_GLASS
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/dark-glass.tmTheme"))),
+        ThemeKind::NordLight => SYNTECT_NORD_LIGHT
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/nord-light.tmTheme"))),
+        ThemeKind::CatppuccinLatte => SYNTECT_CATPPUCCIN_LATTE
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/catppuccin-latte.tmTheme"))),
+        ThemeKind::RosePineDawn => SYNTECT_ROSEPINE_DAWN
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/rosepine-dawn.tmTheme"))),
+        ThemeKind::TokyoNightLight => SYNTECT_TOKYO_NIGHT_LIGHT
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/tokyo-night-light.tmTheme"))),
+        ThemeKind::SerendipityMorning => SYNTECT_SERENDIPITY_MORNING
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/serendipity-morning.tmTheme"))),
+        ThemeKind::V0Light => SYNTECT_V0_LIGHT
+            .get_or_init(|| Syntect::new(include_bytes!("../assets/v0-light.tmTheme"))),
     }
 }
 

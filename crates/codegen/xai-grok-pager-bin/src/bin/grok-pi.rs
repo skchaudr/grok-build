@@ -225,6 +225,7 @@ const PI_GROK_NATIVE_COMMANDS: &[&str] = &[
     "eval-display",
     "vim-mode",
     "theme",
+    "glass",
     "timestamps",
     "timeline",
     "toggle-mouse-reporting",

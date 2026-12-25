@@ -850,13 +850,14 @@ pub fn reconstruct_table_selection_text_with_meta(
 /// Terminal-native / colorless themes fall back to reverse video.
 pub(crate) fn apply_selection_highlight(theme: &Theme, cell: &mut ratatui::buffer::Cell) {
     let band = theme.text_primary;
-    if band == Color::Reset || theme.bg_base == Color::Reset {
+    let ink = theme.canvas();
+    if band == Color::Reset || ink == Color::Reset {
         cell.modifier.insert(Modifier::REVERSED);
         return;
     }
     // A search-match highlight painted earlier in the frame sets REVERSED; left in place it would swap the band right back out
     cell.modifier.remove(Modifier::REVERSED);
-    cell.set_fg(theme.bg_base);
+    cell.set_fg(ink);
     cell.set_bg(band);
 }
 

@@ -906,6 +906,35 @@ pub(in crate::app::dispatch) fn set_tool_card_click_action(
     }]
 }
 
+pub(super) fn set_transcript_navigation_inner(
+    app: &mut AppView,
+    new: crate::appearance::cache::TranscriptNavigation,
+) {
+    crate::appearance::cache::set_transcript_navigation(new);
+    app.current_ui.transcript_navigation = Some(new.as_canonical().to_string());
+}
+
+pub(in crate::app::dispatch) fn set_transcript_navigation(
+    app: &mut AppView,
+    new: String,
+) -> Vec<Effect> {
+    let Some(new) = crate::appearance::cache::TranscriptNavigation::from_canonical(&new) else {
+        return vec![];
+    };
+    let prev = crate::appearance::cache::load_transcript_navigation();
+    if prev == new {
+        return vec![];
+    }
+    set_transcript_navigation_inner(app, new);
+    refresh_open_settings_modals(app);
+    app.show_toast(&format!("Transcript navigation: {}", new.as_canonical()));
+    vec![Effect::PersistSetting {
+        key: "transcript_navigation",
+        value: crate::settings::SettingValue::Enum(new.as_canonical()),
+        rollback_value: crate::settings::SettingValue::Enum(prev.as_canonical()),
+    }]
+}
+
 pub(super) fn set_timeline_haptics_inner(
     app: &mut AppView,
     new: crate::appearance::cache::TimelineHapticStrength,
@@ -1417,6 +1446,29 @@ pub(in crate::app::dispatch) fn set_timestamps(app: &mut AppView, new: bool) -> 
     app.show_toast(&save_success_toast("Timestamps", new));
     vec![Effect::PersistSetting {
         key: "show_timestamps",
+        value: crate::settings::SettingValue::Bool(new),
+        rollback_value: crate::settings::SettingValue::Bool(prev),
+    }]
+}
+
+/// State-only mutation for `glass`. The next frame asks for the palette again, so the change shows at once.
+pub(super) fn set_glass_inner(app: &mut AppView, new: bool) {
+    app.current_ui.glass = Some(new);
+    crate::theme::glass::set_enabled(new);
+}
+
+pub(in crate::app::dispatch) fn set_glass(app: &mut AppView, new: bool) -> Vec<Effect> {
+    let prev = app.current_ui.glass.unwrap_or(false);
+    // Idempotency gate.
+    if prev == new {
+        return vec![];
+    }
+    set_glass_inner(app, new);
+    refresh_open_settings_modals(app);
+    tracing::info!(target: "settings", key = "glass", value = new, "setting changed");
+    app.show_toast(&save_success_toast("Glass", new));
+    vec![Effect::PersistSetting {
+        key: "glass",
         value: crate::settings::SettingValue::Bool(new),
         rollback_value: crate::settings::SettingValue::Bool(prev),
     }]

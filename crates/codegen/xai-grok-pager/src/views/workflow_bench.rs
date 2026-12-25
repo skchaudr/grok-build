@@ -1362,6 +1362,7 @@ fn popup_notes(
 }
 
 fn render_popup(buf: &mut Buffer, area: Rect, p: &Popup, step: &Step, theme: &Theme) {
+    let theme = &theme.solid();
     let chars = |text: &str| text.chars().count();
     let code_step = step.kind == workflow_source::StepKind::Code;
     let rows = if code_step { Vec::new() } else { p.rows() };

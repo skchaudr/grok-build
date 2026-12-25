@@ -20,6 +20,10 @@ use crate::theme::{Theme, ThemeKind, cache as theme_cache, pi as pi_theme};
 
 pub struct ThemeCommand;
 
+/// Inserted by the "All Pi themes" row. As a search it matches every Pi theme, and the trailing space keeps the
+/// inline list open instead of sending the command.
+pub(crate) const ALL_PI_THEMES: &str = "pi: ";
+
 /// Canonical name plus every alias, so `/theme transparent` still ranks the `terminal` row.
 fn picker_match_text(kind: ThemeKind) -> String {
     std::iter::once(kind.display_name())
@@ -81,7 +85,7 @@ impl SlashCommand for ThemeCommand {
         }
     }
 
-    fn suggest_args(&self, _ctx: &AppCtx, _args_query: &str) -> Option<Vec<ArgItem>> {
+    fn suggest_args(&self, _ctx: &AppCtx, args_query: &str) -> Option<Vec<ArgItem>> {
         let current_id = Theme::current_display_id();
         let is_auto = theme_cache::is_auto_mode();
         let available = ThemeKind::available();
@@ -113,7 +117,17 @@ impl SlashCommand for ThemeCommand {
         }));
 
         // Pi themes (embedded + discovered) after the Grok rows, so the `terminal` row keeps ranking first for its `transparent` alias.
-        for meta in pi_theme::list_themes() {
+        // Before a search only the curated ones are listed; typing anything searches them all.
+        let all = pi_theme::list_themes();
+        let total = all.len();
+        let searching = !args_query.trim().is_empty();
+        let shown = if searching {
+            all
+        } else {
+            pi_theme::curated_themes(&current_id)
+        };
+        let hidden = total.saturating_sub(shown.len());
+        for meta in shown {
             let active = if !is_auto && current_id == meta.id {
                 " (active)"
             } else {
@@ -134,6 +148,14 @@ impl SlashCommand for ThemeCommand {
                 description: format!("{source}{active}"),
             });
         }
+        if hidden > 0 {
+            items.push(ArgItem {
+                display: "All Pi themes".to_string(),
+                match_text: "all pi themes".to_string(),
+                insert_text: ALL_PI_THEMES.to_string(),
+                description: format!("{hidden} more"),
+            });
+        }
 
         Some(items)
     }
@@ -148,8 +170,12 @@ impl SlashCommand for ThemeCommand {
                 .iter()
                 .map(|kind| kind.display_name().to_string())
                 .collect();
-            cycle.extend(pi_theme::list_themes().into_iter().map(|meta| meta.id));
             let current = Theme::current_display_id();
+            cycle.extend(
+                pi_theme::curated_themes(&current)
+                    .into_iter()
+                    .map(|meta| meta.id),
+            );
             let current_idx = cycle.iter().position(|name| name == &current).unwrap_or(0);
             let Some(next) = current_idx
                 .checked_add(1)

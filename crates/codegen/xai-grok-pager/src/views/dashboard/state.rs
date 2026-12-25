@@ -4244,6 +4244,7 @@ fn dashboard_action_for_id(
         | ActionId::OpenAcpx
         | ActionId::OpenWorkflows
         | ActionId::OpenDashboard
+        | ActionId::ToggleSessionSidebar
         | ActionId::EnableVoiceMode
         | ActionId::VoiceToggle
         // Overlay actions are intercepted at the AppView level before they reach the dashboard's own input loop; they can never arrive here

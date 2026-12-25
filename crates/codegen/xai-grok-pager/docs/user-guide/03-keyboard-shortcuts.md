@@ -26,7 +26,32 @@ The tables below document bindings for both modes. The "Key" column shows the Vi
 
 ## Navigation (Scrollback Focused)
 
-Move through conversation entries in the scrollback pane.
+### Line by line (default)
+
+A cursor sits on one line of the wrapped text, and the view scrolls one row at a time when the cursor reaches its edge.
+These keys work in both input modes. Every other key acts on the block under the cursor.
+
+| Key | Action |
+|-----|--------|
+| `Down` / `Up`, `j` / `k` | Move one line |
+| `Shift+Down` / `Shift+Up` | Select lines |
+| `v` | Start or drop a line selection |
+| `o` | With a selection: continue from its other end |
+| `y` | Copy the selected lines; with no selection, copy the whole block |
+| `Y` | Copy whole unwrapped lines; with no selection, the cursor's line |
+| `Enter` | With a selection: copy it and go to the latest message |
+| `Esc` | Clear the selection; with no selection, go to the prompt |
+| `PageDown` / `PageUp`, `Ctrl+D` / `Ctrl+U` | Move the cursor and the view a page or half a page |
+| `Home` / `End` (and `g` / `G` in Vim mode) | First line / last line |
+| `J` / `K` (Vim mode) | Next / previous answer from the cursor |
+
+While lines are on, `v` and `Y` replace "open in your editor" and "copy command or path", and double-`Esc` rewind does
+not start from the chat (use `/rewind`).
+
+### Block by block
+
+Set **Transcript navigation** to **Blocks** (`transcript_navigation = "blocks"` under `[ui]`) to move through whole
+conversation entries instead.
 
 | Key | Alt Key | Action |
 |-----|---------|--------|
@@ -346,6 +371,7 @@ Actions available from any screen.
 |-----|---------|--------|-------------|
 | `Ctrl+N` | | Create a new session (optionally in a git worktree) | Yes (double-press within 1000ms) |
 | `Ctrl+\` | | Open or toggle the [Agent Dashboard](23-dashboard.md) | No |
+| `F6` | | Open the [session list](23-dashboard.md#session-list-f6) beside the chat, or return to it; pressed in the list, close it | No |
 | `Ctrl+Q` | `Ctrl+D` | Quit the application | Yes (double-press within 1000ms) |
 
 **VS Code family terminal** (VS Code, Cursor, Windsurf, Zed integrated terminals): `Ctrl+Q` is captured by the host, so Grok makes **`Ctrl+D` the sole quit key** (`Ctrl+Q` is not bound). Half-page-down is rebound to bare **`Shift+D`**. Mid-turn interject uses **`Ctrl+Enter`** / **`Ctrl+I`** (same as other hosts). **`Ctrl+L`** opens the model picker; extensions open via `/plugins` / `/hooks`.

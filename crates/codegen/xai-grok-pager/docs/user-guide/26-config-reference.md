@@ -136,6 +136,7 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | --- | --- | --- | --- | --- |
 | `dashboard.enabled` | `boolean` | `yes` | `user` | Show the agent dashboard. |
 | `dashboard.grouping` | `state / directory` | `yes` | `user` | How dashboard rows group. |
+| `dashboard.sidebar` | `boolean` | `yes` | `user` | Whether the session list on the left (`F6`) is open; saved when you open or close it. |
 
 ### `default_auto_mode`
 
@@ -195,7 +196,7 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 
 | Key | Type / Values | Requirements | Managed | Details |
 | --- | --- | --- | --- | --- |
-| `features.active_agent_messages` | `boolean` | `pin` | `user` | Enable or disable `active_agent_messages`. Default false. Also `GROK_ACTIVE_AGENT_MESSAGES`. |
+| `features.active_agent_messages` | `boolean` | `pin` | `user` | Enable or disable `active_agent_messages`. Default true. Also `GROK_ACTIVE_AGENT_MESSAGES`. |
 | `features.ask_user_question` | `boolean` | `pin` | `user` | Enable or disable `ask_user_question`. Default true. Also `GROK_ASK_USER_QUESTION`. |
 | `features.auto_wake` | `boolean` | `pin` | `user` | Enable or disable `auto_wake`. Default true. Also `GROK_AUTO_WAKE`. |
 | `features.backend_tools` | `boolean` | `pin` | `user` | Enable or disable `backend_tools`. Default true. Also `GROK_BACKEND_SEARCH`. |
@@ -633,9 +634,11 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `ui.invert_scroll` | `boolean` | `yes` | `user` | Reverse vertical scroll direction. Also GROK_INVERT_SCROLL. |
 | `ui.tool_call_density` | `detailed / compact-shells / compact-ungrouped / compact-grouped / compact-all-grouped` | `yes` | `user` | How much detail tool calls show. Detailed: diffs and shell output. Diff focus: diffs, one-line shells. Balanced: one-line +N/-M edits and shells. Grouped: edit, command, and other tool runs fold separately. Compact (default): every tool run folds into one row. Also `/density`; `verbose` = detailed, `minimal` = compact. Migrates the retired `ui.collapsed_edit_blocks` / `ui.group_tool_verbs` keys. |
 | `ui.tool_card_click_action` | `select / toggle / open_viewer` | `yes` | `user` | F2 → Mouse → Selection: select only (default), expand/collapse, or open native details directly like Enter. |
+| `ui.transcript_navigation` | `lines / blocks` | `yes` | `user` | F2 → Appearance → Display: arrow keys in the chat move one line (default) or one block at a time. |
 | `ui.keep_text_selection` | `flash / hold / word_select` | `yes` | `user` | In-app selection: brief flash, hold, or double-click word select; tool-card clicks follow `ui.tool_card_click_action`. |
 | `ui.max_thoughts_width` | `number` | `yes` | `user` | Column width for the thoughts panel (40–500). |
 | `ui.mouse_reporting_toggle` | `boolean` | `yes` | `user` | Ctrl+R in scrollback toggles terminal mouse capture. Also GROK_MOUSE_REPORTING_TOGGLE. |
+| `ui.glass` | `boolean` | `yes` | `user` | Leave page backgrounds to the terminal, so its transparency or blur shows through. Off by default. Also `/glass`. |
 | `ui.page_flip_on_send` | `boolean` | `yes` | `user` | Snap the sent prompt to the top of the viewport. |
 | `ui.permission_mode` | `default / ask / auto / always-approve` | `yes` | `user` | Default tool-permission behavior. Enterprise locks use requirements.toml. |
 | `ui.prompt_suggestions` | `boolean` | `yes` | `user` | Next-prompt ghost text after each turn. Also GROK_PROMPT_SUGGESTIONS; a remote kill-switch can disable it fleet-wide. |

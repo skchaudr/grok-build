@@ -225,6 +225,12 @@ pub enum Action {
     /// when eligible so it never pollutes the local `pending_prompts` queue or blocks
     /// subsequent steering messages.
     QueueFollowUp(String),
+    /// A message typed in a subagent's view, for that subagent. `steer` puts it into the turn it is running.
+    SendSubagentMessage {
+        child_session_id: acp::SessionId,
+        text: String,
+        steer: bool,
+    },
     /// Execute a slash command without consuming the prompt textarea.
     /// Used by modal-driven slash dispatchers (command palette, ArgPicker) where the user's draft text in the prompt should survive the command.
     /// Behaves identically to `SendPrompt` (same registry resolution, same effect outputs) but skips the `prompt.set_text("")` calls.
@@ -589,6 +595,8 @@ pub enum Action {
     SetCtrlOToolExpansion(String),
     /// Set tool-card mouse behavior (select, toggle, or open_viewer).
     SetToolCardClickAction(String),
+    /// Set what the arrow keys move in the chat (lines or blocks).
+    SetTranscriptNavigation(String),
     /// Set timeline tick haptic strength (off, light, medium, or strong).
     SetTimelineHaptics(String),
     /// Set which fields grok-pi Bash/run headers render.
@@ -631,6 +639,8 @@ pub enum Action {
     SetCompactMode(bool),
     /// Set timestamp display on messages.
     SetTimestamps(bool),
+    /// Set `[ui].glass`: leave page backgrounds to the terminal.
+    SetGlass(bool),
     /// Set timeline sidebar visibility (per-turn tick rail).
     SetTimeline(bool),
     /// This action saves `[ui].dashboard_preview`.
@@ -1042,6 +1052,10 @@ pub enum Action {
     },
     /// Open the Agent Dashboard view (`/dashboard`, `Ctrl+\`, `grok dashboard`).
     OpenDashboard,
+    /// Open, focus or close the session list at the left of the chat (F6).
+    ToggleSessionSidebar,
+    /// Browse, open or leave a chat from that list.
+    SessionSidebar(crate::views::session_sidebar::SidebarAction),
     /// Close the dashboard, returning to the previous `ActiveView`.
     ExitDashboard,
     /// Attach to a dashboard row: switches to that agent's view.
@@ -1873,6 +1887,12 @@ pub enum Effect {
     /// This is the non-leader fallback for the FleetView roster.
     /// Issued while the dashboard is open and NOT in leader mode so the dashboard shows idle sessions instead of being empty.
     FetchDashboardSessions,
+    /// Fetch the saved sessions of every project for the session list at the left of the chat.
+    FetchSidebarSessions,
+    /// Find the main repository of each of these session directories that is a worktree.
+    ResolveSidebarProjects { cwds: Vec<std::path::PathBuf> },
+    /// Remember whether that list is open.
+    PersistSessionSidebar { open: bool },
     /// Lazily open dashboard v2's process-owned SQLite store and read its initial snapshot off the event-loop thread.
     LoadWorkspaceSnapshot { db_path: std::path::PathBuf },
     /// Apply one mutation; [`TaskResult::WorkspaceWriteCompleted`] carries the handle and mutation back.
@@ -1931,6 +1951,15 @@ pub enum Effect {
         child_session_id: acp::SessionId,
         text: String,
         prompt_id: String,
+    },
+    /// Send a message typed in a subagent's view to that subagent. Never starts or ends a parent turn.
+    SendSubagentMessage {
+        parent_id: AgentId,
+        child_session_id: acp::SessionId,
+        message_id: String,
+        text: String,
+        steer: bool,
+        route: crate::app::agent_view::ChildMessageRoute,
     },
     /// Invoke a Pi extension command without creating a Pager turn or queue row.
     /// Pi owns the command handler and any nested agent work it starts.
@@ -3087,6 +3116,14 @@ pub enum TaskResult {
     DashboardSessionsLoaded {
         sessions: Vec<crate::app::roster::RosterEntry>,
     },
+    /// Saved sessions of every project, for the session list. `None` when the fetch failed: the list keeps what it has.
+    SidebarSessionsLoaded {
+        sessions: Option<Vec<crate::app::roster::RosterEntry>>,
+    },
+    /// Worktree directories and their main repository, `~`-shortened.
+    SidebarProjectsResolved {
+        projects: Vec<(std::path::PathBuf, String)>,
+    },
     /// Dashboard v2's process-owned store and initial consistent view.
     WorkspaceSnapshotLoaded {
         store: xai_grok_dashboard_store::WorkspaceStore,
@@ -3156,6 +3193,13 @@ pub enum TaskResult {
         /// The dispatch gate uses it to discard errors from queued/stale prompts instead of painting them onto the running turn.
         /// `None` for synthetic/test constructions that don't need gating.
         prompt_id: Option<String>,
+    },
+    /// What became of an [`Effect::SendSubagentMessage`].
+    SubagentMessageAck {
+        parent_id: AgentId,
+        child_session_id: acp::SessionId,
+        message_id: String,
+        outcome: crate::app::agent_view::ChildMessageOutcome,
     },
     /// Ack-only result for [`Effect::SendChildPrompt`]; must not touch the parent turn.
     ChildPromptAck {

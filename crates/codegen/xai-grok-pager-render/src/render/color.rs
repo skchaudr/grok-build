@@ -216,8 +216,10 @@ fn blendable_rgb(color: Color) -> Option<(u8, u8, u8)> {
 /// to the nearest 256-color index so the output stays terminal-compatible.
 ///
 /// Returns `None` for named ANSI colors (Color::Red, etc.) since their RGB
-/// values are terminal-dependent.
+/// values are terminal-dependent. A see-through page (`[ui] glass`) blends
+/// toward the background the theme would have painted.
 pub fn blend_color(base: Color, original: Color, opacity: f32) -> Option<Color> {
+    let base = crate::theme::glass::canvas_of(base);
     let (base_r, base_g, base_b) = blendable_rgb(base)?;
     let (orig_r, orig_g, orig_b) = blendable_rgb(original)?;
 
@@ -327,6 +329,10 @@ pub fn blend_area(
     fg: Option<(Color, f32)>,
     bg: Option<(Color, f32)>,
 ) {
+    // Once here rather than once per cell.
+    let on_canvas = |(target, opacity)| (crate::theme::glass::canvas_of(target), opacity);
+    let fg: Option<(Color, f32)> = fg.map(on_canvas);
+    let bg: Option<(Color, f32)> = bg.map(on_canvas);
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
             if let Some(cell) = buf.cell_mut((x, y)) {
@@ -347,6 +353,7 @@ pub fn blend_area(
 
 /// Profile palettes cannot express the blend (`bg` is Reset/named ANSI), so fall back to DIM or unfocused panels never recede.
 pub fn recede_area(buf: &mut Buffer, area: Rect, bg: Color, opacity: f32) {
+    let bg = crate::theme::glass::canvas_of(bg);
     if color_to_rgb(bg).is_some() {
         blend_area(buf, area, Some((bg, opacity)), None);
         return;
@@ -381,6 +388,7 @@ pub fn force_area_fg(buf: &mut Buffer, area: Rect, fg: Color) {
 pub fn dim_area(buf: &mut Buffer, area: Rect, blend_bg: ratatui::style::Color, blend_factor: f32) {
     use ratatui::style::Modifier;
 
+    let blend_bg = crate::theme::glass::canvas_of(blend_bg);
     // An inexpressible `blend_bg` (Reset / named ANSI) becomes DIM so previously-DIM text does not pop brighter.
     let blendable = color_to_rgb(blend_bg).is_some();
     let replacement = if blendable {

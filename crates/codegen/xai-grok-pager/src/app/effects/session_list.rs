@@ -392,6 +392,42 @@ pub(super) fn session_picker_entry_to_roster(e: SessionPickerEntry) -> RosterEnt
         },
     }
 }
+/// Saved sessions of every project on this machine, for the session list at the left of the chat.
+pub(super) async fn fetch_every_project(
+    tx: &xai_acp_lib::AcpAgentTx,
+    external_agent: bool,
+) -> Result<Vec<RosterEntry>, String> {
+    let payload = if external_agent {
+        let response = xai_acp_lib::acp_send(acp::ListSessionsRequest::new(), tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        agent_acp_list_to_unified_payload(&response)
+    } else {
+        // Without a cwd the shell lists every directory.
+        let params = serde_json::json!({
+            "limit": super::DASHBOARD_SESSION_LIST_LIMIT,
+            "headless": xai_grok_shell::session::unified_list::HeadlessPolicy::Exclude.as_wire_str(),
+        });
+        let request = acp::ExtRequest::new(
+            "x.ai/session/list",
+            serde_json::value::to_raw_value(&params)
+                .map_err(|error| error.to_string())?
+                .into(),
+        );
+        let response: acp::ExtResponse = xai_acp_lib::acp_send(request, tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        read_session_list_response(response.0.get())?
+    };
+    // An external agent's sessions live in its own store, not under this machine's Grok sessions.
+    let presence = if external_agent {
+        LocalPresence::Relabel
+    } else {
+        LocalPresence::Require
+    };
+    let entries = parse_session_picker_entries_blocking(payload, presence).await?;
+    Ok(entries.into_iter().map(session_picker_entry_to_roster).collect())
+}
 #[cfg(test)]
 #[path = "session_list_tests.rs"]
 mod tests;

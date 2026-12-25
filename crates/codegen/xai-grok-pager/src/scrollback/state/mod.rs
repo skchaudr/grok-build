@@ -4,6 +4,7 @@
 
 pub mod groups;
 mod layout;
+mod line_nav;
 mod nav;
 mod pin_reserve;
 mod selection;
@@ -12,6 +13,7 @@ mod types;
 pub mod verb_group;
 
 pub use layout::compute_paint_window;
+pub use line_nav::{LineNavRows, LinePage};
 pub use timeline::{TimelineEntry, TimelineMarker, TimelineMarkerKind, TimelineTool};
 pub(crate) use timeline::TimelineFileSummary;
 pub use types::*;
@@ -169,6 +171,9 @@ pub struct ScrollbackState {
     /// This is stored here so the frame can render it after the scrollback pane.
     selection_box: Option<SelectionBox>,
 
+    /// Line cursor and line selection (Transcript navigation: Lines).
+    line_nav: line_nav::LineNav,
+
     // Turns
     /// Detected turns in the conversation.
     turns: Vec<Turn>,
@@ -293,6 +298,7 @@ impl ScrollbackState {
             thinking_hold_pad: 0,
             selected: None,
             selection_box: None,
+            line_nav: line_nav::LineNav::default(),
             turns: Vec::new(),
             current_turn: None,
             view_mode: ViewMode::AllTurns,

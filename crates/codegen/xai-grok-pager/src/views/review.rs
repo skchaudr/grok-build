@@ -1409,6 +1409,7 @@ fn render_help_overlay(buf: &mut Buffer, outer: Rect, theme: &Theme) {
     let area = Rect::new(x, y, width, height);
 
     Clear.render(area, buf);
+    buf.set_style(area, Style::default().bg(theme.canvas()));
     let border = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.accent_tool))
@@ -1872,7 +1873,7 @@ fn render_ask_bar(buf: &mut Buffer, area: Rect, state: &ReviewState, theme: &The
         if cursor_x < inner.x + inner.width
             && let Some(cell) = buf.cell_mut((cursor_x, input_y))
         {
-            cell.set_style(Style::default().fg(theme.bg_base).bg(theme.warning));
+            cell.set_style(Style::default().fg(theme.canvas()).bg(theme.warning));
         }
     }
 

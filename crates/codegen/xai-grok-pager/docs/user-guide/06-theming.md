@@ -38,6 +38,17 @@ Contrast is only as good as your terminal profile: a profile with a very dark br
 
 The theme is rolling out gradually. Until the rollout reaches your account it is hidden from `/theme` and `/settings`, its names do not parse, and a configured `theme = "terminal"` falls back to the default theme. Set `GROK_TERMINAL_THEME=1` (or `[features] terminal_theme = true` in `config.toml`) to enable it locally ahead of the rollout.
 
+### Glass Background
+
+`/glass` (or **Glass background** in `/settings`) leaves the page background to your terminal, so its transparency or blur shows through whichever theme you use. Text, accents, code blocks, the band behind your messages, selections and popups keep the theme's colors. It is off by default, takes effect at once and is saved:
+
+```toml
+[ui]
+glass = true
+```
+
+Set the transparency or blur itself in your terminal's own settings.
+
 ### Minimal Mode Has No Theming
 
 **Minimal mode** (`--minimal`) always renders with a single fixed terminal-native palette and ignores the `theme` settings entirely (they still apply to the full TUI). Minimal draws directly on your terminal's own background, so it uses your terminal's default foreground/background plus its 16-color ANSI palette — the same colors `git` or `ls` use — which stays readable on any light or dark terminal profile without detection or configuration. `/theme` and the theme rows in `/settings` are unavailable in minimal mode.
@@ -50,7 +61,7 @@ Syntax highlighting in minimal mode does **not** switch between light and dark t
 
 ### In the TUI
 
-Run the `/theme` slash command (alias `/t`) to open the theme picker. As you move through the list with the arrow keys, Grok previews each theme in real time. Press Enter to apply and save your choice, or press Escape to revert. Typing filters the list by any of a theme's config names, so `/theme transparent` narrows it to the Terminal row.
+Run the `/theme` slash command (alias `/t`) to open the theme picker. As you move through the list with the arrow keys, Grok previews each theme in real time. Press Enter to apply and save your choice, or press Escape to revert. Typing filters the list by any of a theme's config names, so `/theme transparent` finds the Terminal row. The list opens with a short selection of Pi themes; choose **All Pi themes**, or type, to see the rest.
 
 To switch without the picker, pass a name directly:
 

@@ -18,7 +18,7 @@
 				<key>lineHighlight</key>
 				<string>#eae4b8</string>
 				<key>selection</key>
-				<string>#beba9e</string>
+				<string>#c0d09c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -68,7 +68,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#8a8980</string>
+				<string>#87867f</string>
 				<key>fontStyle</key>
 				<string></string>
 			</dict>
@@ -107,7 +107,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#8a8980</string>
+				<string>#87867f</string>
 				<key>fontStyle</key>
 				<string>italic</string>
 			</dict>
@@ -120,7 +120,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#8a8980</string>
+				<string>#87867f</string>
 				<key>fontStyle</key>
 				<string>italic</string>
 			</dict>
@@ -393,7 +393,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#de9800</string>
+				<string>#a77d28</string>
 				<key>fontStyle</key>
 				<string></string>
 			</dict>
@@ -497,7 +497,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#6e915f</string>
+				<string>#6d8e5f</string>
 			</dict>
 		</dict>
 		<dict>
@@ -519,7 +519,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#de9800</string>
+				<string>#a77d28</string>
 			</dict>
 		</dict>
 		<dict>

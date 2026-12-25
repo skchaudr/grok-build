@@ -3,7 +3,7 @@ use super::*;
 /// Find the response anchor for a turn: the first AgentMessage of the trailing agent-message run within `range`.
 /// Everything else (session events, system messages, empty streaming placeholders) is skipped without breaking the
 /// run.
-fn response_anchor_in_range(
+pub(super) fn response_anchor_in_range(
     entries: &IndexMap<EntryId, ScrollbackEntry>,
     range: Range<usize>,
 ) -> Option<usize> {
@@ -106,6 +106,7 @@ impl ScrollbackState {
             self.follow_mode = false;
         }
         self.selected = Some(entry_idx);
+        self.line_nav.forget_cursor();
         if self.view_mode == ViewMode::AllTurns {
             self.scroll_to_entry_top(entry_idx);
         } else {
@@ -235,9 +236,10 @@ impl ScrollbackState {
     }
 
     /// Apply a response snap: select the anchor and put its top at the viewport's content top (`target` from `entry_top_scroll_offset`).
-    fn snap_to_response(&mut self, turn_idx: usize, entry_idx: usize, target: usize) {
+    pub(super) fn snap_to_response(&mut self, turn_idx: usize, entry_idx: usize, target: usize) {
         self.current_turn = Some(turn_idx);
         self.selected = Some(entry_idx);
+        self.line_nav.forget_cursor();
         self.scroll_offset = target;
         self.follow_mode = false;
         self.bump_generation();
@@ -380,7 +382,7 @@ impl ScrollbackState {
     /// Rows to advance for a full-page scroll. Without it, a page moves `viewport_height - 2` rows but only
     /// `viewport_height - header` rows are actually on screen. Always moves at least 1 row so paging never stalls on a
     /// tiny viewport.
-    fn page_scroll_rows(&self) -> u16 {
+    pub(super) fn page_scroll_rows(&self) -> u16 {
         let header = self.current_header_screen_rows();
         self.viewport_height
             .saturating_sub(header)
@@ -476,6 +478,7 @@ impl ScrollbackState {
     }
 
     pub fn goto_top(&mut self) {
+        self.line_nav.reset();
         self.scroll_offset = 0;
         self.follow_mode = false;
         let range = self.visible_entry_range();
@@ -487,6 +490,7 @@ impl ScrollbackState {
     }
 
     pub fn goto_bottom(&mut self) {
+        self.line_nav.reset();
         self.release_pin_reserve();
         let max_offset = self
             .total_height
@@ -844,7 +848,7 @@ impl ScrollbackState {
 
     /// Exact scroll offset that puts `entry_idx` at the top of the viewport's content area, below any sticky header.
     /// Returns `None` without a usable layout. Measures the target entry exactly; does not move the viewport.
-    fn entry_top_scroll_offset(&mut self, entry_idx: usize) -> Option<usize> {
+    pub(super) fn entry_top_scroll_offset(&mut self, entry_idx: usize) -> Option<usize> {
         if self.entries.is_empty() || self.viewport_height == 0 || self.last_width == 0 {
             return None;
         }
@@ -990,6 +994,7 @@ impl ScrollbackState {
             .scroll_offset
             .saturating_add(row_offset as usize)
             .min(max_offset);
+        self.place_line_cursor_in_entry(entry_idx, usize::from(row_offset));
 
         self.bump_generation();
     }

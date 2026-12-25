@@ -265,12 +265,12 @@ impl Theme {
     /// (about 1.5:1), which hides the current block while navigating; below 3:1 the accent is used instead.
     pub fn selection_border_visible(&self) -> Color {
         const MIN: f64 = 3.0;
-        if contrast(self.selection_border, self.bg_base).is_none_or(|c| c >= MIN) {
+        if contrast(self.selection_border, self.canvas()).is_none_or(|c| c >= MIN) {
             return self.selection_border;
         }
         [self.accent_assistant, self.text_secondary]
             .into_iter()
-            .find(|&c| contrast(c, self.bg_base).is_some_and(|r| r >= MIN))
+            .find(|&c| contrast(c, self.canvas()).is_some_and(|r| r >= MIN))
             .unwrap_or(self.text_primary)
     }
 
@@ -278,7 +278,7 @@ impl Theme {
     /// shows as a solid text-colored fill. Bare REVERSED kept matches in dim or faint text at that text's own low contrast.
     pub fn search_match_style(&self) -> Style {
         let reversed = Style::new().add_modifier(Modifier::REVERSED);
-        match (self.text_primary, self.bg_base) {
+        match (self.text_primary, self.canvas()) {
             (Color::Reset, _) | (_, Color::Reset) => reversed,
             (text, base) => reversed.fg(text).bg(base),
         }
@@ -345,11 +345,14 @@ impl Theme {
     }
 
     /// Bandless palette: both slots are `Reset` and composite to nothing, so reverse video keeps the cursor visible.
-    pub const fn block_cursor_over(&self, surface: Color) -> Style {
+    /// Over a see-through page the ink is the page colour the theme would have painted.
+    pub fn block_cursor_over(&self, surface: Color) -> Style {
         if self.is_bandless() {
             Style::new().add_modifier(Modifier::REVERSED)
         } else {
-            Style::new().fg(surface).bg(self.text_primary)
+            Style::new()
+                .fg(super::glass::canvas_of(surface))
+                .bg(self.text_primary)
         }
     }
 
@@ -378,7 +381,7 @@ impl Theme {
     /// softer than the dropdown `bg_hover` token. Named ANSI and Reset palettes
     /// cannot blend, so fall back to `bg_hover` (Reset on the terminal theme: no band).
     pub fn row_hover_bg(&self) -> Color {
-        crate::render::color::blend_color(self.bg_base, self.bg_dark, 0.5).unwrap_or(self.bg_hover)
+        crate::render::color::blend_color(self.canvas(), self.bg_dark, 0.5).unwrap_or(self.bg_hover)
     }
 
     /// Hairline fg for panel dividers/borders that RGB themes draw in the `bg_highlight` tone.

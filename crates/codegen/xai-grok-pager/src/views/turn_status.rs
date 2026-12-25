@@ -91,6 +91,8 @@ pub struct MouseButtons {
     pub bg_hovered: bool,
     /// Whether the mouse is over the still-running watcher cue.
     pub watching_hovered: bool,
+    /// Down would open a running subagent right now, so the cue says so.
+    pub down_opens_subagent: bool,
 }
 
 /// Counts of idle-surviving "watcher" work — background jobs that can wake
@@ -318,6 +320,9 @@ pub fn render_turn_status(
         };
         let cue = match (still_running_label(watchers), parked) {
             (Some(label), true) => Some(format!("{label}{parked_suffix}")),
+            (Some(label), false) if buttons.is_some_and(|b| b.down_opens_subagent) => {
+                Some(format!("{label} \u{00b7} \u{2193} to open"))
+            }
             (Some(label), false) => Some(label),
             (None, true) => Some(format!("waiting{parked_suffix}")),
             (None, false) => None,
@@ -343,7 +348,7 @@ pub fn render_turn_status(
                 Span::styled(cue, Style::default().fg(label_fg)),
             ];
             buf.set_line(area.x, area.y, &Line::from(spans), area.width);
-            // The cue opens the tasks pane on click — only advertise the hit
+            // The cue opens the running subagent, else the tasks pane, on click — only advertise the hit
             // area when there are tasks to show (a watcherless parked cue has
             // nothing behind it).
             return TurnStatusOutput {

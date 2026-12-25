@@ -89,8 +89,10 @@ pub(super) fn deck_hints() -> Vec<HintItem> {
 }
 
 /// grok's trace view: keys traces adds over the scrollback's own (Ctrl+X lists those).
-pub(crate) fn trace_view_hints() -> Vec<HintItem> {
-    vec![
+/// `lines`: the chat is navigated line by line (`[ui].transcript_navigation`).
+pub(crate) fn trace_view_hints(lines: bool) -> Vec<HintItem> {
+    let copy = if lines { "Copy the selected lines, else the block under the cursor" } else { "Copy the selected block" };
+    let mut hints = vec![
         hint(key!(Esc), "back", "Back to traces"),
         hint(key!(Tab), "next live", "The next running session (Shift+Tab: previous)"),
         hint(key!('J'), "jump", "Bring the session's terminal pane to the front"),
@@ -99,16 +101,22 @@ pub(crate) fn trace_view_hints() -> Vec<HintItem> {
         hint(key!('?'), "keys", "This list"),
         hint(key!('v'), "deck", "This session's deck: calls, timings, hooks, stats (replaces the editor key here)"),
         hint(key!(F(3)), "panel", "The side panel: this session's details, subagents and traces"),
-        hint(key!('y'), "copy", "Copy the selected block"),
+        hint(key!('y'), "copy", copy),
         shown("Enter", "open", "Open the selected block"),
-        shown("j/k", "nav", "Move between blocks"),
+        shown("j/k", "nav", if lines { "Move one line" } else { "Move between blocks" }),
         shown("Shift+l/h", "turn", "Next or previous turn"),
         shown("Ctrl+x", "shortcuts", "Every scrollback shortcut"),
-    ]
+    ];
+    if lines {
+        let at = hints.len() - 2;
+        hints.insert(at, shown("Shift+↑/↓", "select", "Select lines (o swaps the ends, Esc clears)"));
+    }
+    hints
 }
 
 /// A box over `area` listing `hints`, one per line: key, then what it does. Any key closes it.
 pub(crate) fn render_help(buf: &mut Buffer, area: Rect, title: &str, hints: &[HintItem], theme: &Theme) {
+    let theme = &theme.solid();
     let keys: Vec<String> = hints.iter().map(|h| h.bar_key_display()).collect();
     let key_w = keys.iter().map(|k| k.width()).max().unwrap_or(0);
     let text_w = hints.iter().map(|h| h.description.as_deref().unwrap_or(&h.label).width()).max().unwrap_or(0);

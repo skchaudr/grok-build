@@ -8,7 +8,7 @@ use super::setters::{
     set_confirm_before_rewind_inner, set_contextual_hint_inner,
     set_default_model_inner, set_default_selected_permission_inner,
     set_display_refresh_auto_cadence_inner, set_follow_up_behavior_inner,
-    set_fork_secondary_model_inner, set_hunk_tracker_mode_inner, set_invert_scroll_inner,
+    set_fork_secondary_model_inner, set_glass_inner, set_hunk_tracker_mode_inner, set_invert_scroll_inner,
     set_keep_text_selection_inner, set_max_thoughts_width_inner, set_multiline_mode,
     set_page_flip_on_send_inner, set_pi_at_search_hidden_inner, set_pi_bash_command_format_inner,
     set_pi_bash_run_display_inner, set_pi_eval_v2_display_mode_inner, set_progress_bar_inner,
@@ -21,7 +21,7 @@ use super::setters::{
     set_thinking_border_colors_inner, set_thinking_stream_mode_inner, set_timeline_haptics_inner,
     set_timeline_inner,
     set_timestamps, set_timestamps_inner, set_tool_call_density_inner,
-    set_tool_card_click_action_inner, set_vim_mode_inner, set_voice_capture_mode_inner,
+    set_tool_card_click_action_inner, set_transcript_navigation_inner, set_vim_mode_inner, set_voice_capture_mode_inner,
     set_voice_keybind_enabled_inner, set_voice_stt_language_inner,
     set_write_edit_hover_popups_inner,
 };
@@ -1045,6 +1045,7 @@ pub(in crate::app::dispatch) fn action_for_reset(
     match (key, value) {
         ("compact_mode", SettingValue::Bool(b)) => Some(Action::SetCompactMode(*b)),
         ("show_timestamps", SettingValue::Bool(b)) => Some(Action::SetTimestamps(*b)),
+        ("glass", SettingValue::Bool(b)) => Some(Action::SetGlass(*b)),
         ("show_timeline", SettingValue::Bool(b)) => Some(Action::SetTimeline(*b)),
         ("pi_builtin_tools.read", SettingValue::Bool(b)) => Some(Action::SetPiBuiltinTool {
             tool: crate::app::actions::PiBuiltinTool::Read,
@@ -1207,6 +1208,9 @@ pub(in crate::app::dispatch) fn action_for_reset(
         }
         ("tool_card_click_action", SettingValue::Enum(s)) => {
             Some(Action::SetToolCardClickAction((*s).to_string()))
+        }
+        ("transcript_navigation", SettingValue::Enum(s)) => {
+            Some(Action::SetTranscriptNavigation((*s).to_string()))
         }
         ("timeline_haptics", SettingValue::Enum(s)) => {
             Some(Action::SetTimelineHaptics((*s).to_string()))
@@ -1373,6 +1377,7 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
     match (key, rollback_value) {
         ("compact_mode", SettingValue::Bool(b)) => set_compact_mode_inner(app, *b),
         ("show_timestamps", SettingValue::Bool(b)) => set_timestamps_inner(app, *b),
+        ("glass", SettingValue::Bool(b)) => set_glass_inner(app, *b),
         ("show_timeline", SettingValue::Bool(b)) => set_timeline_inner(app, *b),
         ("pi_builtin_tools", SettingValue::PiBuiltinTools(value)) => {
             app.current_ui.pi_builtin_tools = value.clone()
@@ -1668,6 +1673,11 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
         ("tool_card_click_action", SettingValue::Enum(s)) => {
             if let Some(value) = crate::appearance::cache::ToolCardClickAction::from_canonical(s) {
                 set_tool_card_click_action_inner(app, value);
+            }
+        }
+        ("transcript_navigation", SettingValue::Enum(s)) => {
+            if let Some(value) = crate::appearance::cache::TranscriptNavigation::from_canonical(s) {
+                set_transcript_navigation_inner(app, value);
             }
         }
         ("timeline_haptics", SettingValue::Enum(s)) => {

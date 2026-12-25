@@ -160,7 +160,7 @@ When you run a subagent in the background, retrieve its result later with `get_c
 
 ### Sending messages to subagents
 
-The `send_subagent_message` tool is off by default. Enable it with `GROK_ACTIVE_AGENT_MESSAGES` or `[features] active_agent_messages`.
+The `send_subagent_message` tool is on by default in this fork. Turn it off with `GROK_ACTIVE_AGENT_MESSAGES=0` or `[features] active_agent_messages = false`.
 
 The root session can send a follow-up to a subagent it owns. When the flag is on, a granted child also receives the tool:
 
@@ -364,7 +364,20 @@ When you open a subagent (from a scrollback block or the tasks pane), a bordered
 - The child's own scrollback, thinking, and tool calls render inside the frame.
 - The parent tasks pane, todos pane, and dock hide for the duration of the view.
 
-This view is observational. The composer is hidden (zero rows). You cannot focus it, type a prompt, stash a draft, or send a follow-up from here. The parent session still owns prompts. To steer a running child, close the view and use `send_subagent_message` from the parent (see [Sending messages to subagents](#sending-messages-to-subagents)).
+A subagent run by Grok or Pi has a composer in its view. The view opens on the transcript; `Tab` or `Space` moves to the composer and `Esc` moves back, keeping the draft.
+
+| Key | What it does |
+|-----|--------------|
+| `Enter` | Sends the draft. It waits for the subagent's current turn to end, or steers when `[ui].follow_up_behavior = "steer"`. |
+| Send-now key (`Ctrl+Enter`, or your terminal's) | Steers the draft. It never cancels the subagent's turn. |
+| `Shift+Enter` / `Alt+Enter` | Inserts a newline. |
+| `Ctrl+M` | Toggles multiline mode, where `Enter` inserts a newline and `Shift+Enter` / `Alt+Enter` sends. |
+
+Messages are text only: `!` and `#` type as text, and `/` and `@` open no menu. Waiting messages are listed above the composer, each with its sender. The draft clears once the subagent has the message. A refused message leaves a row in the transcript saying why, and the draft stays.
+
+A subagent run by Claude, or by a workflow, cannot take messages. Its view shows one line saying so instead of a composer. A subagent restored from an earlier Grok session has no composer either.
+
+To reach a running subagent without scrolling, press `Down` in the empty main composer, or click the `still running` line or the count in the header. One running subagent opens at once; several open a short list.
 
 **What still works**
 
@@ -372,7 +385,7 @@ This view is observational. The composer is hidden (zero rows). You cannot focus
 - `Ctrl+C` cancels **this child's** turn. It does not cancel the parent.
 - `Ctrl+.` / `Ctrl+X` opens the shortcuts cheatsheet for the child's keys.
 - The child view paints no `[Dashboard]` button. Inside the dashboard overlay the button is the way back.
-- Idle `Enter` in the **block viewer** quotes the selected line into the parent composer and closes the view.
+- Idle `Enter` in the **block viewer** quotes the selected line into the subagent's composer and keeps the view open. Without a composer, the quote goes to the parent composer and the view closes.
 
 **What does nothing (fail closed)**
 

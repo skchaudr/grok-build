@@ -37,20 +37,107 @@ impl ChildLink {
         }
     }
 
+    /// The link for a child just spawned under `host`. `agent_address` is the live spawn's wire address.
+    pub(crate) fn for_spawn(
+        host: ChildHost,
+        parent_session_id: acp::SessionId,
+        agent_address: Option<String>,
+        in_workflow: bool,
+    ) -> Self {
+        let messaging = match (host, agent_address) {
+            (ChildHost::Pi, _) => ChildMessaging::PersistentSession,
+            (ChildHost::Claude, _) => ChildMessaging::Refused(CLAUDE_CHILD_NOTICE),
+            (ChildHost::Other, _) => ChildMessaging::Refused(OTHER_CHILD_NOTICE),
+            (ChildHost::Grok, Some(address)) => ChildMessaging::Address(address),
+            (ChildHost::Grok, None) if in_workflow => {
+                ChildMessaging::Refused(WORKFLOW_CHILD_NOTICE)
+            }
+            (ChildHost::Grok, None) => ChildMessaging::Unaddressable,
+        };
+        Self {
+            parent_session_id,
+            messaging,
+        }
+    }
+
+    /// The link for a child that `owner`, itself a child view, spawned: both run under the same host.
+    pub(crate) fn for_nested_spawn(
+        owner: &AgentView,
+        agent_address: Option<String>,
+        in_workflow: bool,
+    ) -> Self {
+        let parent_session_id = owner
+            .session
+            .session_id
+            .clone()
+            .unwrap_or_else(|| acp::SessionId::new("parent"));
+        match owner.child_link().map(|link| &link.messaging) {
+            Some(ChildMessaging::PersistentSession) => Self::persistent(parent_session_id),
+            Some(ChildMessaging::Refused(notice)) if *notice != WORKFLOW_CHILD_NOTICE => Self {
+                parent_session_id,
+                messaging: ChildMessaging::Refused(*notice),
+            },
+            _ => Self::for_spawn(
+                ChildHost::Grok,
+                parent_session_id,
+                agent_address,
+                in_workflow,
+            ),
+        }
+    }
+
     pub(crate) fn parent_session_id(&self) -> &acp::SessionId {
         &self.parent_session_id
     }
 
-    pub(crate) fn is_persistent(&self) -> bool {
-        matches!(self.messaging, ChildMessaging::PersistentSession)
+    /// Where a message to this child goes; `None` when it can take none.
+    pub(crate) fn message_route(&self) -> Option<ChildMessageRoute> {
+        match &self.messaging {
+            ChildMessaging::Unaddressable | ChildMessaging::Refused(_) => None,
+            ChildMessaging::PersistentSession => Some(ChildMessageRoute::ChildSession),
+            ChildMessaging::Address(address) => Some(ChildMessageRoute::Address {
+                parent_session_id: self.parent_session_id.clone(),
+                address: address.clone(),
+            }),
+        }
     }
+}
+
+const CLAUDE_CHILD_NOTICE: &str =
+    "This agent cannot take messages: Claude's adapter has no way to send one to a subagent";
+const WORKFLOW_CHILD_NOTICE: &str = "This agent cannot take messages: a workflow runs it";
+const OTHER_CHILD_NOTICE: &str = "This agent cannot take messages";
+
+/// Which agent runs the child, which decides how it can be messaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildHost {
+    Grok,
+    Pi,
+    Claude,
+    Other,
+}
+
+/// How a message reaches a child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildMessageRoute {
+    /// `session/prompt` on the child's own session (Pi).
+    ChildSession,
+    /// `x.ai/subagent/message` on the parent session, naming the child by its live address (Grok's own agent).
+    Address {
+        parent_session_id: acp::SessionId,
+        address: String,
+    },
 }
 
 /// Whether the pager can address the child at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChildMessaging {
     Unaddressable,
+    /// Nothing can be sent, and the view says so in one line where the composer would be.
+    Refused(&'static str),
     PersistentSession,
+    /// The live `agentAddress` the shell gave this child at spawn.
+    Address(String),
 }
 
 /// Which chrome the view paints: its own session's, or the framed takeover a parent draws around a child.
@@ -64,8 +151,7 @@ pub(crate) enum ViewSurface {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComposerRoute {
     RootSession,
-    /// Pi persistent subagent session; root dispatch steers a running child with
-    /// `Effect::SendChildPrompt` on the child's ACP session.
+    /// The child itself, over its [`ChildMessageRoute`].
     ChildSession,
     /// No route exists, so the composer gets zero rows and can't take focus.
     Hidden,
@@ -93,14 +179,26 @@ impl AgentView {
         }
         match &self.role {
             AgentRole::Root => ComposerRoute::RootSession,
+            AgentRole::Child(link) if link.message_route().is_some() => ComposerRoute::ChildSession,
+            AgentRole::Child(_) => ComposerRoute::Hidden,
+        }
+    }
+
+    /// The line a child view shows in place of a composer when its agent takes no messages.
+    pub(crate) fn no_messages_notice(&self) -> Option<&'static str> {
+        match &self.role {
             AgentRole::Child(ChildLink {
-                messaging: ChildMessaging::Unaddressable,
+                messaging: ChildMessaging::Refused(notice),
                 ..
-            }) => ComposerRoute::Hidden,
-            AgentRole::Child(ChildLink {
-                messaging: ChildMessaging::PersistentSession,
-                ..
-            }) => ComposerRoute::ChildSession,
+            }) => Some(*notice),
+            _ => None,
+        }
+    }
+
+    /// A woken child is spawned again with a fresh address; a spawn without one keeps the route it had.
+    pub(crate) fn refresh_child_link(&mut self, link: ChildLink) {
+        if link.message_route().is_some() {
+            self.role = AgentRole::Child(link);
         }
     }
 }

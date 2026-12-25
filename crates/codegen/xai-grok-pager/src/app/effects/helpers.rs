@@ -1359,6 +1359,14 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "glass" => {
+            let SettingValue::Bool(b) = value else {
+                return Err(kind_mismatch("glass", "Bool", &value));
+            };
+            xai_grok_shell::util::config::set_glass(b)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "show_timestamps" => {
             let SettingValue::Bool(b) = value else {
                 return Err(kind_mismatch("show_timestamps", "Bool", &value));
@@ -1796,6 +1804,14 @@ pub(crate) async fn persist_setting(
                 return Err(kind_mismatch("tool_card_click_action", "Enum", &value));
             };
             xai_grok_shell::util::config::set_tool_card_click_action(value.to_string())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "transcript_navigation" => {
+            let SettingValue::Enum(value) = value else {
+                return Err(kind_mismatch("transcript_navigation", "Enum", &value));
+            };
+            xai_grok_shell::util::config::set_transcript_navigation(value.to_string())
                 .await
                 .map_err(|e| e.to_string())
         }

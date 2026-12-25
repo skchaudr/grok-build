@@ -46,6 +46,7 @@ pub mod pi_remote_tui;
 pub mod extension_shortcuts;
 pub mod session_startup;
 pub(crate) mod session_title_resolve;
+pub(crate) mod session_sidebar;
 pub mod status_blocks;
 pub(crate) mod status_line;
 mod status_line_policy;

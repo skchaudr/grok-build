@@ -231,7 +231,7 @@ pub fn render_workspace_mode_picker(
     let key_style = Style::default().fg(theme.gray_bright);
     let inactive = Style::default().fg(theme.gray_bright);
     let active = Style::default()
-        .fg(theme.bg_base)
+        .fg(theme.canvas())
         .bg(theme.accent_user)
         .add_modifier(Modifier::BOLD);
     let hover = Style::default()

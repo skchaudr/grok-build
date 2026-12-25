@@ -667,6 +667,7 @@ pub fn current_value_for(
         // SHARED: UiConfig is the source of truth, the pager keeps a cache
         "compact_mode" => Some(SettingValue::Bool(ui.compact_mode)),
         "show_timestamps" => Some(SettingValue::Bool(ui.show_timestamps.unwrap_or(true))),
+        "glass" => Some(SettingValue::Bool(ui.glass.unwrap_or(false))),
         "show_timeline" => Some(SettingValue::Bool(ui.show_timeline_enabled())),
         "pi_builtin_tools.read" => Some(SettingValue::Bool(ui.pi_builtin_tools.read)),
         "pi_builtin_tools.bash" => Some(SettingValue::Bool(ui.pi_builtin_tools.bash)),
@@ -812,6 +813,9 @@ pub fn current_value_for(
         )),
         "tool_card_click_action" => Some(SettingValue::Enum(
             crate::appearance::cache::load_tool_card_click_action().as_canonical(),
+        )),
+        "transcript_navigation" => Some(SettingValue::Enum(
+            crate::appearance::cache::load_transcript_navigation().as_canonical(),
         )),
         "timeline_haptics" => Some(SettingValue::Enum(
             crate::appearance::cache::load_timeline_haptics().as_canonical(),

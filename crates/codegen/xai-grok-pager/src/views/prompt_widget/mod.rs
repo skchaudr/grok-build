@@ -3121,6 +3121,11 @@ impl PromptWidget {
 
         let theme = Theme::current();
         let bg = style.bg.color(theme.bg_base);
+        // Set again on every draw, or a theme or glass change would leave the scrollbar in the old colours
+        self.textarea.scrollbar_track_style = Style::default().bg(theme.bg_base);
+        self.textarea.scrollbar_thumb_style = Style::default()
+            .fg(theme.selection_border)
+            .bg(theme.bg_base);
 
         let border_color = style.border_color_override.unwrap_or(if style.focused {
             theme.prompt_border_active
@@ -3633,11 +3638,8 @@ impl PromptWidget {
     /// Dimmed secondary text over the prompt bg, fading further when unfocused, so both borders read as one chrome.
     fn chrome_caption_style(bg: ratatui::style::Color, theme: &Theme, focused: bool) -> Style {
         let opacity = if focused { 0.6 } else { 0.4 };
-        // `blend_color` lerps against a synthetic canvas for a `Reset` bg (wave animations); a caption must stay dim over the chrome instead.
-        let blended = (bg != ratatui::style::Color::Reset)
-            .then(|| crate::render::color::blend_color(bg, theme.text_secondary, opacity))
-            .flatten();
-        match blended {
+        // `None` for a palette with no page colour; a glass page blends toward the theme's own.
+        match crate::render::color::blend_color(bg, theme.text_secondary, opacity) {
             Some(fg) => Style::default().fg(fg).bg(bg),
             // Profile palettes can't blend: the caption stays dim instead of
             // dropping to gray, with the fg pinned over the border cells

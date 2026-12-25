@@ -18,7 +18,7 @@
 				<key>lineHighlight</key>
 				<string>#2c313c</string>
 				<key>selection</key>
-				<string>#343b48</string>
+				<string>#3c4350</string>
 			</dict>
 		</dict>
 		<dict>
@@ -439,7 +439,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c24038</string>
+				<string>#c1463f</string>
 			</dict>
 		</dict>
 	</array>

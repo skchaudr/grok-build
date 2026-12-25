@@ -797,6 +797,15 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             app.dashboard_sessions_loading = false;
             vec![]
         }
+        TaskResult::SidebarSessionsLoaded { sessions } => match sessions {
+            Some(sessions) => app.set_session_sidebar_roster(sessions),
+            None => vec![],
+        },
+        TaskResult::SidebarProjectsResolved { projects } => {
+            app.session_sidebar.projects.extend(projects);
+            app.refresh_session_sidebar(true);
+            vec![]
+        }
         TaskResult::WorkspaceSnapshotLoaded { store, snapshot } => {
             let context = WorkspaceCompletionContext::capture(app);
             app.dashboard_sessions_loading = false;
@@ -890,6 +899,18 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             app.refresh_status_line_for(agent_id);
             effects
         }
+        TaskResult::SubagentMessageAck {
+            parent_id,
+            child_session_id,
+            message_id,
+            outcome,
+        } => super::subagent_message::handle_subagent_message_ack(
+            app,
+            parent_id,
+            &child_session_id,
+            &message_id,
+            outcome,
+        ),
         TaskResult::ChildPromptAck {
             parent_id,
             child_session_id,

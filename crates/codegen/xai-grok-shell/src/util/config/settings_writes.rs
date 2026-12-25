@@ -89,6 +89,11 @@ pub async fn set_show_timestamps(value: bool) -> Result<()> {
     update_config(|cfg| cfg.ui.show_timestamps = Some(value)).await
 }
 
+/// Persist `[ui].glass` via `update_config`.
+pub async fn set_glass(value: bool) -> Result<()> {
+    update_config(|cfg| cfg.ui.glass = Some(value)).await
+}
+
 /// Persist `[ui].show_timeline` via `update_config`.
 /// The `Option<bool>` shape matches `show_timestamps`.
 pub async fn set_show_timeline(value: bool) -> Result<()> {
@@ -668,6 +673,15 @@ pub async fn set_tool_card_click_action(value: String) -> Result<()> {
         "invalid tool card click action"
     );
     update_config(|cfg| cfg.ui.tool_card_click_action = Some(value)).await
+}
+
+/// Persist `[ui].transcript_navigation` (`lines` | `blocks`).
+pub async fn set_transcript_navigation(value: String) -> Result<()> {
+    anyhow::ensure!(
+        xai_grok_shared::ui_config::TranscriptNavigation::from_canonical(&value).is_some(),
+        "invalid transcript navigation"
+    );
+    update_config(|cfg| cfg.ui.transcript_navigation = Some(value)).await
 }
 
 /// Persist `[ui].timeline_haptics` (`off` | `light` | `medium` | `strong`).

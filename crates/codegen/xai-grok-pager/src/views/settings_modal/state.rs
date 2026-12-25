@@ -1205,6 +1205,7 @@ pub(super) fn action_for_bool(key: SettingKey, new: bool) -> Option<Action> {
     match key {
         "compact_mode" => Some(Action::SetCompactMode(new)),
         "show_timestamps" => Some(Action::SetTimestamps(new)),
+        "glass" => Some(Action::SetGlass(new)),
         "show_timeline" => Some(Action::SetTimeline(new)),
         "pi_builtin_tools.read" => Some(Action::SetPiBuiltinTool {
             tool: crate::app::actions::PiBuiltinTool::Read,
@@ -1364,6 +1365,7 @@ pub(super) fn action_for_enum_commit(key: SettingKey, choice: &'static str) -> O
             _ => None,
         },
         "tool_card_click_action" => Some(Action::SetToolCardClickAction(choice.to_string())),
+        "transcript_navigation" => Some(Action::SetTranscriptNavigation(choice.to_string())),
         "timeline_haptics" => Some(Action::SetTimelineHaptics(choice.to_string())),
         "ctrl_o_tool_expansion" => Some(Action::SetCtrlOToolExpansion(choice.to_string())),
         "pi_eval" => match choice {
@@ -1556,9 +1558,9 @@ pub(super) fn validate_string(
 }
 
 /// Soft product cap on static Enum choices (settings unit tests enforce it). This limit exists so
-/// catalogs stay intentionally curated rather than unbounded. Sized to fit the full Grok STT
-/// language list (25 codes + client-only `auto` = 26) with headroom.
-pub(crate) const MAX_PICKER_CHOICES: usize = 32;
+/// catalogs stay intentionally curated rather than unbounded; the picker scrolls and searches past
+/// one screen. Sized to fit the theme list (every built-in kind, `auto`, two Pi themes) with headroom.
+pub(crate) const MAX_PICKER_CHOICES: usize = 64;
 
 /// The children of a group setting, or an empty slice if `key` is not a group.
 pub(super) fn group_children(state: &SettingsModalState, key: SettingKey) -> &'static [SettingKey] {

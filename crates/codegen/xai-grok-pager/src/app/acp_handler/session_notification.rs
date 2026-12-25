@@ -272,6 +272,15 @@ pub(super) fn handle_session_notification_with_origin(
     };
     let parent_id = matched.agent_id();
     let is_active = is_matched_agent_active(app, parent_id);
+    let child_host = if app.is_claude_agent(parent_id) {
+        crate::app::agent_view::ChildHost::Claude
+    } else if app.is_pi_agent(parent_id) {
+        crate::app::agent_view::ChildHost::Pi
+    } else if app.external_agent {
+        crate::app::agent_view::ChildHost::Other
+    } else {
+        crate::app::agent_view::ChildHost::Grok
+    };
     let agent = app
         .agents
         .get_mut(&parent_id)
@@ -523,6 +532,7 @@ pub(super) fn handle_session_notification_with_origin(
             parent_prompt_id,
             parent_session_id,
             workflow_run_id,
+            agent_address,
             ..
         } => {
             tracing::info!(
@@ -674,8 +684,15 @@ pub(super) fn handle_session_notification_with_origin(
                 &agent.session.cwd,
                 agent.subagent_sessions.get(&child_session_id),
             );
+            let link = crate::app::agent_view::ChildLink::for_spawn(
+                child_host,
+                acp::SessionId::new(parent_session_id),
+                agent_address,
+                workflow_run_id.is_some(),
+            );
             let labels = &agent.session.tracker.subagent_labels;
             if let Some(child_view) = agent.subagent_views.get_mut(&child_session_id) {
+                child_view.refresh_child_link(link);
                 child_view.session.state = AgentState::TurnRunning;
                 if is_new_attempt {
                     child_view.session.tracker = AcpUpdateTracker::sharing_labels(labels);
@@ -759,9 +776,6 @@ pub(super) fn handle_session_notification_with_origin(
                     .registry()
                     .restricted_commands();
                 child_view.set_restricted_commands(&restricted);
-                let link = crate::app::agent_view::ChildLink::unaddressable(acp::SessionId::new(
-                    parent_session_id,
-                ));
                 agent.insert_subagent_view_with_link(
                     child_session_id.clone(),
                     Box::new(child_view),
@@ -990,6 +1004,11 @@ pub(super) fn handle_session_notification_with_origin(
             let resuming = agent.session.loading_replay;
             if let Some(child_view) = agent.subagent_views.get_mut(&child_session_id) {
                 child_view.session.state = AgentState::Idle;
+                if child_view.return_unread_child_messages()
+                    && agent.active_subagent.as_deref() != Some(child_session_id.as_str())
+                {
+                    agent.show_toast("A subagent finished before reading your message; it is kept in its composer");
+                }
             }
             if !resuming {
                 let outcome =
@@ -1743,8 +1762,14 @@ fn handle_nested_subagent_lifecycle(
             context_normalized,
             parent_prompt_id,
             workflow_run_id,
+            agent_address,
             ..
         } => {
+            let link = crate::app::agent_view::ChildLink::for_nested_spawn(
+                parent,
+                agent_address,
+                workflow_run_id.is_some(),
+            );
             let tracked_background = parent
                 .session
                 .tracker
@@ -1914,7 +1939,11 @@ fn handle_nested_subagent_lifecycle(
                 .registry()
                 .restricted_commands();
             child_view.set_restricted_commands(&restricted);
-            parent.insert_subagent_view(child_session_id.clone(), Box::new(child_view));
+            parent.insert_subagent_view_with_link(
+                child_session_id.clone(),
+                Box::new(child_view),
+                link,
+            );
 
             if workflow_run_id.is_none() {
                 let block = crate::scrollback::blocks::SubagentBlock::started(
@@ -2059,6 +2088,7 @@ fn handle_nested_subagent_lifecycle(
             }
             if let Some(child_view) = parent.subagent_views.get_mut(&child_session_id) {
                 child_view.session.state = AgentState::Idle;
+                child_view.return_unread_child_messages();
                 crate::app::subagent::finalize_finished_child_view(child_view, elapsed);
             }
             true

@@ -599,6 +599,8 @@ pub fn render_import_claude_modal(
     theme: &Theme,
     compact: bool,
 ) {
+    let _solid = crate::theme::glass::solid_scope();
+    let theme = &theme.solid();
     let confirm_label = format!("Enter import {}", state.selected_count());
     let shortcuts = [
         Shortcut {

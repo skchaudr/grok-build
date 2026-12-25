@@ -474,6 +474,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "full",
     "fullscreen",
     "gboom",
+    "glass",
     "guides",
     "help",
     "history",

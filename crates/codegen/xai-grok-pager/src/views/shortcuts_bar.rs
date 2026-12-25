@@ -191,6 +191,12 @@ impl<'a> ShortcutsBar<'a> {
         self.right_text = text;
         self
     }
+
+    /// Render on the page itself while a popup is open above it, so a glass page shows through here too.
+    pub fn render_on_page(self, area: Rect, buf: &mut Buffer) {
+        let _page = crate::theme::glass::page_scope();
+        self.render(area, buf);
+    }
 }
 
 impl Widget for ShortcutsBar<'_> {

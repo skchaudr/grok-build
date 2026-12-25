@@ -76,6 +76,22 @@ fn theme_kind_from_u8(byte: u8) -> ThemeKind {
         x if x == ThemeKind::Dayfox as u8 => ThemeKind::Dayfox,
         x if x == ThemeKind::KanagawaLotus as u8 => ThemeKind::KanagawaLotus,
         x if x == ThemeKind::KansoPearl as u8 => ThemeKind::KansoPearl,
+        x if x == ThemeKind::Nord as u8 => ThemeKind::Nord,
+        x if x == ThemeKind::CatppuccinMocha as u8 => ThemeKind::CatppuccinMocha,
+        x if x == ThemeKind::Nightfox as u8 => ThemeKind::Nightfox,
+        x if x == ThemeKind::Terafox as u8 => ThemeKind::Terafox,
+        x if x == ThemeKind::TokyoNightDark as u8 => ThemeKind::TokyoNightDark,
+        x if x == ThemeKind::SerendipitySunset as u8 => ThemeKind::SerendipitySunset,
+        x if x == ThemeKind::VercelDark as u8 => ThemeKind::VercelDark,
+        x if x == ThemeKind::X96f as u8 => ThemeKind::X96f,
+        x if x == ThemeKind::AyuGlassMirage as u8 => ThemeKind::AyuGlassMirage,
+        x if x == ThemeKind::DarkGlass as u8 => ThemeKind::DarkGlass,
+        x if x == ThemeKind::NordLight as u8 => ThemeKind::NordLight,
+        x if x == ThemeKind::CatppuccinLatte as u8 => ThemeKind::CatppuccinLatte,
+        x if x == ThemeKind::RosePineDawn as u8 => ThemeKind::RosePineDawn,
+        x if x == ThemeKind::TokyoNightLight as u8 => ThemeKind::TokyoNightLight,
+        x if x == ThemeKind::SerendipityMorning as u8 => ThemeKind::SerendipityMorning,
+        x if x == ThemeKind::V0Light as u8 => ThemeKind::V0Light,
         x if x == ThemeKind::Terminal as u8 => ThemeKind::Terminal,
         x if x == ThemeKind::Auto as u8 => ThemeKind::Auto,
         _ => ThemeKind::GrokNight,
@@ -440,6 +456,7 @@ pub fn reset_for_test() {
     // next test's zero-cursor-escape assertions.
     super::set_cursor_color_applied_for_test(false);
     *AUTO_THEME_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    super::glass::set_enabled(false);
     clear_custom();
 }
 
@@ -461,6 +478,7 @@ pub fn test_lock() -> &'static Mutex<()> {
 pub fn pin_theme() -> std::sync::MutexGuard<'static, ()> {
     let guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     set(ThemeKind::GrokNight);
+    super::glass::set_enabled(false);
     // Deterministic level regardless of the ambient environment (agent shells export NO_COLOR, which would otherwise win the write-once detection by scheduling)
     super::color_support::set_level_for_test(super::color_support::ColorLevel::TrueColor);
     // A prior gating test may have turned the rollout gate off.

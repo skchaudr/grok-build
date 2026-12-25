@@ -294,6 +294,9 @@ pub(crate) fn render_dashboard(
         pending_hint,
     );
 
+    // What follows is drawn over the dashboard, so under glass it keeps an opaque background.
+    let _solid = crate::theme::glass::solid_scope();
+    let theme = theme.solid();
     if let Some(surface) = dashboard_session_picker {
         if surface.loading {
             state.painted_animations.mark(Animation::Spinner);
@@ -2987,7 +2990,7 @@ fn render_footer(
         .render(inner, buf);
 }
 
-fn state_icon(state: RowState, tick: u64) -> &'static str {
+pub(crate) fn state_icon(state: RowState, tick: u64) -> &'static str {
     match state {
         RowState::Working => {
             let frames = crate::glyphs::dot_spinner_frames();
@@ -3003,7 +3006,7 @@ fn state_icon(state: RowState, tick: u64) -> &'static str {
     }
 }
 
-fn state_color(state: RowState, theme: &Theme) -> Color {
+pub(crate) fn state_color(state: RowState, theme: &Theme) -> Color {
     match state {
         RowState::Working => theme.accent_running,
         RowState::NeedsInput => theme.warning,

@@ -532,6 +532,9 @@ fn handle_inner(msg: AcpClientMessage, app: &mut AppView) -> bool {
                                         }
                                     }
                                     backdate_child_turn_clock(child_view);
+                                    if let Some(text) = user_message_text(&notif.request.update) {
+                                        child_view.note_child_message_read(text);
+                                    }
                                 }
 
                                 let had_activity_before =

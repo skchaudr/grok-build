@@ -219,6 +219,7 @@ pub fn render_btw_panel(
     if area.width < 12 || area.height < 3 {
         return;
     }
+    let _solid = crate::theme::glass::solid_scope();
     let theme = Theme::current();
     let bg = theme.bg_base;
 

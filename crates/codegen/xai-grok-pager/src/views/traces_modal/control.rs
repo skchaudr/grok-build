@@ -110,7 +110,7 @@ pub(crate) fn warning_line(text: &str, w: usize, theme: &crate::theme::Theme) ->
     let ask = crate::render::line_utils::truncate_str(&ask, room);
     let body = crate::render::line_utils::truncate_str(&format!("{ask}{keys}"), w);
     let pad = w.saturating_sub(body.width());
-    let style = ratatui::style::Style::default().fg(theme.bg_base).bg(theme.warning).add_modifier(ratatui::style::Modifier::BOLD);
+    let style = ratatui::style::Style::default().fg(theme.canvas()).bg(theme.warning).add_modifier(ratatui::style::Modifier::BOLD);
     ratatui::text::Line::from(ratatui::text::Span::styled(format!("{body}{}", " ".repeat(pad)), style))
 }
 

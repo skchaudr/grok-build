@@ -977,6 +977,21 @@ pub(super) fn default_actions(
                 "Opens the Agent Dashboard: a list of all your running and recent agents to monitor and switch between.\nWorks from anywhere, including the welcome screen and inside a session.\nInside a session, ← on an empty prompt does the same.\nFrom there you can dispatch, attach, stop, group, and reorder agents.",
             ),
         },
+        ActionDef {
+            id: ActionId::ToggleSessionSidebar,
+            label: "session list",
+            description: "Show the session list beside the chat",
+            default_key: key!(F(6)),
+            alt_keys: vec![],
+            category: Category::Dashboard,
+            context: When::Always,
+            hint_priority: None,
+            hint_key_display: Some("F6"),
+            requires_confirmation: false,
+            long_help: Some(
+                "Opens a slim list of your sessions, grouped by project, at the left of the chat.\n↑/↓ show each session's chat as you stop on it, Enter gives that chat the keyboard, Esc returns to the chat you came from.\nPress it again in the list to close it; from the chat it takes you back to the list.",
+            ),
+        },
         // Register all in-dashboard shortcuts through the registry under `When::DashboardFocused`
         // The dispatch path in `dashboard::state::handle_key` looks these up via `registry.lookup(key, When::DashboardFocused)` so users can
         // rebind any of them through `~/.grok/config.toml`.
@@ -1283,7 +1298,12 @@ pub(super) fn default_actions(
             !matches!(
                 def.context,
                 When::ScrollbackFocused | When::DashboardFocused | When::DashboardOverlay
-            ) && !matches!(def.id, ActionId::OpenDashboard | ActionId::FocusScrollback)
+            ) && !matches!(
+                def.id,
+                ActionId::OpenDashboard
+                    | ActionId::ToggleSessionSidebar
+                    | ActionId::FocusScrollback
+            )
         });
     }
 

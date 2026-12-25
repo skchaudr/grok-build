@@ -422,6 +422,7 @@ impl Panels {
         widest_value: usize,
         theme: &Theme,
     ) {
+        let theme = &theme.solid();
         let rows = items.len();
         let name_w = items.iter().map(|(name, _)| name.width()).max().unwrap_or(0);
         let value_w = items
@@ -607,6 +608,7 @@ pub fn render_help(
     scroll: &mut usize,
     theme: &Theme,
 ) {
+    let theme = &theme.solid();
     let key_w = keys.iter().map(|(key, _)| key.width()).max().unwrap_or(0);
     let what_w = keys.iter().map(|(_, what)| what.width()).max().unwrap_or(0);
     let title = format!(" Keys \u{00B7} {title} ");
@@ -682,7 +684,7 @@ pub fn frame(
     let room = inner_w.saturating_sub(2);
     // The focused panel's key is drawn as a filled tag, whatever the theme's border colours are.
     let head_style = if focused {
-        Style::default().fg(theme.bg_base).bg(theme.accent_assistant).add_modifier(Modifier::BOLD)
+        Style::default().fg(theme.canvas()).bg(theme.accent_assistant).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.accent_assistant)
     };

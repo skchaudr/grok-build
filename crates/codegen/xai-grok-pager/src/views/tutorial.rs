@@ -304,6 +304,7 @@ fn topic_body(content: &str) -> &str {
 
 /// Render the tutorial overlay (list or topic screen) over `area`.
 pub fn render_tutorial(buf: &mut Buffer, area: Rect, st: &mut TutorialState, compact: bool) {
+    let _solid = crate::theme::glass::solid_scope();
     let theme = Theme::current();
     match st.screen {
         TutorialScreen::Topic { index } => {

@@ -40,7 +40,7 @@ impl AgentView {
             // takeover is the final ownership boundary, so stamp the child
             // surface before its input/hints are consulted.
             child.mark_as_subagent_view();
-            // Open on scrollback so q/Esc/arrows act on the transcript; a persistent child's composer is one Tab away.
+            // Open on scrollback so q/Esc/arrows act on the transcript; the child's composer is one Tab away.
             child.set_active_pane(crate::app::agent_view::AgentPane::Scrollback, true);
             child
                 .child_link()
@@ -409,16 +409,22 @@ impl AgentView {
         if key.is_some_and(|key| key!('q', CONTROL).matches(key)) {
             return Some(InputOutcome::Unchanged);
         }
-        // The takeover owns q/Esc only while the child sits in bare scrollback; an active search or the
-        // child's composer keeps them (cancel the search, edit the draft).
+        // The takeover owns q/Esc only while the child sits in bare scrollback; an active search, the
+        // child's composer, or a deeper takeover keeps them (cancel the search, edit the draft).
         let child_in_scrollback = self
             .subagent_views
             .get(&child_sid)
-            .is_some_and(|c| c.is_bare_scrollback());
+            .is_some_and(|c| c.is_bare_scrollback() && c.active_subagent.is_none());
+        // Esc first clears lines selected in the child's transcript.
+        let child_has_lines = self
+            .subagent_views
+            .get(&child_sid)
+            .is_some_and(|c| c.line_selection_active());
         if child_in_scrollback
             && key.is_some_and(|key| {
                 key.modifiers.is_empty()
-                    && (key.code == KeyCode::Esc || key.code == KeyCode::Char('q'))
+                    && ((key.code == KeyCode::Esc && !child_has_lines)
+                        || key.code == KeyCode::Char('q'))
             })
         {
             self.close_subagent_fullscreen();
@@ -444,10 +450,20 @@ impl AgentView {
         let child_quote = key.and_then(|key| {
             self.subagent_views
                 .get_mut(&child_sid)
+                .filter(|child| child.active_subagent.is_none())
                 .map(|child| child.try_take_idle_enter_quote(key))
         });
         match child_quote {
             Some(IdleEnterQuote::Quoted(quoted)) => {
+                // A child that takes messages gets the quote in its own composer, and stays open.
+                if let Some(child) = self
+                    .subagent_views
+                    .get_mut(&child_sid)
+                    .filter(|child| child.composer_route() == ComposerRoute::ChildSession)
+                {
+                    child.insert_quoted_reply(&quoted);
+                    return Some(InputOutcome::Changed);
+                }
                 self.close_subagent_fullscreen();
                 self.insert_quoted_reply(&quoted);
                 return Some(InputOutcome::Changed);
@@ -458,18 +474,23 @@ impl AgentView {
         let Some(child_view) = self.subagent_views.get_mut(&child_sid) else {
             return Some(InputOutcome::Unchanged);
         };
-        let persistent = child_view.composer_route() == ComposerRoute::ChildSession;
-        let outcome = child_view.handle_input_inner(ev, registry, prompt_paging);
+        let outcome = match child_view.intercept_child_composer(ev, registry) {
+            Some(outcome) => outcome,
+            None => {
+                let outcome = child_view.handle_input_inner(ev, registry, prompt_paging);
+                if child_view.composer_route() == ComposerRoute::ChildSession
+                    && child_view.active_subagent.is_none()
+                {
+                    child_view.settle_child_composer(outcome)
+                } else {
+                    outcome
+                }
+            }
+        };
         let mut child_effects = std::mem::take(&mut child_view.pending_effects);
         self.pending_effects.append(&mut child_effects);
-        Some(if persistent {
-            // Pi persistent children intentionally retain the fork's fully
-            // interactive composer/queue behavior. Root-only chords are still
-            // hidden by `ViewSurface::ChildTakeover` before an action is made.
-            outcome
-        } else {
-            filter_child_outcome(outcome)
-        })
+        // The other dispatchers act on the root session, so only a message to the child itself gets through.
+        Some(filter_child_outcome(outcome))
     }
 }
 #[cfg(test)]

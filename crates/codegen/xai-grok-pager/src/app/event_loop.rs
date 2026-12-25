@@ -1196,6 +1196,7 @@ pub(crate) async fn run(
     // The dashboard itself is NOT gated on this flag (it renders local sessions regardless)
     // `leader_mode` only controls whether we additionally poll the leader roster (see the roster-poll arm below)
     app.leader_mode = connection.leader_status_rx.is_some();
+    app.session_sidebar.open = crate::views::session_sidebar::load_persisted_open();
     app.external_agent = args.launches_external_agent();
     app.agent_info = connection.agent_info.clone();
     // acpx mode: `grok-acpx-acp` reports itself as `acpx`; flow steps get the taller subagent preview.
@@ -2429,6 +2430,13 @@ pub(crate) async fn run(
                 None => std::future::pending().await,
             }
         };
+        let sidebar_wake_at = app.session_sidebar_deadline().map(Instant::from_std);
+        let sidebar_wake = async move {
+            match sidebar_wake_at {
+                Some(at) => sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         let recap_poll = async {
             match recap_poll_at {
                 Some(at) => sleep_until(at).await,
@@ -2923,6 +2931,18 @@ pub(crate) async fn run(
                 }
             }
 
+            // Session list: load the chat the cursor rests on, or read the saved sessions again
+            _ = sidebar_wake => {
+                let shown = app.active_view;
+                let effects = app.wake_session_sidebar();
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+                if app.active_view != shown {
+                    presenter.request(false);
+                }
+            }
+
             // Pre-generate the away recap so it's already on screen when the user returns
             // Cheap no-op while focused / not-yet-eligible
             _ = recap_poll => {
@@ -3363,6 +3383,9 @@ pub(crate) async fn run(
             if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
                 break;
             }
+        }
+        if app.refresh_session_sidebar(false) {
+            presenter.request(false);
         }
         presenter.present_if_dirty(&mut app, terminal);
         schedule_tick(&mut animation_tick_at, &app, tick_interval);

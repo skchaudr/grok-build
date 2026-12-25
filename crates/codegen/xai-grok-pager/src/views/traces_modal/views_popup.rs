@@ -149,6 +149,7 @@ impl ViewsPopup {
     }
 
     pub(super) fn render(&self, buf: &mut Buffer, area: Rect, prefs: &ViewPrefs, theme: &Theme) {
+        let theme = &theme.solid();
         let w = 46u16.min(area.width.saturating_sub(2));
         let h = (ROWS.len() as u16 + 4).min(area.height.saturating_sub(1));
         if w < 30 || h < 6 {
