@@ -185,8 +185,10 @@ pub fn compute_peek_fields(
             let response_type = extract_last_response_type(agent);
             let last_user_message = extract_last_user_message(agent);
             let time_ago = agent
-                .last_active_at
-                .map(|t| crate::util::format_time_ago(t.elapsed()))
+                .saved_change_at
+                .and_then(|at| at.elapsed().ok())
+                .or_else(|| agent.last_active_at.map(|at| at.elapsed()))
+                .map(crate::util::format_time_ago)
                 .unwrap_or_default();
             // A pending permission takes the question slot. Otherwise a single-question, single-select agent
             // `AskUserQuestion` (ext, not a local pager dialog) renders the same way.

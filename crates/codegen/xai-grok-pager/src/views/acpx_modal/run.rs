@@ -18,9 +18,11 @@ use crate::acpx::bundle::{
     fmt_duration, value_text,
 };
 use crate::acpx::graph::{Direction, mermaid_source};
+use crate::acpx::step_agents::{self, StepAgent};
 use crate::render::line_utils::truncate_str;
 use crate::theme::{Theme, md_style};
-use crate::views::acpx_modal::detail::{DetailTarget, value_inline_summary};
+use crate::views::acpx_modal::ReplayRequest;
+use crate::views::acpx_modal::detail::{DetailTarget, last_recorded_seq, value_inline_summary};
 use crate::views::acpx_modal::modal_view::{
     GraphDirection, ModalZoom, build_waiting_gate_banner, compute_run_body_layout,
     format_step_structure_annotation, graph_neighbour, graph_scroll, prune_run_for_graph,
@@ -44,6 +46,10 @@ pub enum RunOutcome {
     ScrollDetail(isize),
     /// The selected step is running: show its text full screen and follow it.
     FollowStep,
+    /// The selected step started agents: go to its list of them.
+    FocusAgents,
+    /// The selected agent step is running: open its conversation, live.
+    OpenLive(ReplayRequest),
     Gate { choice: String, flow_file: String },
 }
 
@@ -174,6 +180,9 @@ pub struct RunViewState {
     panels_on: [bool; 4],
     /// Size of the running step's events file, so new text is drawn as it arrives.
     live_text_len: Option<u64>,
+    /// The agents the run's steps started, and what their lists show now.
+    agents: Vec<StepAgent>,
+    agents_stamp: Vec<String>,
 }
 
 impl RunViewState {
@@ -205,6 +214,8 @@ impl RunViewState {
             last_width: 0,
             panels_on: [true; 4],
             live_text_len: None,
+            agents: Vec::new(),
+            agents_stamp: Vec::new(),
         };
         st.rebuild_tree();
         st.select_initial_stage();
@@ -250,7 +261,10 @@ impl RunViewState {
             let session = self.run.sessions.iter().find(|s| s.handle == handle)?;
             std::fs::metadata(&session.events_path).ok().map(|meta| meta.len())
         });
-        let changed = self.live_calls != calls || self.live_text_len != text_len;
+        self.agents = step_agents::load(&self.run);
+        let agents_stamp = step_agents::stamp(&self.agents, super::now_ms());
+        let changed = self.live_calls != calls || self.live_text_len != text_len || self.agents_stamp != agents_stamp;
+        self.agents_stamp = agents_stamp;
         self.live_calls = calls;
         self.live_text_len = text_len;
         changed
@@ -290,6 +304,40 @@ impl RunViewState {
             .find(|node| node.id == id)
             .is_some_and(|node| node.kind == NodeKind::Acp);
         (is_agent && self.run.node_state(&id) == NodeState::Running).then_some(id)
+    }
+
+    /// The selected step started agents of its own.
+    pub fn selected_has_agents(&self) -> bool {
+        !self.selected_agents().is_empty()
+    }
+
+    /// Those agents, in the order the step's pane lists them.
+    pub fn selected_agents(&self) -> Vec<&StepAgent> {
+        let attempt = match self.detail_target() {
+            DetailTarget::Run => None,
+            DetailTarget::Step(idx) => self.run.steps.get(idx).map(|step| step.attempt_id.clone()),
+            DetailTarget::Node(id) => {
+                step_agents::of_live_node(&self.agents, &self.run, &id).into_iter().next().map(|agent| agent.attempt_id)
+            }
+        };
+        self.agents.iter().filter(|agent| Some(&agent.attempt_id) == attempt.as_ref()).collect()
+    }
+
+    /// The conversation of the selected step while it runs, from where the step began in its session.
+    fn live_conversation(&self) -> Option<ReplayRequest> {
+        if !self.selected_is_running() {
+            return None;
+        }
+        let node = self.running_agent_node()?;
+        let handle = self.node_settings.get(&node).and_then(|s| s.handle.as_deref()).unwrap_or("main");
+        let session = self.run.sessions.iter().find(|s| s.handle == handle)?;
+        let start = last_recorded_seq(&self.run, &session.id).map_or(0, |seq| seq + 1);
+        Some(ReplayRequest {
+            events_path: session.events_path.clone(),
+            range: Some((start, u64::MAX)),
+            session_id: session.id.clone(),
+            title: format!("{} › {node}", self.run.summary.title),
+        })
     }
 
     pub fn set_answered(&mut self, choice: Option<String>) {
@@ -402,7 +450,9 @@ impl RunViewState {
             .and_then(|&i| self.tree.nodes.get(i))
             .map(|n| n.key.clone());
 
-        let previous_stage = (self.graph_zoomed() || self.return_to_graph)
+        // The running row goes when its step ends: the same step stays selected, now as a finished one.
+        let was_live = prev_key.as_deref().is_some_and(|key| key.starts_with("live/"));
+        let previous_stage = (was_live || self.graph_zoomed() || self.return_to_graph)
             .then(|| self.selected_graph_node())
             .flatten();
 
@@ -511,7 +561,15 @@ impl RunViewState {
                 "g menu",
             ];
         }
-        let enter = if self.selected_is_running() { "Enter live text" } else { "Enter step" };
+        let enter = if self.selected_has_agents() {
+            "Enter agents"
+        } else if self.live_conversation().is_some() {
+            "Enter live transcript"
+        } else if self.selected_is_running() {
+            "Enter live text"
+        } else {
+            "Enter step"
+        };
         let mut out = vec![enter, "r replay"];
         // While a question waits the number keys answer it; the popup still switches panels.
         if self.gate_takes_digits() {
@@ -799,7 +857,18 @@ impl RunViewState {
                     });
                     return RunOutcome::Changed;
                 }
-                // A running step shows its text arriving; any other step opens.
+                if self.selected_has_agents() {
+                    // With no pane beside the steps, the list gets the screen.
+                    if self.detail_rect.is_none() {
+                        self.return_to_graph = false;
+                        self.zoom = ModalZoom::Detail;
+                    }
+                    return RunOutcome::FocusAgents;
+                }
+                if let Some(request) = self.live_conversation() {
+                    return RunOutcome::OpenLive(request);
+                }
+                // Any other running step shows its text arriving; a finished one opens.
                 if self.selected_is_running() {
                     self.return_to_graph = false;
                     self.zoom = ModalZoom::Detail;
@@ -816,6 +885,8 @@ impl RunViewState {
                     && step.conversation.is_some()
                 {
                     RunOutcome::Replay(step_idx)
+                } else if let Some(request) = self.live_conversation() {
+                    RunOutcome::OpenLive(request)
                 } else {
                     RunOutcome::Unchanged
                 }
@@ -918,7 +989,15 @@ impl RunViewState {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => GraphDirection::Down,
             KeyCode::Left | KeyCode::Char('h') => GraphDirection::Left,
             KeyCode::Right | KeyCode::Char('l') => GraphDirection::Right,
+            KeyCode::Enter if self.selected_has_agents() => {
+                self.return_to_graph = true;
+                self.zoom = ModalZoom::Detail;
+                return RunOutcome::FocusAgents;
+            }
             KeyCode::Enter => {
+                if let Some(request) = self.live_conversation() {
+                    return RunOutcome::OpenLive(request);
+                }
                 return match self.detail_target() {
                     DetailTarget::Step(index) => RunOutcome::OpenStep(index),
                     DetailTarget::Node(_) => {

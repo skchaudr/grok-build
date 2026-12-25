@@ -1923,6 +1923,10 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             super::standalone_traces::open_acpx(app, *request);
             vec![]
         }
+        Action::HubOpenLive(open) => {
+            super::hub_live::open(app, *open);
+            vec![]
+        }
         Action::AcpxCopy { text } => {
             let delivery = crate::clipboard::copy_text_or_file(&text);
             with_active_agent(app, |agent| {

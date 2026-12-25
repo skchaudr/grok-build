@@ -35,6 +35,7 @@ mod permissions;
 mod pi_ui;
 mod prompt_origin;
 mod queue;
+mod remote_turn;
 mod routing;
 mod session_notification;
 mod settings;
@@ -409,6 +410,12 @@ fn handle_inner(msg: AcpClientMessage, app: &mut AppView) -> bool {
                         {
                             agent.front_message_committed = true;
                         }
+                        if !meta.is_replay
+                            && !agent.accepts_replayed_update()
+                            && agent.session.tracker.activity().is_some()
+                        {
+                            agent.note_session_work();
+                        }
                         if !had_activity_before && agent.session.tracker.activity().is_some() {
                             note_first_turn_activity(agent);
                         }
@@ -441,6 +448,7 @@ fn handle_inner(msg: AcpClientMessage, app: &mut AppView) -> bool {
                         {
                             agent.session.state = AgentState::TurnRunning;
                             agent.turn_started_at = Some(viewer_turn_anchor(agent.turn_start_ms));
+                            agent.note_session_work();
                         }
                         advance_reconnect_cursor(agent, &mut meta);
                         !meta.is_replay && !agent.session.loading_replay

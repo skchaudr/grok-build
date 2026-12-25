@@ -262,6 +262,14 @@ impl AgentView {
                     self.copy_to_clipboard(&path);
                     return InputOutcome::Changed;
                 }
+                if self
+                    .scrolled_away
+                    .hit_question
+                    .contains(mouse.column, mouse.row)
+                {
+                    self.go_to_question();
+                    return InputOutcome::Changed;
+                }
                 if self.hit_follow_indicator.contains(mouse.column, mouse.row) {
                     self.scrollback.goto_bottom();
                     return InputOutcome::Changed;
@@ -1155,6 +1163,10 @@ impl AgentView {
                     .update_hover(mouse.column, mouse.row);
                 changed |= self
                     .hit_follow_indicator
+                    .update_hover(mouse.column, mouse.row);
+                changed |= self
+                    .scrolled_away
+                    .hit_question
                     .update_hover(mouse.column, mouse.row);
                 changed |= self
                     .hit_response_top_indicator

@@ -33,6 +33,7 @@ mod session;
 pub(crate) mod session_sidebar;
 pub(crate) mod settings;
 pub mod standalone_traces;
+pub(crate) mod hub_live;
 pub(crate) mod traces_live;
 mod status;
 mod subagent_message;

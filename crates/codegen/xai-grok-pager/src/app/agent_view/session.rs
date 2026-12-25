@@ -249,6 +249,7 @@ impl AgentView {
             interjection_painted_blocks: std::collections::HashMap::new(),
             interjection_retry_images: std::collections::HashMap::new(),
             last_active_at: Some(Instant::now()),
+            saved_change_at: None,
             current_branch: None,
             is_worktree: false,
             main_repo: None,
@@ -312,6 +313,7 @@ impl AgentView {
             hit_plan_button: Default::default(),
             hit_plan_approval_status: Default::default(),
             hit_follow_indicator: Default::default(),
+            scrolled_away: Default::default(),
             hit_response_top_indicator: Default::default(),
             hit_cwd: Default::default(),
             hit_dashboard: Default::default(),
@@ -468,6 +470,7 @@ impl AgentView {
             role: AgentRole::Root,
             acpx_run: None,
             trace_return: None,
+            trace_controls: None,
             trace_origin: None,
             trace_live: None,
             trace_row: None,
@@ -721,6 +724,9 @@ impl AgentView {
         self.turn_start_ms = None;
         self.turn_start_ms_prompt = None;
         self.last_active_at = Some(now);
+        if end == TurnEnd::Completed && !self.session.loading_replay {
+            self.note_session_work();
+        }
         self.note_prompt_ack(AckSignal::TurnEnded, now);
         if let Some(event) = self.settle_cancel(end, now) {
             xai_grok_telemetry::session_ctx::log_event(event);
@@ -856,6 +862,7 @@ impl AgentView {
     pub(crate) fn clear_trace_content(&mut self) {
         self.trace_live = None;
         self.trace_row = None;
+        self.trace_controls = None;
         drop(self.take_replay_rebuilt_state());
         self.subagent_sessions.clear();
         self.subagent_views.clear();
@@ -981,6 +988,7 @@ impl AgentView {
         {
             self.follow_without_jump_prompt_id = None;
         }
+        self.note_session_work();
         self.front_message_committed = false;
         self.pending_cancel_resend = None;
         self.prompt_ack = None;
@@ -1305,7 +1313,10 @@ impl AgentView {
         if let Some(id) = self.pending_recap_entry.take() {
             self.scrollback.remove_entry(id);
         }
+        // Reading the session again after a reconnect is no activity.
+        let active_at = self.turn_started_at.or(self.last_active_at);
         self.mark_turn_finished(TurnEnd::Aborted);
+        self.last_active_at = active_at;
         self.activity_started_at = None;
         self.last_activity = None;
         self.reset_follow_ups_for_reload();

@@ -6278,9 +6278,19 @@ impl AppView {
                     };
                 let (sidebar_area, chat_area) =
                     self.session_sidebar.split(view_area, sidebar_visible);
-                if let Some(area) = sidebar_area {
+                if let Some(mut area) = sidebar_area {
                     let theme = crate::theme::Theme::current();
                     let open = active_view.agent_id();
+                    if chat_area.is_none() && area.height > 3 {
+                        area.height -= 1;
+                        let row = ratatui::layout::Rect {
+                            y: area.bottom(),
+                            height: 1,
+                            ..area
+                        };
+                        self.session_sidebar
+                            .draw_footer(row, f.buffer_mut(), registry, pending_hint);
+                    }
                     self.session_sidebar.draw(area, f.buffer_mut(), &theme, open);
                 }
                 // `None`: the terminal is too narrow for both, and the list has the keyboard.
@@ -6565,6 +6575,16 @@ impl AppView {
                             } else {
                                 None
                             };
+                            if sidebar_focused {
+                                let row = ratatui::layout::Rect {
+                                    x: view_area.x + 2,
+                                    y: view_area.bottom() - 1,
+                                    width: view_area.width.saturating_sub(2),
+                                    height: 1,
+                                };
+                                self.session_sidebar
+                                    .draw_footer(row, f.buffer_mut(), registry, pending_hint);
+                            }
                             if let Some(fps) = &fps_overlay {
                                 fps.render(full_area, f.buffer_mut());
                             }
@@ -6733,6 +6753,14 @@ impl AppView {
                                     && let Some(ask) = ask_slot.as_deref()
                                 {
                                     crate::app::agent_view::paint_ask_answer(ask, rect, f.buffer_mut());
+                                }
+                                if sidebar_focused {
+                                    self.session_sidebar.draw_footer(
+                                        agent.footer_area(),
+                                        f.buffer_mut(),
+                                        registry,
+                                        pending_hint,
+                                    );
                                 }
                                 if let Some(modal) = self.import_claude_modal.as_mut() {
                                     let theme = crate::theme::Theme::current();

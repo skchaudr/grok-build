@@ -490,6 +490,8 @@ pub struct AcpUpdateTracker {
     /// Entry currently receiving AgentMessageChunk deltas.
     /// None between turns or before first message chunk.
     current_agent_msg: Option<EntryId>,
+    /// ACP message id of the chunks going into `current_agent_msg`, from agents that send one.
+    current_agent_msg_id: Option<String>,
     /// Entry currently receiving AgentThoughtChunk deltas.
     /// None when agent isn't thinking.
     current_thinking: Option<EntryId>,
@@ -1450,6 +1452,15 @@ impl AcpUpdateTracker {
             scrollback.push_block(RenderBlock::system(notice));
             return true;
         }
+        // A new message id is a new piece of text, even when nothing drawn came between the two.
+        if chunk.message_id.is_some() {
+            if self.current_agent_msg_id.is_some()
+                && self.current_agent_msg_id != chunk.message_id
+            {
+                self.finish_response_stream(scrollback);
+            }
+            self.current_agent_msg_id = chunk.message_id;
+        }
         if self.current_agent_msg.is_none() && text.trim().is_empty() {
             tracing::warn!(
                 text = %text.escape_debug(),
@@ -1566,7 +1577,7 @@ impl AcpUpdateTracker {
                 tc.status,
                 acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed
             ) {
-                if !crate::appearance::cache::load_show_status_tool_calls()
+                if (has_subagent_row(&tc) || !crate::appearance::cache::load_show_status_tool_calls())
                     && (matches!(tc.status, acp::ToolCallStatus::Completed)
                         || is_bg_plumbing_tool(&tc))
                 {
@@ -1601,7 +1612,7 @@ impl AcpUpdateTracker {
                 let visible = if self.suppressed_tools.contains_key(&id) {
                     self.pending_tools.contains_key(&id)
                 } else {
-                    crate::appearance::cache::load_show_status_tool_calls()
+                    !has_subagent_row(&tc) && crate::appearance::cache::load_show_status_tool_calls()
                 };
                 self.suppressed_tools.insert(id, tc.clone());
                 if !visible {
@@ -3309,7 +3320,20 @@ fn is_todo_tool(tc: &acp::ToolCall) -> bool {
 /// Suppressed from scrollback because the SubagentBlock (created from the SubagentSpawned notification) provides better visibility.
 /// Covers the `task` / `Task` / `spawn_subagent` ids and Task-family variant tags.
 fn is_task_tool(tc: &acp::ToolCall) -> bool {
-    xai_grok_tools::is_task_tool_id(&tc.title) || is_task_variant(extract_variant(tc))
+    xai_grok_tools::is_task_tool_id(&tc.title)
+        || is_task_variant(extract_variant(tc))
+        || has_subagent_row(tc)
+}
+/// Grok names the tool family in `_meta["x.ai/tool"].kind` and follows a `task` call with `SubagentSpawned`, whose row
+/// says what the subagent does. The call's own row would only repeat it as raw JSON, so it is never drawn; a failed
+/// spawn still is, since no subagent row comes for it.
+fn has_subagent_row(tc: &acp::ToolCall) -> bool {
+    tc.meta
+        .as_ref()
+        .and_then(|meta| meta.get("x.ai/tool"))
+        .and_then(|tool| tool.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        == Some("task")
 }
 fn is_goal_tool(tc: &acp::ToolCall) -> bool {
     // Stock Grok goal titles only. Pi's merged `goal` tool renders its own card

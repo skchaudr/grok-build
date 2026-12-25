@@ -455,7 +455,7 @@ impl AgentView {
             return InputOutcome::Changed;
         }
         if let Event::Paste(text) = ev
-            && let Some(crate::views::modal::ActiveModal::Traces { state }) = self.trace_return.as_mut()
+            && let Some(state) = self.parked_traces_mut()
             && state.steer_paste(text)
         {
             return InputOutcome::Changed;
@@ -1273,7 +1273,7 @@ impl AgentView {
         {
             if self.dock_shown {
                 self.dock_queued_expanded = !self.dock_queued_expanded;
-            } else if self.dock_on {
+            } else if self.dock_on && !self.dock_hidden {
                 return InputOutcome::Unchanged;
             } else {
                 self.toggle_queue_pane();

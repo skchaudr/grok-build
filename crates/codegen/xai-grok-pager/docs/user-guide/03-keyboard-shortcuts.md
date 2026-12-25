@@ -40,7 +40,7 @@ These keys work in both input modes. Every other key acts on the block under the
 | `y` | Copy the selected lines; with no selection, copy the whole block |
 | `Y` | Copy whole unwrapped lines; with no selection, the cursor's line |
 | `Enter` | With a selection: copy it and go to the latest message |
-| `Esc` | Clear the selection; with no selection, go to the prompt |
+| `Esc` | Clear the selection; with no selection, go to the latest text if some arrived out of view, otherwise to the prompt |
 | `PageDown` / `PageUp`, `Ctrl+D` / `Ctrl+U` | Move the cursor and the view a page or half a page |
 | `Home` / `End` (and `g` / `G` in Vim mode) | First line / last line |
 | `J` / `K` (Vim mode) | Next / previous answer from the cursor |
@@ -104,6 +104,9 @@ with `⇧G`, `j` at the last entry, scrolling past the bottom, or sending a new
 prompt. `⇧E` clears all pins, and `Ctrl+E` clears pins on thinking blocks.
 
 ### Block Content
+
+`v` and `⇧Y` do this only with **Transcript navigation** set to **Blocks**. With **Lines**, the default, they select and
+copy lines: see [Line by line](#line-by-line-default).
 
 | Key | Action |
 |-----|--------|
@@ -259,6 +262,8 @@ sends it and `Esc` returns to the options.
 | Idle + non-empty prompt (text or image chips), **prompt focused** | **2× `Esc` within 800ms** | Clear the prompt; the cleared draft is stashed (`Ctrl+S`, `Alt+S`, or `Ctrl+Z` pressed right after the clear restores it, images included). First press shows “press again to clear”. |
 | Idle + empty prompt + conversation messages, **prompt or scrollback focused** | **2× `Esc` within 800ms** | Open the rewind picker (same as `/rewind`). First press is silent (no toast). |
 | Idle + empty + no messages, **or scrollback focused with a draft / moded (`!` `#`) composer / pending needs-input overlay / open history search** | `Esc` | Swallowed no-op (does not focus scrollback). Clear is prompt-pane only; rewind requires an empty Normal-mode composer, no pending overlay, and no open history search. Reading the scrollback never mutates your draft, your composer mode, a question awaiting an answer, or an in-progress search. |
+
+**New text out of view:** when text arrives while you are scrolled up, the chat shows `New activity · ↓ Back to bottom · esc`. One `Esc`, from the prompt or the chat, or a click on that line goes to the latest text. Only a turn that Esc is set to cancel, and the overlays below, come first.
 
 **Mid-turn Esc grace:** for about a second after a mid-turn Esc, the idle rewind arm stays suppressed — mashing Esc at a turn that then ends cannot silently open the rewind picker. Only the rewind arm is held; every other Esc behavior is unaffected.
 
@@ -471,7 +476,9 @@ Focus prompt:     Space or any letter key (auto-focuses and types)
 Navigation:       j/k (up/down)  H/L (prev/next turn)  K/J (viewport-top turn)  g/G (top/bottom)
 Scrolling:        Ctrl+J/K (line)  Ctrl+U/D (half page; D=Shift+D in VSCode)  PgUp/PgDn (page)
 Folding:          h/l (collapse/expand)  e (toggle)  E (all)
-Content:          y (copy)  Y (copy cmd)  Enter (fullscreen)
+Content:          y (copy)  Enter (fullscreen)
+  Lines (default):  v (select lines)  Y (copy whole lines)
+  Blocks:           v (open in editor)  Y (copy cmd)
 View:             r (raw markdown)  Ctrl+E (thinking)
 Focus prompt:     i, Tab, or Space
 ```

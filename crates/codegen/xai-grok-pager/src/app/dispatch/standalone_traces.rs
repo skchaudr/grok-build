@@ -100,6 +100,7 @@ pub(crate) fn feed_for(row: &xai_grok_traces::SessionRow, path: &Path) -> io::Re
         "dpi" => pi_feed::convert_dpi(&path.to_string_lossy(), &row.id),
         "codex" => codex_feed::convert(path, &row.id),
         "grok" => grok_feed_at(path),
+        "acpx" => super::hub_live::step_feed(&row.id, path),
         _ => claude_feed::convert(path, &row.id),
     }
 }
@@ -173,7 +174,7 @@ fn grok_feed(sid: &str, home: &Path, cwd: Option<&str>) -> io::Result<Vec<Fed>> 
     Ok(out)
 }
 
-fn open_feed_in(
+pub(super) fn open_feed_in(
     app: &mut AppView,
     session_id: String,
     row: xai_grok_traces::SessionRow,
@@ -246,7 +247,7 @@ fn open_live_in(app: &mut AppView, row: xai_grok_traces::SessionRow, standalone:
     let ActiveView::Agent(origin) = app.active_view else { return };
     let Some(agent) = app.agents.get_mut(&origin) else { return };
     let Some(state) = agent.active_modal.take().and_then(|m| match m {
-        ActiveModal::Traces { state } => Some(state),
+        list @ (ActiveModal::Traces { .. } | ActiveModal::Acpx { .. } | ActiveModal::Workbench { .. }) => Some(list),
         other => {
             agent.active_modal = Some(other);
             None
@@ -265,7 +266,7 @@ fn open_live_in(app: &mut AppView, row: xai_grok_traces::SessionRow, standalone:
         agent.trace_origin = Some(origin);
         agent
     };
-    agent.trace_return = Some(ActiveModal::Traces { state });
+    agent.trace_return = Some(state);
     agent.trace_row = Some(trace_row(&row));
     agent.set_active_pane(crate::app::agent_view::AgentPane::Scrollback, true);
     agent.bind_session_id(acp::SessionId::new(row.id.clone()));
@@ -432,6 +433,10 @@ pub(crate) fn open_deck(app: &mut AppView, row: xai_grok_traces::SessionRow) {
 
 /// Tab in a trace view: back to the list, then the next running session on this machine, opened as Enter there opens it.
 pub(crate) fn next_live(app: &mut AppView, back: bool) -> Vec<Effect> {
+    if super::ctx::get_active_agent_mut(app).is_some_and(|a| a.parked_hub().is_some()) {
+        super::hub_live::next(app, back);
+        return vec![];
+    }
     let Some(row) = super::ctx::get_active_agent_mut(app).and_then(|a| a.trace_next_live(back)) else { return vec![] };
     leave_view(app);
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return vec![] };

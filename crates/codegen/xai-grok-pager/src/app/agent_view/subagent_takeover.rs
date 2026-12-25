@@ -119,6 +119,13 @@ impl AgentView {
         self.open_subagent_fullscreen(child_sid);
         true
     }
+    /// Where the chat on screen, this one or its open subagent's, drew its key hints last.
+    pub(crate) fn footer_area(&self) -> Rect {
+        self.active_subagent
+            .as_deref()
+            .and_then(|child| self.subagent_views.get(child))
+            .map_or(self.pane_areas.footer, |child| child.pane_areas.footer)
+    }
     /// Close the fullscreen subagent takeover (if any), evicting the closed child when finished.
     /// See [`crate::app::subagent::evict_finished_child_view`] for rationale and guards.
     /// All close sites route through here.

@@ -429,6 +429,7 @@ pub(super) fn handle_session_notification_with_origin(
                     agent.running_wake_turn = None;
                 }
                 agent.finished_wake_prompts.insert(prompt_id.to_string());
+                super::remote_turn::release_adopted_wake(agent, &prompt_id);
                 if agent.session.state.is_busy() {
                     if agent.session.state.command_in_flight().is_some() {
                         agent.session.tracker.snapshot_output_epoch();
@@ -792,6 +793,8 @@ pub(super) fn handle_session_notification_with_origin(
                     model_display,
                     is_background,
                 );
+                // Text after the subagent starts a new paragraph below it, not a tail on the sentence above.
+                agent.session.tracker.close_open_streams(&mut agent.scrollback);
                 let entry_id = agent.scrollback.push_block(RenderBlock::Subagent(block));
                 if let Some(call_id) = session_notif.meta.as_ref()
                     .and_then(|meta| meta.get("timelineSpawnCallId"))
@@ -1955,6 +1958,7 @@ fn handle_nested_subagent_lifecycle(
                     model_display,
                     is_background,
                 );
+                parent.session.tracker.close_open_streams(&mut parent.scrollback);
                 let entry_id = parent.scrollback.push_block(RenderBlock::Subagent(block));
                 if let Some(call_id) = meta
                     .and_then(|meta| meta.get("timelineSpawnCallId"))
@@ -2161,6 +2165,7 @@ fn apply_compaction_or_retry_update(
                     .start_command(AgentCommand::SwitchModelCompact);
                 agent.running_wake_turn = None;
                 agent.turn_started_at = Some(Instant::now());
+                agent.note_session_work();
             }
         }
         XaiSessionUpdate::AutoCompactCompleted { .. }

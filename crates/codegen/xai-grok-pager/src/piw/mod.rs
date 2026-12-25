@@ -6,6 +6,7 @@
 //! folder so the existing flow screens read it unchanged; [`runtime`] owns
 //! the pager's shared client and mirror.
 
+mod agent_updates;
 pub mod client;
 pub mod gate;
 pub mod mirror;

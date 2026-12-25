@@ -28,7 +28,7 @@ pub use tokyonight::{Theme, pulse_brightness, wave_brightness};
 
 use std::sync::LazyLock;
 
-/// Canonical Pi thinking levels used to tint the prompt border.
+/// Thinking levels, as Pi names them, that tint the prompt border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThinkingLevel {
     Off,
@@ -40,7 +40,7 @@ pub enum ThinkingLevel {
     Max,
 }
 
-/// Pi's built-in thinking-border palette, selected by theme polarity.
+/// Pi's built-in thinking-border palette, selected by polarity, for the theme that shows the terminal's own colors.
 fn pi_thinking_border_color(dark: bool, level: ThinkingLevel) -> ratatui::style::Color {
     use ratatui::style::Color;
 
@@ -763,19 +763,27 @@ impl Theme {
             == crate::theme::system_appearance::SystemAppearance::Dark
     }
 
-    /// Pi-compatible prompt-border color for the active thinking level.
+    /// Prompt-border color for the active thinking level, from the theme's own borders and accents.
     ///
-    /// The source palette mirrors Pi's built-in dark/light themes, then runs
-    /// through the pager's terminal capability quantizer so the signal remains
-    /// usable on truecolor, 256-color, ANSI16, and no-color terminals.
+    /// The terminal theme has no colors of its own to step through, so it keeps Pi's palette.
+    /// Both run through the pager's terminal capability quantizer.
     pub fn thinking_border_color(&self, level: ThinkingLevel) -> ratatui::style::Color {
-        let dark = crate::render::color::resolve_to_rgb(self.canvas())
-            .map(|(r, g, b)| {
-                crate::theme::osc11::classify_luminance(r, g, b)
-                    == crate::theme::system_appearance::SystemAppearance::Dark
-            })
-            .unwrap_or_else(|| self.is_dark());
-        color_support::quantize(pi_thinking_border_color(dark, level))
+        if crate::render::color::resolve_to_rgb(self.canvas()).is_none() {
+            return color_support::quantize(pi_thinking_border_color(self.is_dark(), level));
+        }
+        let color = match level {
+            ThinkingLevel::Off => self.prompt_border,
+            ThinkingLevel::Minimal => self.gray_dim,
+            ThinkingLevel::Low => self.prompt_border_active,
+            ThinkingLevel::Medium => {
+                crate::render::color::blend_color(self.bg_base, self.accent_user, 0.65)
+                    .unwrap_or(self.accent_user)
+            }
+            ThinkingLevel::High => self.accent_user,
+            ThinkingLevel::Xhigh => self.accent_verify,
+            ThinkingLevel::Max => self.accent_error,
+        };
+        color_support::quantize(color)
     }
 
     /// ANSI16 has two grays; naive distance collapses pastel accents onto that ramp and erases state.

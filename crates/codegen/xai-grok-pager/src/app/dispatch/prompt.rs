@@ -329,6 +329,7 @@ fn try_dispatch_external_pi_child_steer(
         child
             .scrollback
             .push_block(RenderBlock::user_prompt(text.clone()));
+        child.scrollback.enable_follow_mode();
         child.prompt.set_text("");
         child.note_draft_consumed();
         if !history_text.is_empty() {
@@ -533,6 +534,7 @@ pub(super) fn dispatch_queue_follow_up(app: &mut AppView, text: String) -> Vec<E
         agent.clear_follow_ups();
         agent.credit_limit_stashed_prompt = None;
         agent.release_hook_block_hold();
+        agent.scrollback.enable_follow_mode();
         agent.show_toast("Queued follow-up");
 
         let sid_str = session_id.0.to_string();
@@ -565,6 +567,7 @@ pub(super) fn dispatch_queue_follow_up(app: &mut AppView, text: String) -> Vec<E
     agent.note_draft_consumed();
     agent.record_prompt_in_history(&text);
     agent.sync_queue_pane();
+    agent.scrollback.enable_follow_mode();
     agent.show_toast("Queued follow-up");
     vec![]
 }
@@ -790,7 +793,7 @@ fn maybe_show_send_now_tip(app: &mut AppView) {
     // `dock_on` (dock enabled with room to paint), not `dock_shown`: the queue
     // we just added flips `dock_shown` true only on the next render, but the
     // dock will surface it, so the tip is redundant now.
-    if agent.dock_on {
+    if agent.dock_on && !agent.dock_hidden {
         return;
     }
     if agent.show_ephemeral_tip(
@@ -1392,6 +1395,7 @@ pub(super) fn dispatch_send_prompt_submission(
         // Local-UI commands returned above and must keep the hook-block hold
         agent.credit_limit_stashed_prompt = None;
         agent.release_hook_block_hold();
+        agent.scrollback.enable_follow_mode();
         let mut untaken = attach_prompt_state_to_last_queued(
             agent,
             submitted_images,
@@ -1417,6 +1421,8 @@ pub(super) fn dispatch_send_prompt_submission(
         // The agent appends it to its authoritative `pending_inputs` (turn starts never overlap) and drives the drain via `x.ai/queue/changed`
         // So the chips are cleared ONLY when the suggestion actually sends or enqueues
         agent.release_hook_block_hold();
+        // Whatever was being read above, the user's own message and its reply are what to watch now.
+        agent.scrollback.enable_follow_mode();
         if is_follow_up && agent.session.session_id.is_some() {
             agent.clear_follow_ups();
         }
@@ -1593,6 +1599,7 @@ pub(super) fn dispatch_send_bash_command(app: &mut AppView, command: String) -> 
     // Submitting a bash command retires any edit-contextual ephemeral tip.
     agent.ephemeral_tip.clear_on_submit();
     agent.release_hook_block_hold();
+    agent.scrollback.enable_follow_mode();
 
     agent.record_prompt_in_history(&crate::app::agent_view::prompt_history_text(
         &command,

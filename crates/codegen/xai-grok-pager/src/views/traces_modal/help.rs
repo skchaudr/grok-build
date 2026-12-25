@@ -114,6 +114,20 @@ pub(crate) fn trace_view_hints(lines: bool) -> Vec<HintItem> {
     hints
 }
 
+/// The same view opened from the workflow hub: Esc and Tab stay with the step, and there is no deck behind it.
+pub(crate) fn hub_view_hints(lines: bool) -> Vec<HintItem> {
+    let mut hints = trace_view_hints(lines);
+    hints.retain(|h| h.label != "deck");
+    for h in &mut hints {
+        match h.label.as_ref() {
+            "back" => h.description = Some("Back to the workflow, on the same step".into()),
+            "next live" => h.description = Some("The step's next running agent (Shift+Tab: previous)".into()),
+            _ => {}
+        }
+    }
+    hints
+}
+
 /// A box over `area` listing `hints`, one per line: key, then what it does. Any key closes it.
 pub(crate) fn render_help(buf: &mut Buffer, area: Rect, title: &str, hints: &[HintItem], theme: &Theme) {
     let theme = &theme.solid();

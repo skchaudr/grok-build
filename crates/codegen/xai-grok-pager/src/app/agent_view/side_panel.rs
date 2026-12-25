@@ -267,7 +267,7 @@ impl AgentView {
             Event::AskModel => return InputOutcome::Action(Action::OpenSideModelPicker { slot_key: "traces_ask_model" }),
             Event::Steer(text) => {
                 let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
-                if let (Some(row), Some(ActiveModal::Traces { state })) = (row, self.trace_return.as_mut()) {
+                if let (Some(row), Some(state)) = (row, self.parked_traces_mut()) {
                     if let Some(why) = state.steer_block(&row) {
                         self.side_panel.ask_restore(text, why);
                         return InputOutcome::Changed;

@@ -1244,8 +1244,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
             owner: SettingOwner::Shared,
             label: "Snap prompt to top on send",
             description: "When you send a prompt, scroll it to the top of the screen so the \
-                          response starts on a fresh page (default). Turn off to leave the scroll \
-                          position unchanged when you send.",
+                          response starts on a fresh page (default). Turn off to go to the newest \
+                          line and follow the reply from there.",
             keywords: &[
                 "page", "flip", "send", "prompt", "scroll", "top", "jump", "auto", "snap",
             ],
@@ -1730,7 +1730,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
             category: SettingCategory::Appearance,
             owner: SettingOwner::Shell,
             label: "Thinking border colors",
-            description: "Color the normal prompt border based on the selected thinking/reasoning level.",
+            description: "Color the normal prompt border by the selected thinking/reasoning level, in the theme's own colors.",
             keywords: &[
                 "thinking",
                 "reasoning",

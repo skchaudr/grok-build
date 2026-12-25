@@ -117,7 +117,8 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
                 .map(|child| &**child),
             &changed,
         );
-        let snapshot = changed.entries;
+        let mut snapshot = changed.entries;
+        crate::app::agent_view::subagent_messages::name_person_rows(&mut snapshot, notif.params.get());
         if snapshot.is_empty() {
             app.shared_prompt_queues.remove(&session_id);
         } else {
@@ -306,7 +307,11 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
         if agent
             .running_wake_turn
             .as_ref()
-            .is_some_and(|wake| Some(wake.prompt_id.as_str()) != running)
+            .is_some_and(|wake| {
+                !running.is_some_and(|running| {
+                    super::remote_turn::broadcast_names_turn(running, &wake.prompt_id)
+                })
+            })
         {
             agent.running_wake_turn = None;
         }

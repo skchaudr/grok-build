@@ -223,6 +223,15 @@ fn format_stats(turn_count: Option<u32>, tokens_used: Option<u64>) -> String {
     format!(" \u{2014} {}", parts.join(" \u{00b7} "))
 }
 
+/// ` in 43s`, or nothing when a played-back chat does not say how long the subagent ran.
+fn in_time(elapsed: std::time::Duration) -> String {
+    if elapsed.is_zero() {
+        String::new()
+    } else {
+        format!(" in {}", format_duration(elapsed))
+    }
+}
+
 impl BlockContent for SubagentBlock {
     fn output(&self, ctx: &BlockContext) -> BlockOutput {
         let theme = Theme::current();
@@ -279,14 +288,14 @@ impl BlockContent for SubagentBlock {
             }
             // Completed: Subagent completed in Xs: "description" — N turns · M tokens
             (SubagentBlockKind::Completed { elapsed }, _) => {
-                let time_str = format_duration(*elapsed);
+                let time_str = in_time(*elapsed);
                 let stats = format_stats(self.turn_count, self.tokens_used);
-                let prefix = format!("{noun} completed in {time_str}: ");
+                let prefix = format!("{noun} completed{time_str}: ");
                 let prefix_len = prefix.len() + stats.len();
                 let desc = quoted_desc(&self.description, w.saturating_sub(prefix_len));
                 let mut spans = vec![
                     Span::styled(format!("{noun} "), bold),
-                    Span::styled(format!("completed in {time_str}: "), muted),
+                    Span::styled(format!("completed{time_str}: "), muted),
                     Span::styled(desc, muted),
                 ];
                 if !stats.is_empty() {
@@ -296,18 +305,18 @@ impl BlockContent for SubagentBlock {
             }
             // Failed: Subagent failed in Xs: "description" — N turns · M tokens
             (SubagentBlockKind::Failed { elapsed, error }, _) => {
-                let time_str = format_duration(*elapsed);
+                let time_str = in_time(*elapsed);
                 let detail = error
                     .as_deref()
                     .map(|e| format!(" ({e})"))
                     .unwrap_or_default();
                 let stats = format_stats(self.turn_count, self.tokens_used);
-                let prefix = format!("{noun} failed in {time_str}{detail}: ");
+                let prefix = format!("{noun} failed{time_str}{detail}: ");
                 let prefix_len = prefix.len() + stats.len();
                 let desc = quoted_desc(&self.description, w.saturating_sub(prefix_len));
                 let mut spans = vec![
                     Span::styled(format!("{noun} "), bold),
-                    Span::styled(format!("failed in {time_str}{detail}: "), muted),
+                    Span::styled(format!("failed{time_str}{detail}: "), muted),
                     Span::styled(desc, muted),
                 ];
                 if !stats.is_empty() {
@@ -317,14 +326,14 @@ impl BlockContent for SubagentBlock {
             }
             // Cancelled: Subagent cancelled in Xs: "description" — N turns · M tokens
             (SubagentBlockKind::Cancelled { elapsed }, _) => {
-                let time_str = format_duration(*elapsed);
+                let time_str = in_time(*elapsed);
                 let stats = format_stats(self.turn_count, self.tokens_used);
-                let prefix = format!("{noun} cancelled in {time_str}: ");
+                let prefix = format!("{noun} cancelled{time_str}: ");
                 let prefix_len = prefix.len() + stats.len();
                 let desc = quoted_desc(&self.description, w.saturating_sub(prefix_len));
                 let mut spans = vec![
                     Span::styled(format!("{noun} "), bold),
-                    Span::styled(format!("cancelled in {time_str}: "), muted),
+                    Span::styled(format!("cancelled{time_str}: "), muted),
                     Span::styled(desc, muted),
                 ];
                 if !stats.is_empty() {

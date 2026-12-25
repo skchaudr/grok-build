@@ -45,6 +45,7 @@ pub(super) fn dispatch_send_subagent_message(
         return vec![];
     }
     let message_id = uuid::Uuid::new_v4().to_string();
+    child.scrollback.enable_follow_mode();
     child.begin_child_message(message_id.clone(), &text, steer, running, is_pi);
     vec![Effect::SendSubagentMessage {
         parent_id,

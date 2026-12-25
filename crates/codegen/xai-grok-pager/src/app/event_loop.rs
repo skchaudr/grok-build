@@ -2895,6 +2895,7 @@ pub(crate) async fn run(
                 traces_poll_at = None;
                 let tailed = super::dispatch::traces_live::tick(&mut app);
                 let live_dirty = super::dispatch::standalone_traces::drain_live(&mut app);
+                let live_dirty = super::dispatch::hub_live::tick(&mut app) | live_dirty;
                 let panel_dirty = side_panel_agent_mut(&mut app).is_some_and(|agent| agent.poll_side_panel());
                 let acpx_dirty = acpx_state_mut(&mut app).is_some_and(|state| state.poll()) | super::dispatch::acpx_run::tick(&mut app);
                 let acpx_dirty = workbench_poll(&mut app) | acpx_dirty;

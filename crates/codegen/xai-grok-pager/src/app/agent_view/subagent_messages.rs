@@ -23,6 +23,7 @@ const UNCONFIRMED_NOTICE: &str =
 const FINISHED_FIRST_REASON: &str = "the agent finished before reading it";
 /// Marks the rows this view keeps for Pi, so they are never confused with rows an agent reported.
 const LOCAL_ROW_PREFIX: &str = "child-message-";
+const PERSON_SENDER: &str = "You";
 
 /// The one message a child view may have on its way.
 #[derive(Debug, Default)]
@@ -43,6 +44,8 @@ struct InFlight {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChildMessageOutcome {
     Accepted,
+    /// Delivered, and it waits until the agent's current task ends.
+    Queued,
     /// Nothing was delivered, and this is why.
     Refused(String),
     /// It may or may not have arrived.
@@ -51,8 +54,30 @@ pub enum ChildMessageOutcome {
 
 /// Who sent a waiting message in a subagent's queue; `None` for a row that is not a message.
 pub(crate) fn sender_label(row: &QueueEntryWire) -> Option<&str> {
-    (row.kind == "parent_agent_message" || row.id.starts_with(LOCAL_ROW_PREFIX))
-        .then(|| row.owner.as_deref().unwrap_or("Parent session"))
+    (row.kind == "parent_agent_message"
+        || row.id.starts_with(LOCAL_ROW_PREFIX)
+        || row.owner.as_deref() == Some(PERSON_SENDER))
+    .then(|| row.owner.as_deref().unwrap_or("Parent session"))
+}
+
+/// Native Grok marks a waiting message typed by the person with `sender: {"kind": "person"}`, which the shared
+/// row type does not carry. Name those rows, so the list tells them from the parent's own.
+pub(crate) fn name_person_rows(rows: &mut [QueueEntryWire], broadcast: &str) {
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(broadcast) else {
+        return;
+    };
+    let Some(entries) = raw["entries"].as_array() else {
+        return;
+    };
+    for entry in entries {
+        if entry["sender"]["kind"].as_str() == Some("person")
+            && let Some(row) = rows
+                .iter_mut()
+                .find(|row| Some(row.id.as_str()) == entry["id"].as_str())
+        {
+            row.owner = Some(PERSON_SENDER.to_owned());
+        }
+    }
 }
 
 impl AgentView {
@@ -202,7 +227,7 @@ impl AgentView {
             self.shared_queue.push(QueueEntryWire {
                 id: format!("{LOCAL_ROW_PREFIX}{id}"),
                 version: 0,
-                owner: Some("You".to_owned()),
+                owner: Some(PERSON_SENDER.to_owned()),
                 last_editor: None,
                 kind: if steer { "steer" } else { "prompt" }.to_owned(),
                 text: text.trim().to_owned(),
@@ -234,7 +259,7 @@ impl AgentView {
             return;
         };
         match outcome {
-            ChildMessageOutcome::Accepted => {
+            ChildMessageOutcome::Accepted | ChildMessageOutcome::Queued => {
                 if self.prompt.text() == sent.draft {
                     self.prompt.set_text("");
                     self.note_draft_consumed();
@@ -243,9 +268,10 @@ impl AgentView {
                 if !history.is_empty() {
                     self.record_prompt_in_history(history);
                 }
-                let notice = match (sent.was_running, sent.steer) {
+                let steered = sent.steer && outcome != ChildMessageOutcome::Queued;
+                let notice = match (sent.was_running, steered) {
                     (true, true) => format!("Steering {label}"),
-                    (true, false) => format!("Queued after its current turn \u{00b7} {label}"),
+                    (true, false) => format!("Queued for {label}"),
                     (false, _) => format!("Waking {label}"),
                 };
                 self.show_toast(&notice);

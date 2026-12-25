@@ -845,8 +845,8 @@ impl AgentView {
                 }
                 // A trace view leads with the way back and, when others run, the way to the next one.
                 if self.trace_return.is_some() && self.active_subagent.is_none() {
-                    // `v` opens the deck here, whichever way the chat is navigated.
-                    if self.trace_row.is_some() {
+                    // `v` opens the deck here, whichever way the chat is navigated. The workflow hub has no deck.
+                    if self.trace_row.is_some() && self.parked_hub().is_none() {
                         hints.retain(|hint| !hint.keys.contains(&key!('v')));
                     }
                     // While lines are selected Esc clears them first, and their own hint says so.
@@ -1051,6 +1051,13 @@ impl AgentView {
             && super::line_mode::lines_mode()
         {
             hints = self.line_mode_hints(hints, selected_supports_copy, esc_owned_before_agent);
+        }
+        if matches!(
+            self.active_pane,
+            ActivePane::Scrollback | ActivePane::Prompt
+        ) && !esc_owned_before_agent
+        {
+            self.add_latest_hint(&mut hints);
         }
         if (self.queue.is_visible() || !self.visible_queue_is_empty())
             && self.active_pane != ActivePane::Queue
@@ -1744,7 +1751,9 @@ impl AgentView {
             self.todo.desired_height(area.height)
         };
         self.sync_queue_pane();
-        if dock_on {
+        // A hidden dock shows no rows, so waiting messages go back to their own pane instead of vanishing with it.
+        let dock_holds_queue = dock_on && !self.dock_hidden;
+        if dock_holds_queue {
             self.queue.overlay.visible =
                 self.dock_queued_expanded && self.visible_held_queue_len() > 0;
         }
@@ -1754,7 +1763,7 @@ impl AgentView {
         if dock_on && self.active_pane == ActivePane::Tasks {
             self.active_pane = ActivePane::Scrollback;
         }
-        let queue_height = if dock_on {
+        let queue_height = if dock_holds_queue {
             0
         } else {
             self.queue.desired_height()
@@ -1900,6 +1909,7 @@ impl AgentView {
                 .height
                 .saturating_sub(search_reserved_rows);
         }
+        self.reserve_question_row(&mut layout, &appearance);
         let overlay_blocks_rail_hover = self.jump_state.is_some()
             || self.rewind_state.is_some()
             || self.blocking_card().is_some()
@@ -1949,6 +1959,7 @@ impl AgentView {
                             .height
                             .saturating_sub(search_reserved_rows);
                     }
+                    self.keep_question_row(&mut layout);
                     self.scrollback.prepare_layout(
                         layout.scrollback_content.width,
                         layout.scrollback_content.height,
@@ -2126,7 +2137,7 @@ impl AgentView {
                 Line::from(Span::styled(
                     // A trace view is reached from Traces and goes back there: the button says so.
                     if self.trace_return.is_some() {
-                        "[Traces]".to_string()
+                        self.trace_back_label().to_string()
                     } else {
                         format!("[{}]", crate::views::welcome::logo::dashboard_label())
                     },
@@ -2301,6 +2312,7 @@ impl AgentView {
                 layout.scrollback_content.width,
                 layout.scrollback_content.height,
             );
+            self.track_new_activity();
             let rewind_dim_from = self.rewind_dim_from_entry().or(inline_edit_dim_from);
             let sb_focused = self.active_pane == ActivePane::Scrollback && !overlay_focused;
             let line_cursor = sb_focused && super::line_mode::lines_mode();
@@ -2637,14 +2649,19 @@ impl AgentView {
             }
         }
         let indicator_center_x = layout.scrollback.x + layout.scrollback.width / 2;
-        draw_scroll_arrow(
-            buf,
-            &theme,
-            indicator_center_x,
-            follow_indicator_y,
-            "▼",
-            &mut self.hit_follow_indicator,
-        );
+        self.paint_question_row(buf, layout.scrollback, &theme);
+        let news_drawn = follow_indicator_y
+            .is_some_and(|y| self.paint_new_activity(buf, layout.scrollback, y, &theme));
+        if !news_drawn {
+            draw_scroll_arrow(
+                buf,
+                &theme,
+                indicator_center_x,
+                follow_indicator_y,
+                "▼",
+                &mut self.hit_follow_indicator,
+            );
+        }
         draw_scroll_arrow(
             buf,
             &theme,
@@ -4165,7 +4182,7 @@ impl AgentView {
             return (None, crate::terminal::overlay::clear().map(Into::into));
         }
         if self.trace_help() {
-            let hints = crate::views::traces_modal::trace_view_hints(super::line_mode::lines_mode());
+            let hints = self.trace_key_hints();
             crate::views::traces_modal::render_help(buf, area, "Trace view keys", &hints, &theme);
         }
         match self.shortcuts_bar_content(registry, esc_owned_before_agent) {

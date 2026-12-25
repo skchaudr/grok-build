@@ -199,6 +199,7 @@ mod trace_view;
 mod role;
 pub use role::ChildMessageRoute;
 pub(crate) use role::{AgentRole, ChildHost, ChildLink, ComposerRoute, ViewSurface};
+mod scrolled_away;
 mod selection;
 mod session;
 mod session_mode;
@@ -1037,6 +1038,8 @@ pub struct AgentView {
     /// Local wall-clock time when the most recent turn finished
     /// (success, failure, or cancellation). Used by the dashboard modal to display "Nm ago" idle markers. Initialised to the agent-creation time in [`AgentView::new`] so newly-created agents that have never run a turn still show a sensible relative time.
     pub last_active_at: Option<Instant>,
+    /// When a saved session last changed before it was opened here. Set until its first new message or agent work.
+    pub(crate) saved_change_at: Option<std::time::SystemTime>,
     pub current_branch: Option<String>,
     pub is_worktree: bool,
     pub main_repo: Option<String>,
@@ -1169,6 +1172,8 @@ pub struct AgentView {
     pub hit_plan_button: HitArea,
     pub hit_plan_approval_status: HitArea,
     pub hit_follow_indicator: HitArea,
+    /// The question above the screen and the new text below it.
+    pub(crate) scrolled_away: scrolled_away::ScrolledAway,
     /// ▲ jump-to-response-top indicator in the sticky header's gap row
     /// (click snaps the answer's first line to the top, same as `K`).
     pub hit_response_top_indicator: HitArea,
@@ -1575,6 +1580,8 @@ pub struct AgentView {
     pub(crate) acpx_run: Option<crate::app::dispatch::acpx_run::AcpxRunning>,
     /// Set while the view shows a past session from `/traces` or `/acpx`: read-only, no composer. Holds the modal to put back on Esc.
     pub(crate) trace_return: Option<crate::views::modal::ActiveModal>,
+    /// A view opened from the workflow hub: what its jump, stop, steer and `?` keys act with, as no traces list is parked.
+    pub(crate) trace_controls: Option<Box<crate::views::traces_modal::TracesModalState>>,
     /// Set when `/traces` opened this view from inside a grok session: the agent Esc returns to; this view is then closed.
     pub(crate) trace_origin: Option<crate::app::agent::AgentId>,
     /// Live Claude or Pi session: receipts and spans keep feeding this view until Esc.

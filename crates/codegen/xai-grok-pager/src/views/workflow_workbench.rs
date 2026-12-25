@@ -414,6 +414,8 @@ pub enum WorkbenchOutcome {
     Draft(String),
     /// Replay a step's worker session; the workbench is parked and comes back on Esc.
     Replay(ReplayRequest),
+    /// Follow an agent, or a running agent step, in the trace view; the workbench is parked the same way.
+    OpenLive(crate::views::acpx_modal::LiveOpen),
     /// Copy text to the clipboard.
     Copy(String),
     /// Show this theme for the session; the panel popup stays open and the config file is not
@@ -713,6 +715,15 @@ impl WorkbenchState {
         self.inspector = Some(Box::new(state));
         self.live = Some(dir.to_path_buf());
         true
+    }
+
+    /// The run screen, while one is open.
+    pub(crate) fn run_screen(&self) -> Option<&AcpxModalState> {
+        self.inspector.as_deref()
+    }
+
+    pub(crate) fn run_screen_mut(&mut self) -> Option<&mut AcpxModalState> {
+        self.inspector.as_deref_mut()
     }
 
     /// The one-second tick. True when something visible changed.
@@ -1756,6 +1767,7 @@ impl WorkbenchState {
             AcpxOutcome::Close => self.close_inspector(),
             AcpxOutcome::Copy(text) => Out::Copy(text),
             AcpxOutcome::Replay(request) => Out::Replay(request),
+            AcpxOutcome::OpenLive(open) => Out::OpenLive(open),
             AcpxOutcome::RunFlow {
                 flow_file,
                 input_json,

@@ -6061,6 +6061,7 @@ fn acpx_outcome(outcome: crate::views::acpx_modal::AcpxOutcome, active_modal: &m
         }
         AcpxOutcome::Copy(text) => InputOutcome::Action(Action::AcpxCopy { text }),
         AcpxOutcome::Replay(request) => InputOutcome::Action(Action::AcpxReplay(Box::new(request))),
+        AcpxOutcome::OpenLive(open) => InputOutcome::Action(Action::HubOpenLive(Box::new(open))),
         AcpxOutcome::RunFlow { flow_file, input_json } => {
             InputOutcome::Action(Action::AcpxRun { flow_file, input_json: Some(input_json) })
         }
@@ -6098,6 +6099,7 @@ fn workbench_outcome(
         // In `grok acpx` with no coding agent to hand it to, the workbench stays open.
         WorkbenchOutcome::Draft(text) => InputOutcome::Action(Action::WorkbenchDraft { text }),
         WorkbenchOutcome::Replay(request) => InputOutcome::Action(Action::AcpxReplay(Box::new(request))),
+        WorkbenchOutcome::OpenLive(open) => InputOutcome::Action(Action::HubOpenLive(Box::new(open))),
         WorkbenchOutcome::Copy(text) => InputOutcome::Action(Action::AcpxCopy { text }),
         // The popup stays open. The theme holds for the session; the config file is not written.
         WorkbenchOutcome::SetTheme(name) => {

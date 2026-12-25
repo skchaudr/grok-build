@@ -16,6 +16,7 @@ use crate::acpx::step_digest::{
     extract_step_verdict, non_zero_exit_code, step_attempt_budget, step_failure_reason,
     step_time_budget,
 };
+use crate::acpx::step_agents::{self, AgentStatus, StepAgent};
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
 use crate::views::traces_modal::fmt_age;
@@ -38,6 +39,8 @@ struct CacheKey {
     events_len: usize,
     events_file_len: Option<u64>,
     answered: Option<String>,
+    /// The step's agents as drawn: a new line, a new age or a new agent draws the list again.
+    agents: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,11 +58,20 @@ struct ToolSpan {
     id: String,
 }
 
+/// Rows `start..end` draw one agent the step started.
+#[derive(Debug, Clone)]
+struct AgentSpan {
+    start: usize,
+    end: usize,
+    agent: StepAgent,
+}
+
 #[derive(Debug, Default)]
 struct Rows {
     lines: Vec<Line<'static>>,
     units: Vec<CopyUnit>,
     tools: Vec<ToolSpan>,
+    agents: Vec<AgentSpan>,
 }
 
 impl Rows {
@@ -90,6 +102,15 @@ impl Rows {
             tool.end += offset;
             self.tools.push(tool);
         }
+        for mut agent in other.agents {
+            agent.start += offset;
+            agent.end += offset;
+            self.agents.push(agent);
+        }
+    }
+
+    fn agent_at(&self, row: usize) -> Option<&AgentSpan> {
+        self.agents.iter().find(|a| a.start <= row && row < a.end)
     }
 
     fn tool_at(&self, row: usize) -> Option<&ToolSpan> {
@@ -196,6 +217,10 @@ pub struct DetailPanel {
     expanded: HashSet<String>,
     /// After a fold toggle, the cursor lands back on this tool's header once the rows are rebuilt.
     refocus_tool: Option<String>,
+    /// The agent the cursor was last on, by its key: the one picked while the pane is not focused.
+    agent_key: Option<String>,
+    /// The agents were asked for before the pane had drawn them: the next draw puts the cursor there.
+    want_agents: bool,
 }
 
 impl Default for DetailPanel {
@@ -219,7 +244,61 @@ impl DetailPanel {
             visual_anchor: None,
             expanded: HashSet::new(),
             refocus_tool: None,
+            agent_key: None,
+            want_agents: false,
         }
+    }
+
+    /// The agent under the cursor, which Enter opens.
+    pub fn cursor_agent(&self) -> Option<&StepAgent> {
+        if !self.focused {
+            return None;
+        }
+        self.lines.agent_at(self.cursor).map(|span| &span.agent)
+    }
+
+    /// Put the cursor on the agent picked last, else on the first one. False when the step has none.
+    pub fn focus_agents(&mut self) -> bool {
+        let Some(span) = self.picked_agent().cloned() else {
+            self.want_agents = true;
+            return false;
+        };
+        self.tail_follow = false;
+        self.visual_anchor = None;
+        self.cursor = span.start;
+        self.agent_key = Some(span.agent.key);
+        self.ensure_cursor_visible(self.last_height);
+        true
+    }
+
+    /// The mouse row `row` of the pane is on an agent: pick it. Some(true) when it was already the picked one.
+    pub fn click_agent(&mut self, row: usize) -> Option<bool> {
+        let span = self.lines.agent_at(self.scroll + row)?.clone();
+        let again = self.focused && self.visual_anchor.is_none() && self.lines.agent_at(self.cursor).is_some_and(|at| at.start == span.start);
+        self.agent_key = Some(span.agent.key);
+        self.set_focused(true);
+        self.visual_anchor = None;
+        self.cursor = span.start;
+        self.ensure_cursor_visible(self.last_height);
+        Some(again)
+    }
+
+    pub fn picked_key(&self) -> Option<&str> {
+        self.agent_key.as_deref()
+    }
+
+    /// Put the cursor on this agent at the next draw.
+    pub fn pick(&mut self, key: &str) {
+        self.agent_key = Some(key.to_string());
+        self.want_agents = true;
+    }
+
+    fn picked_agent(&self) -> Option<&AgentSpan> {
+        let agents = &self.lines.agents;
+        self.agent_key
+            .as_ref()
+            .and_then(|key| agents.iter().find(|span| &span.agent.key == key))
+            .or_else(|| agents.first())
     }
 
     /// Enter/Space on a focused conversation tool row (or inside its output) folds or unfolds it.
@@ -274,6 +353,10 @@ impl DetailPanel {
             self.cursor = 0;
             return;
         }
+        if !self.lines.agents.is_empty() {
+            self.focus_agents();
+            return;
+        }
         let max_row = self.lines.len() - 1;
         self.cursor = self.cursor.min(max_row);
         if self.last_height > 0 {
@@ -301,14 +384,26 @@ impl DetailPanel {
         }
         let max_row = self.lines.len() - 1;
         let cur = self.cursor.min(max_row);
-        let next = if delta < 0 {
+        let mut next = if delta < 0 {
             cur.saturating_sub(delta.unsigned_abs())
         } else {
             cur.saturating_add(delta as usize).min(max_row)
         };
+        // An agent is one stop, however many rows it has. A range still goes by lines.
+        if self.visual_anchor.is_none() {
+            if let Some(span) = self.lines.agent_at(cur).filter(|_| delta.unsigned_abs() == 1) {
+                next = if delta < 0 { span.start.saturating_sub(1) } else { span.end.min(max_row) };
+            }
+            if let Some(span) = self.lines.agent_at(next) {
+                next = span.start;
+            }
+        }
         self.tail_follow = false;
         let moved = next != self.cursor;
         self.cursor = next;
+        if let Some(span) = self.lines.agent_at(next) {
+            self.agent_key = Some(span.agent.key.clone());
+        }
         self.ensure_cursor_visible(self.last_height);
         moved
     }
@@ -374,7 +469,10 @@ impl DetailPanel {
                 let a = anchor.min(max_row);
                 Some((a.min(cur), a.max(cur)))
             }
-            None => Some((cur, cur)),
+            None => match self.lines.agent_at(cur) {
+                Some(span) => Some((span.start, span.end - 1)),
+                None => Some((cur, cur)),
+            },
         }
     }
 
@@ -440,8 +538,17 @@ impl DetailPanel {
 
         let target_pair = (run.summary.dir.clone(), target.clone());
         let target_changed = self.last_target.as_ref() != Some(&target_pair);
-        if target_changed {
+        // The running step the pane shows has just finished: the same agents, now of a recorded attempt.
+        let step_finished = matches!(
+            (&self.last_target, target),
+            (Some((dir, DetailTarget::Node(id))), DetailTarget::Step(i))
+                if *dir == run.summary.dir && run.steps.get(*i).is_some_and(|step| &step.node_id == id)
+        ) && !self.lines.agents.is_empty();
+        if target_changed && step_finished {
             self.last_target = Some(target_pair);
+        } else if target_changed {
+            self.last_target = Some(target_pair);
+            self.agent_key = None;
             let is_running_node = matches!(
                 target,
                 DetailTarget::Node(id) if run.node_state(id) == NodeState::Running
@@ -455,6 +562,7 @@ impl DetailPanel {
         }
 
         let events_file_len = conversation_file_len(run, target);
+        let agents = target_agents(run, target);
         let key = CacheKey {
             run_dir: run.summary.dir.clone(),
             target: target.clone(),
@@ -464,9 +572,16 @@ impl DetailPanel {
             events_len: run.events.len(),
             events_file_len,
             answered: self.answered.clone(),
+            agents: step_agents::stamp(&agents, now_ms),
         };
 
         if self.cache_key.as_ref() != Some(&key) {
+            let had_agents = !target_changed && !self.lines.agents.is_empty();
+            let on_agent = self
+                .lines
+                .agent_at(self.cursor)
+                .filter(|_| !target_changed || step_finished)
+                .map(|span| (span.agent.key.clone(), self.cursor - span.start));
             self.lines = build_lines(
                 run,
                 target,
@@ -477,6 +592,23 @@ impl DetailPanel {
                 &self.expanded,
             );
             self.cache_key = Some(key);
+            // The rows above an agent come and go; the cursor stays on the agent.
+            if let Some((key, row)) = on_agent
+                && let Some(span) = self.lines.agents.iter().find(|span| span.agent.key == key)
+            {
+                self.cursor = (span.start + row).min(span.end - 1);
+            }
+            // The list is at the top of the pane, and following text would scroll it away.
+            if !had_agents && !step_finished && !self.lines.agents.is_empty() && self.tail_follow {
+                self.tail_follow = false;
+                self.scroll = 0;
+                if self.focused {
+                    self.want_agents = true;
+                }
+            }
+        }
+        if std::mem::take(&mut self.want_agents) && self.focused && !self.lines.agents.is_empty() {
+            self.focus_agents();
         }
         if let Some(id) = self.refocus_tool.take() {
             if let Some(span) = self.lines.tools.iter().find(|t| t.id == id) {
@@ -568,6 +700,49 @@ impl DetailPanel {
     }
 }
 
+/// The agents the shown step started: of the finished attempt, or of the attempt running now.
+fn target_agents(run: &Run, target: &DetailTarget) -> Vec<StepAgent> {
+    match target {
+        DetailTarget::Run => Vec::new(),
+        DetailTarget::Step(i) => match run.steps.get(*i) {
+            Some(step) => step_agents::of_attempt(&step_agents::load(run), &step.attempt_id),
+            None => Vec::new(),
+        },
+        DetailTarget::Node(id) => step_agents::of_live_node(&step_agents::load(run), run, id),
+    }
+}
+
+/// The step's agents: a mark, the name, how long since it last wrote, and under it the last thing it said.
+fn push_agents(out: &mut Rows, agents: &[StepAgent], width: usize, theme: &Theme, now_ms: i64) {
+    if agents.is_empty() {
+        return;
+    }
+    let title = if agents.len() == 1 { "Agent".to_string() } else { format!("Agents ({})", agents.len()) };
+    push_section_rule(out, &title, width, theme);
+    for agent in agents {
+        let color = match agent.status {
+            AgentStatus::Running => theme.accent_running,
+            AgentStatus::Completed => theme.accent_success,
+            AgentStatus::Failed => theme.accent_error,
+            AgentStatus::Stopped => theme.gray,
+        };
+        let start = out.lines.len();
+        out.push(title_row_right(agent.status.glyph(), color, &agent.label, &agent.age(now_ms), width, theme));
+        let said = agent.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !said.is_empty() {
+            out.push(Line::from(Span::styled(
+                format!("  {}", truncate_str(&said, width.saturating_sub(2))),
+                Style::default().fg(theme.text_secondary),
+            )));
+        }
+        let end = out.lines.len();
+        out.agents.push(AgentSpan { start, end, agent: agent.clone() });
+    }
+    out.push(dim_line("Enter, ↑↓ and a click pick an agent · Enter opens it", theme));
+}
+
+const NO_CONVERSATION: &str = "This step runs code. It has no conversation.";
+
 fn conversation_file_len(run: &Run, target: &DetailTarget) -> Option<u64> {
     match target {
         DetailTarget::Step(i) => {
@@ -615,7 +790,7 @@ fn build_lines(
                 rows
             }
         }
-        DetailTarget::Node(id) => build_node_lines(run, id, answered, width, theme, expanded),
+        DetailTarget::Node(id) => build_node_lines(run, id, answered, width, theme, now_ms, expanded),
     }
 }
 
@@ -1272,7 +1447,15 @@ fn build_step_lines_at(
         }
     }
 
-    let affordance = if step.conversation.is_some() {
+    let agents = step_agents::of_attempt(&step_agents::load(run), &step.attempt_id);
+    push_agents(&mut out, &agents, width, theme, now_ms);
+    if agents.is_empty() && step.conversation.is_none() && step_agents::runs_code(step.kind) {
+        push_wrapped(&mut out, NO_CONVERSATION, width, Style::default().fg(theme.gray_dim));
+    }
+
+    let affordance = if !agents.is_empty() {
+        "Enter on this line opens the step"
+    } else if step.conversation.is_some() {
         "Enter inspect · r replay"
     } else {
         "Enter inspect"
@@ -1336,7 +1519,11 @@ fn build_step_lines_at(
 
     // Conversation
     if !suppress_agent_dumps {
-        if let Some(conv) = &step.conversation {
+        // With agents listed above, a session file that is gone leaves nothing to add.
+        let shown = step.conversation.as_ref().filter(|conv| {
+            agents.is_empty() || run.session_events_path(&conv.session_id).is_some_and(|path| path.is_file())
+        });
+        if let Some(conv) = shown {
             push_section_rule(&mut out, "Conversation", width, theme);
             match run.session_events_path(&conv.session_id) {
                 Some(path) => {
@@ -1644,6 +1831,7 @@ fn build_node_lines(
     answered: Option<&str>,
     width: usize,
     theme: &Theme,
+    now_ms: i64,
     expanded: &HashSet<String>,
 ) -> Rows {
     let mut out = Rows::new();
@@ -1685,8 +1873,24 @@ fn build_node_lines(
 
     match state {
         NodeState::Running => {
-            push_section_rule(&mut out, "Conversation (live)", width, theme);
-            if let Some(sess) = live_session {
+            let agents = target_agents(run, &DetailTarget::Node(node_id.to_string()));
+            let has_agents = !agents.is_empty();
+            push_agents(&mut out, &agents, width, theme, now_ms);
+            let runs_code = flow_node.is_some_and(|n| step_agents::runs_code(n.kind));
+            if runs_code && !has_agents {
+                out.push(Line::default());
+                push_wrapped(&mut out, NO_CONVERSATION, width, Style::default().fg(theme.gray_dim));
+            }
+            // An agent step's own text; a step that runs code has none.
+            let written = live_session.is_some_and(|sess| sess.events_path.is_file());
+            if !runs_code && (written || !has_agents) {
+                push_section_rule(&mut out, "Conversation (live)", width, theme);
+            }
+            if runs_code || (has_agents && !written) {
+                // Nothing of its own to show.
+            } else if live_session.is_some() && !written {
+                out.push(dim_line("the agent has not written anything yet", theme));
+            } else if let Some(sess) = live_session {
                 append_conversation(
                     &mut out,
                     &sess.events_path,
@@ -2002,7 +2206,7 @@ fn tool_output_text(update: &Value) -> Option<String> {
 }
 
 /// The last event of session `session_id` that a finished step already claims.
-fn last_recorded_seq(run: &Run, session_id: &str) -> Option<u64> {
+pub(super) fn last_recorded_seq(run: &Run, session_id: &str) -> Option<u64> {
     run.steps
         .iter()
         .filter_map(|s| s.conversation.as_ref())

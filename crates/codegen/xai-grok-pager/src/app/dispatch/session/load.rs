@@ -168,6 +168,7 @@ fn dispatch_load_session_ungated(
     }
     let mut effects = abandon_unused_empty_for_load(app, &session_id);
     let identity_rebind = super::super::dashboard::WorkspaceIdentityRebind::capture(app);
+    let saved_change_at = app.saved_session_change(&session_id);
     let acp_session_id = clear_stale_session_id(app, &session_id);
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
@@ -230,6 +231,7 @@ fn dispatch_load_session_ungated(
     identity_rebind.apply(app);
     let conversation_entry = session_opens_as_chat(app, chat_kind);
     let agent_mut = app.agents.get_mut(&agent_id).unwrap();
+    agent_mut.saved_change_at = saved_change_at;
     agent_mut.attached_as_viewer = true;
     agent_mut.begin_replay_window();
     agent_mut.loading_placeholder_id = Some(loading_placeholder_id);
@@ -1402,6 +1404,7 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
         agent.session.restore_degree = restore_degree;
         agent.session.finish_turn(&mut agent.scrollback);
         agent.mark_turn_finished(TurnEnd::Aborted);
+        agent.note_replayed_change();
         if let Some(placeholder_id) = agent.loading_placeholder_id.take() {
             agent.scrollback.remove_entry(placeholder_id);
         }

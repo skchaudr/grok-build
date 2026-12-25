@@ -47,11 +47,12 @@ impl ChildLink {
         let messaging = match (host, agent_address) {
             (ChildHost::Pi, _) => ChildMessaging::PersistentSession,
             (ChildHost::Claude, _) => ChildMessaging::Refused(CLAUDE_CHILD_NOTICE),
-            (ChildHost::Other, _) => ChildMessaging::Refused(OTHER_CHILD_NOTICE),
-            (ChildHost::Grok, Some(address)) => ChildMessaging::Address(address),
-            (ChildHost::Grok, None) if in_workflow => {
+            // Any agent that gives its child an address takes messages for it, whatever process it runs in.
+            (ChildHost::Grok | ChildHost::Other, Some(address)) => ChildMessaging::Address(address),
+            (ChildHost::Grok | ChildHost::Other, None) if in_workflow => {
                 ChildMessaging::Refused(WORKFLOW_CHILD_NOTICE)
             }
+            (ChildHost::Other, None) => ChildMessaging::Refused(OTHER_CHILD_NOTICE),
             (ChildHost::Grok, None) => ChildMessaging::Unaddressable,
         };
         Self {
@@ -73,7 +74,9 @@ impl ChildLink {
             .unwrap_or_else(|| acp::SessionId::new("parent"));
         match owner.child_link().map(|link| &link.messaging) {
             Some(ChildMessaging::PersistentSession) => Self::persistent(parent_session_id),
-            Some(ChildMessaging::Refused(notice)) if *notice != WORKFLOW_CHILD_NOTICE => Self {
+            Some(ChildMessaging::Refused(notice))
+                if *notice != WORKFLOW_CHILD_NOTICE && agent_address.is_none() =>
+            Self {
                 parent_session_id,
                 messaging: ChildMessaging::Refused(*notice),
             },
@@ -106,7 +109,8 @@ impl ChildLink {
 const CLAUDE_CHILD_NOTICE: &str =
     "This agent cannot take messages: Claude's adapter has no way to send one to a subagent";
 const WORKFLOW_CHILD_NOTICE: &str = "This agent cannot take messages: a workflow runs it";
-const OTHER_CHILD_NOTICE: &str = "This agent cannot take messages";
+const OTHER_CHILD_NOTICE: &str =
+    "You cannot write to this agent from here; ask its parent to pass a message on";
 
 /// Which agent runs the child, which decides how it can be messaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

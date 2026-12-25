@@ -3,15 +3,42 @@
 use xai_grok_traces::SessionRow;
 
 use super::AgentView;
+use crate::app::dispatch::hub_live;
+use crate::views::acpx_modal::AcpxModalState;
 use crate::views::modal::ActiveModal;
+use crate::views::shortcuts_bar::HintItem;
 use crate::views::traces_modal::TracesModalState;
 
 impl AgentView {
     /// The sessions list parked behind this view; it keeps polling, so its live rows stay current.
+    /// A view opened from the workflow hub has no list; `trace_controls` stands in for it.
     pub(crate) fn parked_traces(&self) -> Option<&TracesModalState> {
         match self.trace_return.as_ref()? {
             ActiveModal::Traces { state } => Some(state.as_ref()),
-            _ => None,
+            _ => self.trace_controls.as_deref(),
+        }
+    }
+
+    /// The run screen of the workflow hub parked behind this view.
+    pub(crate) fn parked_hub(&self) -> Option<&AcpxModalState> {
+        hub_live::run_screen(self.trace_return.as_ref()?)
+    }
+
+    /// The button that leaves this view names where it goes.
+    pub(crate) fn trace_back_label(&self) -> &'static str {
+        match self.trace_return {
+            Some(ActiveModal::Acpx { .. } | ActiveModal::Workbench { .. }) => "[Workflows]",
+            _ => "[Traces]",
+        }
+    }
+
+    /// What `?` lists in this view.
+    pub(crate) fn trace_key_hints(&self) -> Vec<HintItem> {
+        let lines = super::line_mode::lines_mode();
+        if self.parked_hub().is_some() {
+            crate::views::traces_modal::hub_view_hints(lines)
+        } else {
+            crate::views::traces_modal::trace_view_hints(lines)
         }
     }
 
@@ -24,7 +51,13 @@ impl AgentView {
     }
 
     /// Other running sessions, for the "Also live" strip. Empty outside a trace view.
+    /// From the workflow hub: the step's other running agents.
     pub(crate) fn trace_live_others(&self) -> Vec<SessionRow> {
+        if let Some(hub) = self.parked_hub() {
+            let picked = hub.picked_agent().map(|agent| agent.key.as_str());
+            let others = hub.running_agents().into_iter().filter(|agent| Some(agent.key.as_str()) != picked);
+            return others.map(hub_live::strip_row).collect();
+        }
         match (self.parked_traces(), self.trace_session_id()) {
             (Some(state), Some(id)) => state.live_others(&id),
             _ => Vec::new(),
@@ -38,15 +71,18 @@ impl AgentView {
 
     /// The running session on this machine Tab (Shift+Tab with `back`) moves to.
     pub(crate) fn trace_next_live(&self, back: bool) -> Option<SessionRow> {
+        if let Some(hub) = self.parked_hub() {
+            return hub.next_running_agent(back).map(|agent| hub_live::strip_row(&agent));
+        }
         self.parked_traces()?.next_live(&self.trace_session_id()?, back)
     }
 }
 
 impl AgentView {
-    fn parked_traces_mut(&mut self) -> Option<&mut TracesModalState> {
+    pub(crate) fn parked_traces_mut(&mut self) -> Option<&mut TracesModalState> {
         match self.trace_return.as_mut()? {
             ActiveModal::Traces { state } => Some(state.as_mut()),
-            _ => None,
+            _ => self.trace_controls.as_deref_mut(),
         }
     }
 
@@ -64,6 +100,8 @@ impl AgentView {
             return None;
         }
         let row = self.trace_row.as_ref().map(|(r, _)| r.clone());
+        // The deck belongs to the traces list.
+        let has_deck = matches!(self.trace_return, Some(ActiveModal::Traces { .. }));
         let state = self.parked_traces_mut()?;
         // The list's copy is current: the view's row was taken when it opened.
         let row = row.map(|r| state.fresh(r));
@@ -85,7 +123,8 @@ impl AgentView {
             return Some(InputOutcome::Changed);
         }
         // `v`: this session on the follow deck (the deck's `v` comes back).
-        if key.code == KeyCode::Char('v')
+        if has_deck
+            && key.code == KeyCode::Char('v')
             && key.modifiers.is_empty()
             && let Some(row) = row.clone()
         {
@@ -112,6 +151,10 @@ impl AgentView {
     /// The viewed session as the parked list has it now (its status and counts move), else as it was opened.
     pub(crate) fn trace_fresh_row(&self) -> Option<SessionRow> {
         let row = self.trace_row.as_ref()?.0.clone();
+        // The hub tells the view how its agent is doing; its stand-in list is as old as the view.
+        if self.parked_hub().is_some() {
+            return Some(row);
+        }
         Some(match self.parked_traces() {
             Some(state) => state.fresh(row),
             None => row,

@@ -85,7 +85,7 @@ collapsed_edit_blocks = false          # show edits as one-line +N/-M diffstat s
                                        # diffs (default: false)
 page_flip_on_send = true               # pin a just-sent prompt at the top of the viewport so the
                                        # response starts on a fresh page (default: true); set false
-                                       # so sending never moves the scroll position
+                                       # to go to the newest line and follow the reply instead
 follow_up_behavior = "queue"           # mid-turn follow-ups: "queue" (wait for turn end; default) or
                                        # "steer" (plain Enter still queues visibly, then injects at the
                                        # next tool/model safe gap). See Keyboard Shortcuts → Mid-turn.
@@ -197,7 +197,7 @@ A CLI flag always wins over the config value for that invocation.
 
 #### Snap prompt to top on send
 
-By default, sending a prompt scrolls it to the top of the viewport so the response starts on a fresh page. Set `[ui] page_flip_on_send = false` (or toggle **Snap prompt to top on send** in `/settings` → Appearance) to leave the scroll position alone when you send. It takes effect on the next send — no restart.
+By default, sending a prompt scrolls it to the top of the viewport so the response starts on a fresh page. Set `[ui] page_flip_on_send = false` (or toggle **Snap prompt to top on send** in `/settings` → Appearance) to go to the newest line and follow the reply from there instead. It takes effect on the next send — no restart.
 
 #### Scrolling
 
@@ -730,7 +730,7 @@ anchor_on_fold = true                 # keep block position when folding
 respect_manual_folds = true           # opt-in (default: false): keep manually folded blocks as-is during streaming/finish; expanding while following stops auto-scroll
 
 [scrollback.display]
-sticky_headers = true                 # pin user prompts as sticky headers
+sticky_headers = true                 # pin user prompts as sticky headers (compact mode: one line with the question)
 tab_width = 4                         # spaces per tab character
 expandable_indicator = true           # show expand indicator on foldable entries
 expandable_indicator_running = true   # show indicator on running entries

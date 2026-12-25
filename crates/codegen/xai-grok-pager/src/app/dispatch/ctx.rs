@@ -402,14 +402,14 @@ pub(super) fn find_agent_by_session_id<'a>(
     None
 }
 
-/// Emit [`Effect::RebindPiSession`] when the pager hosts an external (Pi) agent
-/// and the given agent carries a real session id. The rebind is what keeps the
+/// Emit [`Effect::RebindPiSession`] when Pi hosts the given agent and it carries
+/// a real session id; other external agents (Claude, Codex) do not know the call. The rebind is what keeps the
 /// single Pi RPC host pointed at the session the user just switched to, so a
 /// prompt typed after the switch lands in the right Pi session instead of
 /// whatever session was bound before. Returns the effect list (possibly empty)
 /// so every switch path can `extend`/`return` it uniformly.
 pub(crate) fn rebind_pi_session_for(app: &AppView, target: AgentId) -> Vec<Effect> {
-    if !app.external_agent {
+    if !app.is_pi_agent(target) {
         return Vec::new();
     }
     let Some(sid) = app

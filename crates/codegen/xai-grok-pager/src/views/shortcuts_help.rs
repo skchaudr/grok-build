@@ -228,24 +228,29 @@ while the scrollback is focused.\n\
 Type a query, then use n and N (or the arrow keys) to step through matches. \
 Press Enter to jump to a match and Esc to dismiss.";
 
-/// Description and long help of the keys that mean something else while the chat is navigated line by line.
-fn line_mode_row(id: ActionId) -> Option<(&'static str, Option<&'static str>)> {
+/// Label, description and long help of the keys that mean something else while the chat is navigated line by line.
+fn line_mode_row(
+    id: ActionId,
+) -> Option<(&'static str, &'static str, Option<&'static str>)> {
     Some(match id {
-        ActionId::SelectNext => ("Next line", None),
-        ActionId::SelectPrev => ("Previous line", None),
+        ActionId::SelectNext => ("next line", "Next line", None),
+        ActionId::SelectPrev => ("prev line", "Previous line", None),
         ActionId::CopyBlockContent => (
+            "copy",
             "Copy selected lines, else the block",
             Some(
                 "Copies the selected lines as their real text: wrapped lines are joined, with no borders or bullets.\nWith nothing selected, copies the block under the cursor.",
             ),
         ),
         ActionId::CopyBlockMeta => (
+            "copy lines",
             "Copy whole lines",
             Some(
                 "Copies every selected line in full, or the cursor's line when nothing is selected.\nTo copy a tool call's command or path with this key, set Transcript navigation to Blocks in settings.",
             ),
         ),
         ActionId::OpenInEditor => (
+            "select",
             "Select lines",
             Some(
                 "Starts selecting at the cursor's line; press again to stop.\nMove to grow the selection, o swaps its ends, y copies it, Enter copies it and goes to the latest message, Esc clears it.\nTo open files in your editor with this key, set Transcript navigation to Blocks in settings.",
@@ -326,7 +331,8 @@ pub fn build_entries_with_extension_shortcuts(
             }
             let mut item = def.hint();
             let line_row = if lines { line_mode_row(def.id) } else { None };
-            if let Some((description, _)) = line_row {
+            if let Some((label, description, _)) = line_row {
+                item.label = label.into();
                 item.description = Some(description.into());
             }
             if !def.alt_keys.is_empty() {
@@ -375,7 +381,7 @@ pub fn build_entries_with_extension_shortcuts(
                 dimmed,
                 action_id: Some(def.id),
                 long_help: match line_row {
-                    Some((_, help)) => help,
+                    Some((_, _, help)) => help,
                     None => def.long_help,
                 },
             };

@@ -830,6 +830,11 @@ fn write_run_at(
         write_file_if_changed(&run_dir.join("projections/steps.json"), &steps_bytes)?;
     }
 
+    // The agents this run's steps started themselves.
+    if let Some(view) = view_val {
+        super::agent_updates::carry(&run_dir, view, input.text_of)?;
+    }
+
     // Session bindings for manifest / live / run projections.
     let session_bindings = {
         let mut b = Map::new();
@@ -1052,6 +1057,8 @@ fn mirror_worker(
     let mut ever_full: HashSet<String> = HashSet::new();
     let mut watched_sessions: HashSet<String> = HashSet::new();
     let mut last_stall_refresh: HashMap<String, i64> = HashMap::new();
+    // Runs whose updates older than the view's page were asked for.
+    let mut older_updates_read: HashSet<String> = HashSet::new();
 
     while !stop.load(Ordering::Relaxed) {
         let conn_state = client.state();
@@ -1187,6 +1194,14 @@ fn mirror_worker(
                         .is_some_and(|d| d.join("flow.json").is_file())
                 {
                     ever_full.insert(id.clone());
+                }
+                if connected
+                    && let (Some(rv), Some(dir)) = (view.as_ref(), wrote_dir.as_ref())
+                    && rv.view.get("updateStart").and_then(Value::as_u64).is_some_and(|start| start > 0)
+                    && claim_writer(dir)
+                    && older_updates_read.insert(id.clone())
+                {
+                    super::agent_updates::read_older(&client, id, rv, dir, &text_of);
                 }
                 if needs_stall || (connected && is_running) {
                     last_stall_refresh.insert(id.clone(), now_ms);
@@ -1700,7 +1715,7 @@ fn collect_steps(view: &Value, state: Option<&Value>) -> Vec<Value> {
     }
 }
 
-fn resolve_output_value(val: &Value, text_of: &dyn Fn(&Value, Option<&str>) -> Option<String>) -> Value {
+pub(super) fn resolve_output_value(val: &Value, text_of: &dyn Fn(&Value, Option<&str>) -> Option<String>) -> Value {
     if is_artifact_ref(val) {
         return match text_of(val, None) {
             Some(s) => serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s)),
@@ -1733,7 +1748,7 @@ fn fmt_iso_ms(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn write_file_if_changed(path: &Path, content: &[u8]) -> io::Result<bool> {
+pub(super) fn write_file_if_changed(path: &Path, content: &[u8]) -> io::Result<bool> {
     if let Ok(existing) = fs::read(path) {
         if existing == content {
             return Ok(false);

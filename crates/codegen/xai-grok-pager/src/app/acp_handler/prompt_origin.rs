@@ -67,6 +67,9 @@ pub(crate) fn is_wake_prompt(prompt_id: &str) -> bool {
 /// Actor-run synthetic turns never do, so adopting one strands the viewer in `TurnRunning`.
 /// This guard reads only the prompt id.
 pub(crate) fn should_adopt_running_prompt(prompt_id: &str) -> bool {
+    if super::remote_turn::is_broadcast_only_id(prompt_id) {
+        return false;
+    }
     !is_server_initiated_prompt(prompt_id) || is_scheduler_fired_prompt(prompt_id)
 }
 

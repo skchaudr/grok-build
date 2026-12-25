@@ -122,6 +122,9 @@ impl AgentView {
         if self.scrollback.clear_line_selection() {
             return Some(InputOutcome::Changed);
         }
+        if self.esc_to_latest() {
+            return Some(InputOutcome::Changed);
+        }
         self.line_mode_esc_leaves()
             .then_some(InputOutcome::Action(Action::FocusPrompt))
     }

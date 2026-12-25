@@ -88,7 +88,15 @@ fn read_outcome(raw: &str) -> ChildMessageOutcome {
     let result = &envelope["result"];
     let number = |field: &str| result[field].as_u64().unwrap_or_default();
     let reason = match result["kind"].as_str() {
+        // `after_task`, and an arrival of `queued` at a busy agent, both wait for the current task to end.
+        Some("after_task") => return ChildMessageOutcome::Queued,
+        Some("accepted") if result["arrival"].as_str() == Some("queued") => {
+            return ChildMessageOutcome::Queued;
+        }
         Some("accepted") => return ChildMessageOutcome::Accepted,
+        Some("needs_resume") => {
+            "it was started in an earlier run; ask its parent to resume it first".to_owned()
+        }
         Some("rejected") => "the agent is no longer available".to_owned(),
         Some("not_active") => "the agent is starting or finishing, try again".to_owned(),
         Some("unsupported_content") => "subagents take text only".to_owned(),
@@ -103,7 +111,7 @@ fn read_outcome(raw: &str) -> ChildMessageOutcome {
             number("maxInFlight")
         ),
         Some("channel_closed") => "the agent has stopped".to_owned(),
-        _ => match envelope["error"].as_str() {
+        _ => match envelope["error"].as_str().or(result["message"].as_str()) {
             Some(error) => error.to_owned(),
             None => return ChildMessageOutcome::Unconfirmed,
         },

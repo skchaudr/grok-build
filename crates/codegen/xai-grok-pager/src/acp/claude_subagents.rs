@@ -67,6 +67,8 @@ pub(crate) struct ClaudeSubagentBridge {
     pending_stop_replies: HashMap<String, PendingStopReply>,
     /// Set when initialize advertises AIR `asyncTasks` (`_session/async_task/stop`).
     async_tasks: bool,
+    /// Saved chats being played back, by the id of the `session/load` that asked for each.
+    loading: HashMap<String, String>,
 }
 
 impl ClaudeSubagentBridge {
@@ -85,6 +87,11 @@ impl ClaudeSubagentBridge {
             return vec![line.to_owned()];
         };
         self.note_async_tasks(&msg);
+        if msg.get("method").is_none()
+            && let Some(id) = json_rpc_id(msg.get("id"))
+        {
+            self.loading.remove(&id);
+        }
         if msg.get("method").is_none()
             && let Some(id) = json_rpc_id(msg.get("id"))
             && let Some(pending) = self.pending_stop_replies.remove(&id)
@@ -151,6 +158,11 @@ impl ClaudeSubagentBridge {
             .pointer("/params/sessionId")
             .and_then(Value::as_str)
             .unwrap_or("");
+        if method == "session/load"
+            && let Some(id) = json_rpc_id(msg.get("id"))
+        {
+            self.loading.insert(id, session_id.to_owned());
+        }
         if self.async_tasks
             && method == "session/cancel"
             && let Some(parent_session_id) = self
@@ -399,7 +411,17 @@ impl ClaudeSubagentBridge {
         let status = finish_status(state);
         let tool_calls = child.tool_calls;
         let turns = child.turns;
-        let duration_ms = child.started.elapsed().as_millis() as u64;
+        let elapsed = child.started.elapsed();
+        // A chat being played back starts and ends its subagents within a moment; 0 is a row that names no time.
+        let duration_ms = self
+            .loading
+            .values()
+            .find_map(|session| super::claude_replay::subagent_duration_ms(session, child_id))
+            .unwrap_or(if self.loading.is_empty() || elapsed.as_secs() > 0 {
+                elapsed.as_millis() as u64
+            } else {
+                0
+            });
         let parent = child.parent_session_id.as_str();
         let line = ext_session_update(
             parent,
@@ -674,6 +696,10 @@ pub(crate) fn spawn_stdio_bridge(
     patch_initialize_subagents: bool,
 ) -> (ByteChanRead, LineChanWrite) {
     let state = std::rc::Rc::new(std::cell::RefCell::new(ClaudeSubagentBridge::new()));
+    let pi = std::rc::Rc::new(std::cell::RefCell::new(
+        super::pi_bridge::PiBridge::default(),
+    ));
+    let inbound_pi = pi.clone();
     let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let inbound_state = state.clone();
@@ -689,6 +715,8 @@ pub(crate) fn spawn_stdio_bridge(
                 Ok(_) => {
                     let raw = String::from_utf8_lossy(&line_bytes);
                     let raw = raw.trim_end_matches(['\n', '\r']);
+                    let rewritten = inbound_pi.borrow_mut().rewrite_inbound(raw);
+                    let raw = rewritten.as_deref().unwrap_or(raw);
                     if agent_initialize_result_advertises_subagents(raw) {
                         translate_in.store(true, Ordering::Release);
                     }
@@ -727,6 +755,7 @@ pub(crate) fn spawn_stdio_bridge(
             {
                 raw = patched;
             }
+            pi.borrow_mut().note_outbound(&raw);
             let out = if translate_out.load(Ordering::Acquire) {
                 outbound_state.borrow_mut().translate_outbound(&raw)
             } else {

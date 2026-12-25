@@ -58,6 +58,8 @@ pub struct PaneAreas {
     /// Consolidated panel dock (remote `dock_enabled`); the embedded
     /// queue body inside it hit-tests as `Queue` (checked first).
     pub dock: Rect,
+    /// The row of key hints at the bottom.
+    pub footer: Rect,
 }
 impl PaneAreas {
     /// Determine which pane a screen position falls in, if any.
@@ -523,6 +525,7 @@ impl AgentViewLayout {
             tasks: self.tasks,
             catalog: self.catalog,
             dock: self.dock,
+            footer: self.shortcuts,
         }
     }
 }

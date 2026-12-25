@@ -7,6 +7,7 @@ mod layout;
 mod line_nav;
 mod nav;
 mod pin_reserve;
+mod question;
 mod selection;
 mod timeline;
 mod types;

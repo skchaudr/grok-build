@@ -224,7 +224,7 @@ pub(crate) fn handle_mcp_elicit(
         stashed,
         Some(ext.response_tx),
     ));
-    agent.last_active_at = Some(std::time::Instant::now());
+    agent.note_agent_asked();
 
     tracing::info!(
         target_active = is_active,
@@ -328,7 +328,7 @@ pub(crate) fn handle_ask_user_question(
             state: crate::views::modal::SubagentHistoryPickerState::new(request, ext.response_tx),
             window: crate::views::modal_window::ModalWindowState::new(),
         });
-        agent.last_active_at = Some(std::time::Instant::now());
+        agent.note_agent_asked();
         return is_active;
     }
 
@@ -348,7 +348,7 @@ pub(crate) fn handle_ask_user_question(
                 agent.active_modal = Some(crate::views::modal::ActiveModal::PiConfig {
                     state: Box::new(state),
                 });
-                agent.last_active_at = Some(std::time::Instant::now());
+                agent.note_agent_asked();
                 return is_active;
             }
             Err(error) => {
@@ -440,7 +440,7 @@ pub(crate) fn handle_ask_user_question(
     agent.prompt.set_text(&editor_seed);
 
     // Stamp the "last activity" anchor so the dashboard's NeedsInput row shows time since this question arrived, not the previous turn's end
-    agent.last_active_at = Some(std::time::Instant::now());
+    agent.note_agent_asked();
 
     tracing::info!(
         mode = ?ext_req.mode,

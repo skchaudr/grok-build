@@ -9,16 +9,23 @@ use std::time::{Duration, Instant, SystemTime};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
+use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
+use crate::actions::{ActionId, ActionRegistry};
 use crate::app::agent::AgentId;
 use crate::app::app_view::ActiveView;
 use crate::app::roster::RosterEntry;
+use crate::key;
 use crate::render::line_utils::truncate_str;
 use crate::theme::Theme;
 use crate::views::dashboard::animation::SPINNER_DIVISOR;
 use crate::views::dashboard::render::{state_color, state_icon};
 use crate::views::dashboard::{DashboardRowId, RowState};
+use crate::views::shortcuts_bar::{HintItem, PendingHint, ShortcutsBar};
+
+mod folders;
+mod status;
 
 /// Columns the list takes beside the chat, its divider included.
 pub(crate) const WIDTH: u16 = 32;
@@ -27,6 +34,8 @@ const MIN_CHAT: u16 = 48;
 /// How long the cursor rests on a row before its chat loads.
 pub(crate) const LOAD_PAUSE: Duration = Duration::from_millis(180);
 const SPINNER_FRAME: Duration = Duration::from_millis(130);
+/// A shorter list keeps its lines for sessions.
+const MIN_HEIGHT_FOR_COUNTS: u16 = 10;
 const NEW_AGENT_LABEL: &str = "+ New Agent";
 
 /// What the list asks the dispatcher to do.
@@ -53,6 +62,10 @@ pub(crate) struct Item {
     pub project: String,
     pub cwd: PathBuf,
     pub conversation: bool,
+    /// A turn runs in it now, or waits for the user; reading a saved session in does not count.
+    pub running: bool,
+    /// Subagents or commands it started still run although its turn ended.
+    pub background: bool,
 }
 
 impl Item {
@@ -74,6 +87,8 @@ enum Cursor {
         id: DashboardRowId,
         session: Option<String>,
     },
+    /// The line that stands for a project's other sessions.
+    More { project: String },
 }
 
 /// The chat on screen when the list took the keyboard.
@@ -84,9 +99,15 @@ pub(crate) struct Origin {
     pub overlay: bool,
 }
 
+/// A line under `+ New Agent`; the numbers are positions in the list's items.
 enum Line {
     Header(usize),
     Row(usize),
+    /// `hidden` sessions of the project of item `at` are not shown; 0 once all of them are.
+    More {
+        at: usize,
+        hidden: usize,
+    },
 }
 
 pub(crate) struct SessionSidebar {
@@ -114,10 +135,15 @@ pub(crate) struct SessionSidebar {
     pub pressed: bool,
     items: Vec<Item>,
     headers: Vec<String>,
+    folders: folders::Folders,
     cursor: Cursor,
     scroll: usize,
-    /// Bring the cursor into view at the next draw.
+    /// Bring the cursor into view at the next draw; while the chat has the keyboard, the open chat's row.
     follow: bool,
+    /// The wheel moved the list, so new rows must not pull it back.
+    scrolled: bool,
+    /// The chat on screen at the last draw.
+    shown: Option<AgentId>,
     area: Option<Rect>,
     alone: bool,
     /// (screen row, cursor index) of each line drawn last.
@@ -145,9 +171,12 @@ impl Default for SessionSidebar {
             pressed: false,
             items: Vec::new(),
             headers: Vec::new(),
+            folders: folders::Folders::default(),
             cursor: Cursor::New,
             scroll: 0,
-            follow: false,
+            follow: true,
+            scrolled: false,
+            shown: None,
             area: None,
             alone: false,
             hits: Vec::new(),
@@ -200,6 +229,10 @@ impl SessionSidebar {
     /// Returns whether anything on screen changed, and whether a session stopped working (its saved age is then stale).
     pub(crate) fn set_items(&mut self, items: Vec<Item>) -> (bool, bool) {
         let old_cursor = self.cursor_index();
+        // A running session is the newest there is, however long ago its turn began; its project must not sink
+        // below others meanwhile.
+        let now = SystemTime::now();
+        let recency = |item: &Item| if item.running { now } else { item.changed };
         let ranks: Vec<usize> = items
             .iter()
             .map(|item| {
@@ -216,9 +249,9 @@ impl SessionSidebar {
         for (item, rank) in items.iter().zip(&ranks) {
             let best = groups
                 .entry(item.project.clone())
-                .or_insert((*rank, item.changed));
+                .or_insert((*rank, recency(item)));
             best.0 = best.0.min(*rank);
-            best.1 = best.1.max(item.changed);
+            best.1 = best.1.max(recency(item));
         }
         let mut keyed: Vec<_> = items
             .into_iter()
@@ -227,13 +260,13 @@ impl SessionSidebar {
                 let (group_rank, group_changed) = groups
                     .get(&item.project)
                     .copied()
-                    .unwrap_or((rank, item.changed));
+                    .unwrap_or((rank, recency(&item)));
                 let key = (
                     group_rank,
                     std::cmp::Reverse(group_changed),
                     item.project.clone(),
                     rank,
-                    std::cmp::Reverse(item.changed),
+                    std::cmp::Reverse(recency(&item)),
                 );
                 (key, item)
             })
@@ -251,51 +284,69 @@ impl SessionSidebar {
         if changed {
             self.headers = headers(&items);
             self.items = items;
+            // Rows that arrive above it must not push the marked one out of view.
+            self.follow |= !self.scrolled;
         }
-        if let Cursor::Row { id, session } = &self.cursor {
-            let index = self
-                .items
-                .iter()
-                .position(|item| item.is_same(id, session.as_deref()))
-                .map_or(old_cursor.min(self.items.len()), |i| i + 1);
+        if !matches!(self.cursor, Cursor::New) {
+            // Its line may be gone; the one that took its place is the nearest.
+            let index = match self.cursor_index() {
+                0 => old_cursor.min(self.stops()),
+                index => index,
+            };
             self.set_cursor_index(index);
         }
         (changed, stopped)
     }
 
-    /// 0 is `+ New Agent`, then the sessions from 1.
+    /// How many lines the cursor can rest on, besides `+ New Agent`.
+    fn stops(&self) -> usize {
+        self.lines()
+            .iter()
+            .filter(|line| !matches!(line, Line::Header(_)))
+            .count()
+    }
+
+    /// 0 is `+ New Agent`, then the lines from 1, project headers left out.
     fn cursor_index(&self) -> usize {
-        match &self.cursor {
-            Cursor::New => 0,
-            Cursor::Row { id, session } => self
-                .items
-                .iter()
-                .position(|item| item.is_same(id, session.as_deref()))
-                .map_or(0, |i| i + 1),
+        if matches!(self.cursor, Cursor::New) {
+            return 0;
         }
+        self.lines()
+            .iter()
+            .filter(|line| !matches!(line, Line::Header(_)))
+            .position(|line| self.is_cursor_line(line))
+            .map_or(0, |i| i + 1)
     }
 
     pub(crate) fn set_cursor_index(&mut self, index: usize) {
-        self.cursor = match index.checked_sub(1).and_then(|i| self.items.get(i)) {
-            Some(item) => Cursor::Row {
-                id: item.id.clone(),
-                session: item.session.clone(),
-            },
-            None => Cursor::New,
+        let line = index.checked_sub(1).and_then(|i| {
+            self.lines()
+                .into_iter()
+                .filter(|line| !matches!(line, Line::Header(_)))
+                .nth(i)
+        });
+        self.cursor = match line {
+            Some(Line::Row(i)) => self.items.get(i).map_or(Cursor::New, row_cursor),
+            Some(Line::More { at, .. }) => {
+                self.items.get(at).map_or(Cursor::New, |item| Cursor::More {
+                    project: item.project.clone(),
+                })
+            }
+            Some(Line::Header(_)) | None => Cursor::New,
         };
     }
 
     /// Put the cursor on the open chat's row, or on `+ New Agent` when it has none.
     pub(crate) fn select_agent(&mut self, agent: Option<AgentId>) {
-        let index = agent
+        self.cursor = agent
             .and_then(|id| {
                 self.items
                     .iter()
-                    .position(|item| item.id == DashboardRowId::TopLevel(id))
+                    .find(|item| item.id == DashboardRowId::TopLevel(id))
             })
-            .map_or(0, |i| i + 1);
-        self.set_cursor_index(index);
+            .map_or(Cursor::New, row_cursor);
         self.follow = true;
+        self.scrolled = false;
     }
 
     /// Move the cursor by `delta` rows, stopping at both ends.
@@ -303,9 +354,10 @@ impl SessionSidebar {
         let index = self
             .cursor_index()
             .saturating_add_signed(delta)
-            .min(self.items.len());
+            .min(self.stops());
         self.set_cursor_index(index);
         self.follow = true;
+        self.scrolled = false;
     }
 
     pub(crate) fn page(&self) -> isize {
@@ -315,13 +367,17 @@ impl SessionSidebar {
     pub(crate) fn scroll_by(&mut self, delta: isize) {
         self.scroll = self.scroll.saturating_add_signed(delta);
         self.follow = false;
+        self.scrolled = true;
     }
 
-    /// The session under the cursor; `None` on `+ New Agent`.
+    /// The session under the cursor; `None` on `+ New Agent` and on the line for a project's other sessions.
     pub(crate) fn selected(&self) -> Option<&Item> {
-        self.cursor_index()
-            .checked_sub(1)
-            .and_then(|i| self.items.get(i))
+        let Cursor::Row { id, session } = &self.cursor else {
+            return None;
+        };
+        self.items
+            .iter()
+            .find(|item| item.is_same(id, session.as_deref()))
     }
 
     /// Cursor index of the line at screen row `y`, as drawn last.
@@ -365,7 +421,11 @@ impl SessionSidebar {
         for y in area.top()..area.bottom() {
             buf.set_string(edge, y, "│", Style::new().fg(border));
         }
-        let cursor = self.cursor_index();
+        if open != self.shown {
+            self.shown = open;
+            self.scrolled = false;
+            self.follow = true;
+        }
 
         // `+ New Agent` stays in place while the sessions scroll under it.
         let row = Rect {
@@ -381,7 +441,7 @@ impl SessionSidebar {
                 .fg(theme.accent_user)
                 .add_modifier(Modifier::BOLD),
         );
-        self.paint_highlight(buf, row, theme, cursor == 0, false);
+        self.paint_highlight(buf, row, theme, matches!(self.cursor, Cursor::New), false);
         self.hits.push((row.y, 0));
 
         if self.items.is_empty() {
@@ -395,21 +455,33 @@ impl SessionSidebar {
             return;
         }
 
-        let mut lines = Vec::with_capacity(self.items.len() * 2);
-        let mut project: Option<&str> = None;
-        for (i, item) in self.items.iter().enumerate() {
-            if project != Some(item.project.as_str()) {
-                project = Some(item.project.as_str());
-                lines.push(Line::Header(i));
+        let columns = self.alone.then(|| status::Columns::of(row)).flatten();
+        let mut head = 1;
+        if area.height >= MIN_HEIGHT_FOR_COUNTS {
+            let counts = Rect { y: row.y + head, ..row };
+            status::draw_counts(buf, counts, theme, &self.items);
+            head += 1;
+            if let Some(columns) = columns {
+                columns.draw_titles(buf, Rect { y: row.y + head, ..row }, theme);
+                head += 1;
             }
-            lines.push(Line::Row(i));
         }
-        self.list_h = usize::from(area.height - 1);
-        if self.follow {
-            self.follow = false;
+
+        let lines = self.lines();
+        self.hold_shown_rows(&lines);
+        let list_h = usize::from(area.height - head);
+        self.follow |= list_h != self.list_h && !self.scrolled;
+        self.list_h = list_h;
+        if std::mem::take(&mut self.follow) {
             let at = lines
                 .iter()
-                .position(|line| matches!(line, Line::Row(i) if i + 1 == cursor))
+                .position(|line| {
+                    if self.focused {
+                        self.is_cursor_line(line)
+                    } else {
+                        self.is_open_line(line, open)
+                    }
+                })
                 .unwrap_or(0);
             // A project's first row brings its header along.
             let has_header = at > 0 && matches!(lines.get(at - 1), Some(Line::Header(_)));
@@ -422,11 +494,21 @@ impl SessionSidebar {
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(self.list_h));
 
+        let mut stop = lines
+            .iter()
+            .take(self.scroll)
+            .filter(|line| !matches!(line, Line::Header(_)))
+            .count();
         for (offset, line) in lines.iter().skip(self.scroll).take(self.list_h).enumerate() {
             let row = Rect {
-                y: area.y + 1 + offset as u16,
+                y: area.y + head + offset as u16,
                 ..row
             };
+            if !matches!(line, Line::Header(_)) {
+                stop += 1;
+                self.hits.push((row.y, stop));
+            }
+            let is_cursor = self.is_cursor_line(line);
             match line {
                 Line::Header(i) => {
                     let name = self.headers.get(*i).map_or("", String::as_str);
@@ -438,22 +520,89 @@ impl SessionSidebar {
                     let Some(item) = self.items.get(*i) else {
                         continue;
                     };
-                    let is_open = open.is_some_and(|id| item.id == DashboardRowId::TopLevel(id));
-                    self.paint_item(buf, row, theme, item, is_open);
-                    self.paint_highlight(buf, row, theme, cursor == i + 1, is_open);
-                    self.hits.push((row.y, i + 1));
+                    let is_open = self.is_open_line(line, open);
+                    self.paint_item(buf, row, theme, item, is_open, columns);
+                    self.paint_highlight(buf, row, theme, is_cursor, is_open);
+                }
+                Line::More { hidden, .. } => {
+                    let text = match hidden {
+                        0 => "show fewer".to_owned(),
+                        hidden => format!("{hidden} more"),
+                    };
+                    buf.set_string(row.x + 3, row.y, text, theme.dim());
+                    self.paint_highlight(buf, row, theme, is_cursor, false);
                 }
             }
         }
     }
 
-    /// ` ◆ name                    3h `
-    fn paint_item(&self, buf: &mut Buffer, row: Rect, theme: &Theme, item: &Item, is_open: bool) {
+    /// The list's own keys, over the chat's row of hints while the list has the keyboard.
+    pub(crate) fn draw_footer(
+        &self,
+        row: Rect,
+        buf: &mut Buffer,
+        registry: &ActionRegistry,
+        pending: Option<PendingHint>,
+    ) {
+        if row.is_empty() {
+            return;
+        }
+        let enter = match self.more_hint() {
+            Some(hint) => hint,
+            None if self.selected().is_some() => "open",
+            None => "new agent",
+        };
+        let mut hints = vec![
+            HintItem::paired(key!(Up), key!(Down), "choose"),
+            HintItem::new(key!(Enter), enter),
+            HintItem::new(key!(Esc), "back"),
+        ];
+        if let Some(toggle) = registry.key_for(ActionId::ToggleSessionSidebar) {
+            hints.push(HintItem::new(toggle, "close list"));
+        }
+        if self.selected().is_some() || self.more_hint().is_some() {
+            hints.push(HintItem::paired(key!(Left), key!(Right), "newest/all"));
+        }
+        hints.push(HintItem::paired(key!(PageUp), key!(PageDown), "page"));
+        hints.push(HintItem::paired(key!(Home), key!(End), "top/btm"));
+        ShortcutsBar::new(&hints)
+            .with_pending(pending)
+            .render(row, buf);
+    }
+
+    /// ` ◆ name                    3h `, or with a Status column where the list has one.
+    fn paint_item(
+        &self,
+        buf: &mut Buffer,
+        row: Rect,
+        theme: &Theme,
+        item: &Item,
+        is_open: bool,
+        columns: Option<status::Columns>,
+    ) {
         let mark = state_icon(item.state, self.spinner_frame * SPINNER_DIVISOR);
-        let mark_style = Style::new().fg(state_color(item.state, theme));
+        // Ready sessions are open here; the others are only saved. Both have the same mark on the dashboard.
+        let mark_color = match item.state {
+            RowState::Idle => theme.accent_success,
+            state => state_color(state, theme),
+        };
+        let mark_style = Style::new().fg(mark_color);
         buf.set_string(row.x + 1, row.y, mark, mark_style);
-        let age_x = row.right().saturating_sub(item.age.width() as u16 + 1);
-        buf.set_string(age_x, row.y, &item.age, theme.dim());
+        let aside_style = match item.state {
+            RowState::NeedsInput => Style::new().fg(theme.warning),
+            _ => theme.dim(),
+        };
+        let name_end = if let Some(columns) = columns {
+            buf.set_string(columns.status, row.y, status::status_word(item), aside_style);
+            let age_x = columns.updated_end.saturating_sub(item.age.width() as u16);
+            buf.set_string(age_x, row.y, &item.age, theme.dim());
+            columns.status
+        } else {
+            let aside = status::short_status(item);
+            let aside_x = row.right().saturating_sub(aside.width() as u16 + 1);
+            buf.set_string(aside_x, row.y, &aside, aside_style);
+            aside_x
+        };
         let color = match item.state {
             RowState::NeedsInput => theme.warning,
             RowState::Working => theme.text_primary,
@@ -465,7 +614,7 @@ impl SessionSidebar {
             style = style.add_modifier(Modifier::BOLD);
         }
         let name_x = row.x + 3;
-        let name_w = usize::from(age_x.saturating_sub(name_x + 1));
+        let name_w = usize::from(name_end.saturating_sub(name_x + 1));
         buf.set_string(name_x, row.y, truncate_str(&item.name, name_w), style);
     }
 
@@ -484,10 +633,23 @@ impl SessionSidebar {
         } else if is_open {
             buf.set_style(row, theme.hover_overlay());
         }
-        if cursor {
+        // The open chat keeps its mark while the keyboard is in the chat, or on another row.
+        if cursor || is_open {
             let bar = crate::glyphs::selection_bar();
-            buf.set_string(row.x, row.y, bar, Style::new().fg(theme.accent_user));
+            let color = if cursor || !self.focused {
+                theme.accent_user
+            } else {
+                theme.gray
+            };
+            buf.set_string(row.x, row.y, bar, Style::new().fg(color));
         }
+    }
+}
+
+fn row_cursor(item: &Item) -> Cursor {
+    Cursor::Row {
+        id: item.id.clone(),
+        session: item.session.clone(),
     }
 }
 

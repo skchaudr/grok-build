@@ -507,6 +507,10 @@ fn top_level_row(id: AgentId, agent: &AgentView, pinned: bool, home: Option<&str
 }
 /// Wall-clock anchor used by both dashboard rows and workspace metadata sync.
 pub(crate) fn top_level_last_change_at(agent: &AgentView, state: RowState) -> SystemTime {
+    // A saved session that was only opened, however recently.
+    if let Some(saved) = agent.saved_change_at {
+        return saved;
+    }
     let anchor: Instant = match state {
         RowState::Working => agent
             .turn_started_at

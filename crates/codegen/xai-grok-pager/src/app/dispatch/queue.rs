@@ -751,6 +751,7 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
             agent.session.start_command(command);
             agent.running_wake_turn = None;
             agent.turn_started_at = Some(Instant::now());
+            agent.note_session_work();
             agent
                 .scrollback
                 .push_block(RenderBlock::session_event(started));

@@ -9,7 +9,7 @@ pub(crate) mod run_panels;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -18,6 +18,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::acpx::bundle::{self, Run, RunSummary};
 use crate::acpx::sessions::{self, SessionSummary};
+use crate::acpx::step_agents::{AgentStatus, StepAgent};
 use crate::piw::gate::{self as piw_gate, GateAnswer as PiwGateAnswer, GateAnswerer};
 use crate::piw::mirror;
 use crate::piw::runtime;
@@ -85,6 +86,15 @@ pub struct ReplayRequest {
     pub title: String,
 }
 
+/// A conversation to open in the trace view, following it while it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveOpen {
+    /// An agent a step started for itself.
+    Agent(StepAgent),
+    /// The conversation of an agent step running now; its range has no end yet.
+    Step(ReplayRequest),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AcpxOutcome {
     Unchanged,
@@ -92,6 +102,7 @@ pub enum AcpxOutcome {
     Close,
     Copy(String),
     Replay(ReplayRequest),
+    OpenLive(LiveOpen),
     /// A gate was answered: start this flow with this input.
     RunFlow { flow_file: PathBuf, input_json: String },
 }
@@ -639,6 +650,7 @@ impl AcpxModalState {
                 let delta = match mouse.kind {
                     MouseEventKind::ScrollUp => -3,
                     MouseEventKind::ScrollDown => 3,
+                    MouseEventKind::Down(MouseButton::Left) => return self.click_agent(mouse),
                     _ => return AcpxOutcome::Unchanged,
                 };
                 let over_detail = self.detail_rect.is_some_and(|r| {
@@ -683,6 +695,60 @@ impl AcpxModalState {
                     AcpxOutcome::Unchanged
                 }
             }
+        }
+    }
+
+    /// A click on an agent of the step picks it; a click on the picked one opens it.
+    fn click_agent(&mut self, mouse: &MouseEvent) -> AcpxOutcome {
+        let covered = self.menu.is_some()
+            || self.step_message.is_some()
+            || self.panels.popup_open()
+            || self.run_view.as_ref().is_none_or(|rv| rv.captures_keys());
+        let Some(pane) = self.detail_rect.filter(|_| self.mode == Mode::Run && !covered) else {
+            return AcpxOutcome::Unchanged;
+        };
+        if !pane.contains(ratatui::layout::Position::new(mouse.column, mouse.row)) {
+            return AcpxOutcome::Unchanged;
+        }
+        match self.detail.click_agent(usize::from(mouse.row - pane.y)) {
+            None => AcpxOutcome::Unchanged,
+            Some(false) => AcpxOutcome::Changed,
+            Some(true) => self.open_agent(),
+        }
+    }
+
+    /// The selected step's agent that was picked last.
+    pub(crate) fn picked_agent(&self) -> Option<&StepAgent> {
+        let key = self.detail.picked_key()?;
+        self.run_view.as_ref()?.selected_agents().into_iter().find(|agent| agent.key == key)
+    }
+
+    pub(crate) fn pick_agent(&mut self, key: &str) {
+        self.detail.pick(key);
+    }
+
+    /// The selected step's agents that are running.
+    pub(crate) fn running_agents(&self) -> Vec<&StepAgent> {
+        let agents = self.run_view.as_ref().map(RunViewState::selected_agents).unwrap_or_default();
+        agents.into_iter().filter(|agent| agent.status == AgentStatus::Running).collect()
+    }
+
+    /// The running agent after the picked one, around the end of the list; before it with `back`.
+    pub(crate) fn next_running_agent(&self, back: bool) -> Option<StepAgent> {
+        let agents = self.run_view.as_ref()?.selected_agents();
+        let at = agents.iter().position(|agent| Some(agent.key.as_str()) == self.detail.picked_key())?;
+        let len = agents.len();
+        (1..len)
+            .map(|step| if back { at + len - step } else { at + step })
+            .map(|index| agents[index % len])
+            .find(|agent| agent.status == AgentStatus::Running)
+            .cloned()
+    }
+
+    fn open_agent(&self) -> AcpxOutcome {
+        match self.detail.cursor_agent() {
+            Some(agent) => AcpxOutcome::OpenLive(LiveOpen::Agent(agent.clone())),
+            None => AcpxOutcome::Unchanged,
         }
     }
 
@@ -1472,8 +1538,11 @@ impl AcpxModalState {
                         AcpxOutcome::Unchanged
                     };
                 }
+                KeyCode::Enter if self.detail.cursor_agent().is_some() => return self.open_agent(),
                 KeyCode::Enter | KeyCode::Char(' ') => {
-                    return if self.detail.toggle_fold() {
+                    // Enter on the step lists its agents, so the rest of its pane is the way into the step itself.
+                    let step = rv.selected_step().filter(|_| key.code == KeyCode::Enter && rv.selected_has_agents());
+                    return if self.detail.toggle_fold() || step.is_some_and(|idx| self.open_step_at(idx)) {
                         AcpxOutcome::Changed
                     } else {
                         AcpxOutcome::Unchanged
@@ -1529,6 +1598,12 @@ impl AcpxModalState {
                 self.detail.move_to_bottom();
                 AcpxOutcome::Changed
             }
+            RunOutcome::FocusAgents => {
+                self.detail.set_focused(true);
+                self.detail.focus_agents();
+                AcpxOutcome::Changed
+            }
+            RunOutcome::OpenLive(request) => AcpxOutcome::OpenLive(LiveOpen::Step(request)),
             RunOutcome::Back => {
                 self.detail.set_focused(false);
                 self.ledger_preview.clear_focus();
@@ -1740,6 +1815,9 @@ impl AcpxModalState {
                         "Y all",
                         "Esc tree",
                     ];
+                    if self.detail.cursor_agent().is_some() {
+                        labels.insert(0, "Enter open agent");
+                    }
                     if self.detail.cursor_on_tool() {
                         labels.insert(1, "Enter/Space expand");
                     }
@@ -3245,7 +3323,7 @@ const GRAPH_KEYS: &[(&str, &str)] = &[
     ("↑ / ↓, k / j", "Select the stage above or below"),
     ("← / →, h / l", "Select a stage beside the current one"),
     ("PgUp / PgDn", "Select a stage one page away"),
-    ("Enter", "Open the selected stage's details"),
+    ("Enter", "Open the stage's details, agents or live transcript"),
     ("M", "Live text, full screen"),
     ("r", "Replay the stage's conversation"),
     ("y", "Copy the stage's output"),
@@ -3257,7 +3335,7 @@ const GRAPH_KEYS: &[(&str, &str)] = &[
 const RUN_KEYS: &[(&str, &str)] = &[
     ("j / k / ↑ / ↓", "Move through the steps"),
     ("[ / ]", "Previous / next step"),
-    ("Enter", "Open the step; a running one shows its live text"),
+    ("Enter", "Open the step; its agents, or its live transcript while it runs"),
     ("Space, h / l", "Fold or unfold a step"),
     ("E", "Fold every step"),
     (". / !", "Go to the current step / the next failed one"),
@@ -3267,7 +3345,7 @@ const RUN_KEYS: &[(&str, &str)] = &[
     ("m", "On a running agent step: send it a message"),
     ("M / Z", "Step text, full screen"),
     ("n", "Show or hide heartbeat events"),
-    ("r", "Replay the step's conversation"),
+    ("r", "Replay the step's conversation; live while it runs"),
     ("y", "Copy the step's output"),
     ("c", "Panels and theme"),
     ("g", "Menu of the actions here"),
@@ -3279,6 +3357,8 @@ const DETAIL_KEYS: &[(&str, &str)] = &[
     ("j / k / ↑ / ↓", "Move by a line"),
     ("PgUp / PgDn", "Move by a page"),
     ("gg / G", "Top / end; at the end it follows live text"),
+    ("Enter", "On an agent: open its transcript, live while it runs"),
+    ("Click", "Pick an agent; click it again to open it"),
     ("Enter / Space", "Expand or fold a tool call"),
     ("v", "Start or end a range of lines"),
     ("y", "Copy the line or the range"),

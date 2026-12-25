@@ -3222,7 +3222,12 @@ fn route_self(canvas: &mut Canvas, p: &Placed, edge: &Edge) {
         canvas.set(x, bottom + 2, h, Cls::Edge);
     }
     canvas.set(ret_x, bottom + 2, br, Cls::Edge);
-    canvas.set(ret_x, bottom + 1, head_glyph(edge.head_to, '▲'), Cls::Edge);
+    if edge.head_to == Head::None {
+        canvas.junction(ret_x, bottom, D);
+    } else {
+        canvas.set(ret_x, bottom, head_glyph(edge.head_to, '▲'), Cls::Edge);
+    }
+    canvas.set(ret_x, bottom + 1, v, Cls::Edge);
     if let Some(label) = &edge.label {
         place_label(canvas, label, bottom + 1, p.x + p.w + 1);
     }
@@ -3301,7 +3306,9 @@ fn route_back_lr(canvas: &mut Canvas, from: &Placed, to: &Placed, edge: &Edge, l
     if edge.head_to == Head::None {
         canvas.add_bits(tx, ty + 1, D);
     } else {
-        canvas.set(tx, ty + 1, head_glyph(edge.head_to, '▲'), Cls::Edge);
+        // On the border itself: a head in the row below leaves a visible gap under the box.
+        canvas.add_bits(tx, ty + 1, U | D);
+        canvas.set(tx, ty, head_glyph(edge.head_to, '▲'), Cls::Edge);
     }
     if edge.head_from != Head::None {
         canvas.set(sx, sy, head_glyph(edge.head_from, '▲'), Cls::Edge);

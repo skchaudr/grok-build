@@ -923,6 +923,9 @@ impl AgentView {
             }
             self.suppress_rewind_arm(std::time::Instant::now());
         }
+        if self.esc_to_latest() {
+            return Some(InputOutcome::Changed);
+        }
         if to_conversation {
             return Some(InputOutcome::Action(Action::FocusScrollback));
         }

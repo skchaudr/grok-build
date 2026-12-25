@@ -312,12 +312,28 @@ close it, and a restart keeps it open.
 - `F6` — open the list, or move the keyboard back to it. In the list, close it.
 - `↑` / `↓` (`k` / `j`), `PgUp` / `PgDn`, `Home` / `End` (`g` / `G`) — move. The
   chat under the cursor loads after a short pause.
-- `Enter` — type in that chat.
+- `Enter` — type in that chat's prompt.
+- `→` / `←` (`l` / `h`) — show every session of the project, or only the newest.
+  `Enter` or a click on `12 more` / `show fewer` does the same.
 - `Esc` — return to the chat you came from.
 - Click a row to open it; the wheel scrolls the list.
 
+Each project shows its two newest sessions, and also the open chat and every
+session that is working, waits for you, or still has a subagent or command
+running. `12 more` stands for the rest.
+
+The line under `+ New Agent` counts sessions by state: **Needs you**,
+**Working**, **Ready** (open here and idle) and **Inactive** (only saved). `bg`
+before an age means that subagents or commands still run although the turn
+ended. The `▏` mark stays on the open chat while you type in it.
+
+Only a new message or work of its agent changes a session's age and place;
+looking at it does not. The footer shows the list's keys while it has the
+keyboard.
+
 Below 80 columns the list and the chat take turns: `F6` shows the list alone,
-and `Enter` opens the selected chat.
+and `Enter` opens the selected chat. From 41 columns up, the full-width list has
+**Task**, **Status** and **Updated** columns.
 
 ---
 

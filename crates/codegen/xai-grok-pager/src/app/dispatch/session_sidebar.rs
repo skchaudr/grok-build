@@ -7,6 +7,7 @@ use super::session::load::dispatch_load_session;
 use crate::app::actions::Effect;
 use crate::app::agent::AgentId;
 use crate::app::app_view::{ActiveView, AppView};
+use crate::views::agent::ActivePane;
 use crate::views::dashboard::DashboardRowId;
 use crate::views::session_sidebar::{Origin, SidebarAction};
 
@@ -45,10 +46,13 @@ pub(super) fn dispatch_toggle_session_sidebar(app: &mut AppView) -> Vec<Effect> 
 pub(super) fn dispatch_session_sidebar(app: &mut AppView, action: SidebarAction) -> Vec<Effect> {
     match action {
         SidebarAction::Load => show_selected(app),
+        // Enter or a click on "12 more" stays in the list.
+        SidebarAction::Open if app.session_sidebar.toggle_more() => vec![],
         SidebarAction::Open if app.session_sidebar.selected().is_none() => new_agent(app),
         SidebarAction::Open => {
             let mut effects = show_selected(app);
             effects.extend(release(app));
+            focus_composer(app);
             effects
         }
         SidebarAction::Back => back(app),
@@ -142,6 +146,20 @@ pub(in crate::app) fn release(app: &mut AppView) -> Vec<Effect> {
     abandon_unused_home_session(app)
 }
 
+/// What the user types next is a message to the chat they opened, whichever part of it had the keyboard last.
+fn focus_composer(app: &mut AppView) {
+    match app.active_view {
+        ActiveView::Agent(id) => {
+            if let Some(agent) = app.agents.get_mut(&id) {
+                agent.close_subagent_fullscreen();
+                agent.set_active_pane(ActivePane::Prompt, false);
+            }
+        }
+        ActiveView::Welcome => app.welcome_prompt_focused = true,
+        ActiveView::AgentDashboard => {}
+    }
+}
+
 /// Return to the chat the list was opened from.
 fn back(app: &mut AppView) -> Vec<Effect> {
     let mut effects = Vec::new();
@@ -163,6 +181,7 @@ fn new_agent(app: &mut AppView) -> Vec<Effect> {
     let keep = std::mem::replace(&mut app.current_ui.pi_keep_multi_agent, true);
     effects.extend(dispatch_new_session(app));
     app.current_ui.pi_keep_multi_agent = keep;
+    focus_composer(app);
     app.refresh_session_sidebar(true);
     effects
 }

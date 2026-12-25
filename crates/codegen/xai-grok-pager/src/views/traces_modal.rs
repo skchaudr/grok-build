@@ -45,7 +45,7 @@ mod live_list;
 mod render;
 
 pub(crate) use self::control::warning_line;
-pub(crate) use self::help::{render_help, trace_view_hints};
+pub(crate) use self::help::{hub_view_hints, render_help, trace_view_hints};
 pub use self::keys::*;
 pub use self::live_list::*;
 pub use self::render::*;

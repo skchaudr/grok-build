@@ -91,6 +91,7 @@ fn dispatch_interject_on_inner(
 
     if user_submit {
         agent.record_prompt_in_history(&text);
+        agent.scrollback.enable_follow_mode();
     }
 
     // Push a standard user prompt block locally for instant feedback ONLY when
@@ -266,6 +267,7 @@ fn dispatch_external_steer(
         return vec![];
     }
     agent.record_prompt_in_history(&text);
+    agent.scrollback.enable_follow_mode();
     let queue_id = agent.session.next_queue_id;
     agent.session.next_queue_id += 1;
     agent
@@ -325,6 +327,7 @@ fn dispatch_session_steer(
         return vec![];
     };
     agent.record_prompt_in_history(&text);
+    agent.scrollback.enable_follow_mode();
     let build = crate::prompt_images::build_content_blocks_with_workspace_report(
         text.clone(),
         images,

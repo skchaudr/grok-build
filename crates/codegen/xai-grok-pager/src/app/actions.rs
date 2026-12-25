@@ -1201,6 +1201,8 @@ pub enum Action {
     },
     /// Replay a flow step's conversation, or a whole acpx session, as a read-only transcript.
     AcpxReplay(Box<crate::views::acpx_modal::ReplayRequest>),
+    /// Follow an agent of a workflow step, or a running agent step, in the trace view.
+    HubOpenLive(Box<crate::views::acpx_modal::LiveOpen>),
     AcpxCopy {
         text: String,
     },

@@ -6,6 +6,7 @@ pub(crate) const MAX_PLAN_FILE_BYTES: usize = 256 * 1024;
 pub(crate) mod claude_feed;
 pub(crate) mod acpx_feed;
 pub(crate) mod live_feed;
+mod claude_replay;
 pub(crate) mod claude_subagents;
 // Not opened from the list yet.
 #[allow(dead_code)]
@@ -13,6 +14,7 @@ pub(crate) mod codex_feed;
 pub mod leader_bridge;
 pub mod meta;
 pub mod model_state;
+mod pi_bridge;
 pub(crate) mod pi_feed;
 pub(crate) mod skills_listing;
 pub mod spawn;

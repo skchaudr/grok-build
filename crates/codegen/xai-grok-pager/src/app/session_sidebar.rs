@@ -17,7 +17,7 @@ use crate::key;
 use crate::views::dashboard::row::{NEW_SESSION_LABEL, sanitize};
 use crate::views::dashboard::{
     DashboardRowId, Filter, Grouping, RowState, build_rows_with_roster, render::cached_home,
-    state::compact_cwd,
+    row::RowBadge, state::compact_cwd,
 };
 use crate::views::session_sidebar::{Item, LOAD_PAUSE, SessionSidebar, SidebarAction, WIDTH};
 
@@ -167,7 +167,7 @@ impl AppView {
                 .as_deref()
                 .and_then(|session| saved.get(session).copied());
             let mut name = row.label;
-            let mut changed = row.last_change_at;
+            let changed = row.last_change_at;
             if let Some(entry) = entry {
                 // Until its replay arrives, a session being loaded has no title of its own.
                 if name.starts_with(NEW_SESSION_LABEL)
@@ -176,19 +176,29 @@ impl AppView {
                 {
                     name = sanitize(title);
                 }
-                // Opening a session is not activity: an idle one keeps the age it was saved with.
-                if !matches!(row.state, RowState::Working | RowState::NeedsInput)
-                    && entry.last_change_unix_ms > 0
-                {
-                    changed = changed.min(crate::util::system_time_from_unix_ms(
-                        entry.last_change_unix_ms,
-                    ));
-                }
             }
             let age = match crate::util::format_time_ago(changed.elapsed().unwrap_or_default()) {
                 age if age == "just now" => "now".to_owned(),
                 age => age,
             };
+            // Opening a saved session reads it in, which looks like work until it is done.
+            let reading = match row.id {
+                DashboardRowId::TopLevel(id) => self.agents.get(&id).is_some_and(|agent| {
+                    agent.session.loading_replay || agent.saved_change_at.is_some()
+                }),
+                _ => false,
+            };
+            let live = matches!(row.state, RowState::Working | RowState::NeedsInput);
+            let background = !live
+                && row.badges.iter().any(|badge| {
+                    matches!(
+                        badge,
+                        RowBadge::Subagents(_)
+                            | RowBadge::Tasks(_)
+                            | RowBadge::Watchers(_)
+                            | RowBadge::Workflows(_)
+                    )
+                });
             let project = sidebar
                 .projects
                 .get(&row.cwd)
@@ -204,6 +214,8 @@ impl AppView {
                 project,
                 cwd: row.cwd,
                 conversation: entry.is_some_and(|entry| entry.origin.kind == "conversation"),
+                running: live && !reading,
+                background,
             }
         })
         .collect()
@@ -384,6 +396,16 @@ impl AppView {
                 return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
                     SidebarAction::Back,
                 )));
+            }
+            KeyCode::Right | KeyCode::Left | KeyCode::Char('l' | 'h') if plain => {
+                let unfold = matches!(key.code, KeyCode::Right | KeyCode::Char('l'));
+                let changed = self.session_sidebar.unfold(unfold);
+                self.session_sidebar.load_at = None;
+                return SidebarInput::Done(if changed {
+                    InputOutcome::Changed
+                } else {
+                    InputOutcome::Unchanged
+                });
             }
             KeyCode::Up | KeyCode::Char('k') if plain => -1,
             KeyCode::Down | KeyCode::Char('j') if plain => 1,
