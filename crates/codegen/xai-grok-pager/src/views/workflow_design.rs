@@ -214,8 +214,8 @@ impl WorkflowDraft {
              - Each `agent({ ... })` node sets an exact `allowedTools` list (use `[]` for no tools), \
              a `timeoutMs`, a focused `prompt` and an `expectedOutput`: a JSON shape, or \
              `assistantMessage()` when the visible reply is the output.\n\
-             - `model` needs `agent`, `agent` needs `allowedTools`, and a node with `agent` cannot \
-             use `assistantMessage()`.\n\
+             - `model` needs `agent`, and `agent` needs `allowedTools`. `agent: \"agy\"` cannot \
+             use `assistantMessage()`; `claude` can.\n\
              - Node prompts say what to read, what to produce, what not to touch and what to \
              report when a step fails.\n",
         );

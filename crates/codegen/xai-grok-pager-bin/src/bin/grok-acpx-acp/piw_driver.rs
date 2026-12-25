@@ -943,6 +943,21 @@ impl PiwTailer {
                     at_ms,
                 })
             }
+            // An operator's mid-step message: the user's turn in the step's conversation.
+            ActivityKind::OperatorMessage => {
+                if act.text.is_empty() {
+                    return None;
+                }
+                Some(DriverEvent::AgentUpdate {
+                    node,
+                    attempt: attempt_id.to_string(),
+                    update: serde_json::json!({
+                        "sessionUpdate": "user_message_chunk",
+                        "content": { "type": "text", "text": act.text },
+                    }),
+                    at_ms,
+                })
+            }
             ActivityKind::Status => None,
         }
     }

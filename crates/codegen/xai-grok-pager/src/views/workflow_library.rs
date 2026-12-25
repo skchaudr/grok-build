@@ -247,7 +247,8 @@ pub fn run_records(runs: &[bundle::RunSummary]) -> Vec<RunRecord> {
 
 /// Fill each entry's last result from `runs`, which must be newest first.
 /// A run matches an entry when its flow path equals the entry path, either as
-/// written or after the entry path is canonicalised. Not for render paths.
+/// written or after the entry path is canonicalised; failing that, when its workflow file has the
+/// entry's name and is not itself listed. Not for render paths.
 pub fn apply_runs(entries: &mut [Entry], runs: &[RunRecord]) {
     // Each run's flow path with links resolved, so a run started through a link matches the file
     // it points at. Each distinct path is resolved once.
@@ -276,6 +277,31 @@ pub fn apply_runs(entries: &mut [Entry], runs: &[RunRecord]) {
             .map(|(run, _)| run);
         entry.last_status = found.map(|run| run.status);
         entry.last_started_ms = found.map(|run| run.started_ms);
+    }
+    // No run by path (it ran from another worktree or checkout of the same repository): the newest
+    // run of a workflow file with the same name, unless that file is one of the listed entries.
+    let mut listed: HashSet<PathBuf> = HashSet::new();
+    for entry in entries.iter() {
+        listed.insert(entry.path.clone());
+        if let Ok(real) = std::fs::canonicalize(&entry.path) {
+            listed.insert(real);
+        }
+    }
+    for entry in entries.iter_mut().filter(|entry| entry.last_status.is_none()) {
+        let found = runs.iter().zip(&real).find(|(run, real)| {
+            let unlisted = !listed.contains(&run.flow_path)
+                && real.as_ref().is_none_or(|real| !listed.contains(real));
+            unlisted
+                && run
+                    .flow_path
+                    .file_name()
+                    .and_then(|name| workflow_file_stem(&name.to_string_lossy()).map(str::to_owned))
+                    .is_some_and(|stem| stem == entry.name)
+        });
+        if let Some((run, _)) = found {
+            entry.last_status = Some(run.status);
+            entry.last_started_ms = Some(run.started_ms);
+        }
     }
 }
 

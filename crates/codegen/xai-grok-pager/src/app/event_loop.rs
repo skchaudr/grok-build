@@ -1206,6 +1206,12 @@ pub(crate) async fn run(
     // opens it on the first agent view. Esc stays on it while the chat is empty; `t` goes to the chat, F5 and `/acpx flows` return.
     // Other agents keep the welcome screen.
     let mut acpx_home_pending = app.agent_info.as_ref().is_some_and(|info| info.name == ACPX_AGENT_NAME);
+    // Until Home opens, Welcome draws blank instead of the hosted agent's chat welcome (login screens still show).
+    crate::app::set_acpx_boot_hold(
+        acpx_home_pending
+            && matches!(materialized, MaterializedStartup::NewAuto)
+            && args.initial_prompt().is_none(),
+    );
     app.external_agent_label = args
         .effective_agent_cmd()
         .as_deref()
@@ -2144,6 +2150,23 @@ pub(crate) async fn run(
     acpx_home_pending &= matches!(materialized, MaterializedStartup::NewAuto)
         && args.initial_prompt().is_none()
         && !standalone_traces;
+    if !acpx_home_pending {
+        crate::app::set_acpx_boot_hold(false);
+    }
+    // Reopened by a `grok acpx` draft hand-off: the draft waits in the composer, unsent.
+    if let Some(draft) = crate::app::agent_relaunch::take_startup_draft() {
+        match app.active_view {
+            ActiveView::Agent(id) => {
+                if let Some(agent) = app.agents.get_mut(&id) {
+                    agent.prompt.set_text(&draft);
+                }
+            }
+            _ => {
+                app.welcome_prompt.set_text(&draft);
+                app.welcome_prompt_focused = true;
+            }
+        }
+    }
     if acpx_home_pending
         && matches!(app.active_view, ActiveView::Welcome)
         && !minimal_will_open_session(&term_state, &app)
@@ -2162,6 +2185,7 @@ pub(crate) async fn run(
             && let Some(agent) = app.agents.get_mut(&id)
         {
             acpx_home_pending = false;
+            crate::app::set_acpx_boot_hold(false);
             if agent.active_modal.is_none() {
                 let cwd = std::path::PathBuf::from(&agent.session.cwd);
                 let mut state = crate::views::workflow_workbench::WorkbenchState::open(cwd);
@@ -3507,7 +3531,8 @@ fn finish_run_with_stall_flush(
 /// Summaries are fullscreen-only and always read the root agent.
 fn finish_run(app: &mut AppView) -> RunResult {
     app.abandon_startup();
-    let exit_info = app.active_agent().and_then(|agent| {
+    // An acpx session is a flow command parser with nothing to resume; real chat agents keep the hint.
+    let exit_info = app.active_agent().filter(|agent| !app.agent_hosts_acpx(agent.session.id)).and_then(|agent| {
         let sid = agent.session.session_id.as_ref()?;
         let summary = if app.screen_mode.is_fullscreen() {
             use crate::views::session_title;

@@ -39,6 +39,8 @@ pub enum ActivityKind {
     Thought,
     Tool,
     Status,
+    /// One complete message an operator sent the running step (`step.message`).
+    OperatorMessage,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +89,7 @@ impl StepActivity {
             "thought" => ActivityKind::Thought,
             "tool" => ActivityKind::Tool,
             "status" => ActivityKind::Status,
+            "operator_message" => ActivityKind::OperatorMessage,
             _ => return None,
         };
         let text = obj.get("text").and_then(Value::as_str)?.to_string();
@@ -95,7 +98,10 @@ impl StepActivity {
                 let tool_obj = obj.get("tool")?.as_object()?;
                 Some(parse_tool_activity(tool_obj)?)
             }
-            ActivityKind::Text | ActivityKind::Thought | ActivityKind::Status => {
+            ActivityKind::Text
+            | ActivityKind::Thought
+            | ActivityKind::Status
+            | ActivityKind::OperatorMessage => {
                 if obj.get("tool").is_some_and(|v| !v.is_null()) {
                     return None;
                 }
@@ -721,6 +727,15 @@ impl PiwClient {
             }
         }
         request_id
+    }
+
+    /// `step.message`: hand an operator message to the run's live agent step; returns the requestId.
+    /// `queue` false interrupts the agent's current turn (the server default); true delivers it after
+    /// the turn ends. Not durable: the server records nothing, so a lost response must not be re-sent
+    /// (it would deliver the message twice).
+    pub fn send_step_message(&self, run_id: &str, text: &str, queue: bool) -> String {
+        let mode = if queue { "queue" } else { "interrupt" };
+        self.send("step.message", Some(run_id), None, json!({ "text": text, "mode": mode }))
     }
 
     /// The response to a request, once; None while it has not arrived. A request that was on the

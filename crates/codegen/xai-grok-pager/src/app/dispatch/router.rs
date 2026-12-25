@@ -1895,19 +1895,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             });
             vec![]
         }
-        Action::WorkbenchDraft { text } => {
-            with_active_agent(app, |agent| {
-                // Never replace what the operator already typed: the draft goes below it.
-                let existing = agent.prompt.text().trim_end().to_string();
-                if existing.is_empty() {
-                    agent.prompt.set_text(&text);
-                } else {
-                    agent.prompt.set_text(&format!("{existing}\n\n{text}"));
-                }
-                agent.set_active_pane(crate::app::agent_view::AgentPane::Prompt, true);
-            });
-            vec![]
-        }
+        Action::WorkbenchDraft { text } => dispatch_workbench_draft(app, text),
         Action::AcpxRun { flow_file, input_json } => {
             super::acpx_run::start(app, flow_file, input_json);
             vec![]
@@ -2268,6 +2256,73 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
     app.reconcile_foreign_resume_launch();
     sync_sleep_inhibitor(app);
     effects
+}
+/// `N` / `e` on the workflows hub: the draft goes into a coding agent's composer. Nothing is sent.
+/// `grok-acpx-acp` is a flow command parser, so in acpx the draft goes to a new Claude session on the
+/// leader's `claude` choice, or (one agent per window) the window reopens on Claude with it. With no
+/// Claude to be found the hub stays open and the draft is copied.
+fn dispatch_workbench_draft(app: &mut AppView, text: String) -> Vec<Effect> {
+    let ActiveView::Agent(id) = app.active_view else {
+        return vec![];
+    };
+    if !app.agent_hosts_acpx(id) {
+        close_workbench(app, id);
+        if let Some(agent) = app.agents.get_mut(&id) {
+            fill_draft(agent, &text);
+        }
+        return vec![];
+    }
+    // Only a leader honours a choice's command; without one a new session would be acpx again.
+    let claude = app
+        .leader_mode
+        .then(|| app.machine_picker.as_ref().and_then(|picker| picker.claude_choice().cloned()))
+        .flatten();
+    if let Some(choice) = claude {
+        close_workbench(app, id);
+        app.pending_session_agent = Some(choice);
+        let (new_id, effects) =
+            super::session::lifecycle::dispatch_new_session_inner_with_id(app, None, false);
+        if let Some(agent) = app.agents.get_mut(&new_id) {
+            fill_draft(agent, &text);
+        }
+        return effects;
+    }
+    // One agent per window: quit and reopen this window on Claude, the draft in its composer.
+    if let Some(agent_cmd) = crate::app::agent_relaunch::claude_agent_cmd() {
+        close_workbench(app, id);
+        crate::app::agent_relaunch::request(crate::app::agent_relaunch::AgentRelaunch {
+            agent_cmd,
+            draft: text,
+        });
+        return confirmed_quit(app);
+    }
+    let delivery = crate::clipboard::copy_text_or_file(&text);
+    if let Some(agent) = app.agents.get_mut(&id)
+        && let Some(crate::views::modal::ActiveModal::Workbench { state }) = agent.active_modal.as_mut()
+    {
+        let copied = delivery.toast_message();
+        let tail = if delivery.success() { " · paste it into a coding agent" } else { "" };
+        state.set_notice(format!("No Claude agent found on PATH · {copied}{tail}"));
+    }
+    vec![]
+}
+fn close_workbench(app: &mut AppView, id: crate::app::agent::AgentId) {
+    if let Some(agent) = app.agents.get_mut(&id)
+        && let Some(crate::views::modal::ActiveModal::Workbench { state }) = agent.active_modal.as_mut()
+    {
+        state.release();
+        agent.active_modal = None;
+    }
+}
+/// Never replace what the operator already typed: the draft goes below it.
+fn fill_draft(agent: &mut crate::app::agent_view::AgentView, text: &str) {
+    let existing = agent.prompt.text().trim_end().to_string();
+    if existing.is_empty() {
+        agent.prompt.set_text(text);
+    } else {
+        agent.prompt.set_text(&format!("{existing}\n\n{text}"));
+    }
+    agent.set_active_pane(crate::app::agent_view::AgentPane::Prompt, true);
 }
 /// Show the image notices queued so far as one message on the visible surface; true when a surface
 /// changed. The command that queued them may have navigated away (`/home`, `/new`), so the

@@ -1824,6 +1824,8 @@ enum ConvItem {
     Thought(String),
     ToolCall(ConvTool),
     Message(String),
+    /// A message the operator sent the running step (`m` on the Run screen): a `user_message_chunk`.
+    Operator(String),
 }
 
 /// Title acpx stamps on every `tool_call_update` the agent sent without one (acpx `runtime.js`); it is never a real name.
@@ -2091,6 +2093,7 @@ fn append_conversation(
             ConvItem::Thought(_) => 2,
             ConvItem::ToolCall { .. } => 3,
             ConvItem::Message(_) => 4,
+            ConvItem::Operator(_) => 5,
         };
         if let Some(prev) = prev_kind {
             if prev != kind_tag {
@@ -2144,6 +2147,19 @@ fn append_conversation(
                     width,
                     Style::default().fg(theme.text_primary),
                 );
+            }
+            // Set apart from the agent's text: a labelled first row, then the message in the accent colour.
+            ConvItem::Operator(text) => {
+                let body_w = width.saturating_sub(2).max(1);
+                let label = Style::default().fg(theme.accent_user).add_modifier(Modifier::BOLD);
+                let body = Style::default().fg(theme.accent_user);
+                out.push(Line::from(Span::styled("❯ your message", label)));
+                for line in wrap(&text, body_w) {
+                    out.push(Line::from(vec![
+                        Span::styled("│ ", Style::default().fg(theme.accent_user)),
+                        Span::styled(line, body),
+                    ]));
+                }
             }
         }
     }
@@ -2404,6 +2420,16 @@ fn parse_conversation_items(
                         } else {
                             items.push(ConvItem::Message(text.to_string()));
                         }
+                    }
+                }
+                "user_message_chunk" => {
+                    if let Some(text) = update
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                    {
+                        items.push(ConvItem::Operator(text.to_string()));
                     }
                 }
                 "tool_call" | "tool_call_update" => {

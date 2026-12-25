@@ -275,6 +275,23 @@ impl RunViewState {
         )
     }
 
+    /// The selected step's node when it is an agent step running now: what `m` messages.
+    pub fn running_agent_node(&self) -> Option<String> {
+        let id = match self.detail_target() {
+            DetailTarget::Node(id) => id,
+            DetailTarget::Step(idx) => self.run.steps.get(idx)?.node_id.clone(),
+            DetailTarget::Run => self.run.summary.current_node.clone()?,
+        };
+        let is_agent = self
+            .run
+            .flow
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .is_some_and(|node| node.kind == NodeKind::Acp);
+        (is_agent && self.run.node_state(&id) == NodeState::Running).then_some(id)
+    }
+
     pub fn set_answered(&mut self, choice: Option<String>) {
         // A confirm prompt opened before the answer arrived must not stay live.
         if choice.is_some() {
@@ -470,7 +487,8 @@ impl RunViewState {
         let mut items = vec![
             MenuItem::action("Open this step", KeyCode::Enter),
             MenuItem::action("Live text, full screen", ch('M')),
-            MenuItem::action("Graph, full screen", ch('m')),
+            // `z`, not `m`: on a running agent step `m` messages it.
+            MenuItem::action("Graph, full screen", ch('z')),
             MenuItem::toggle("Heartbeat events", ch('n'), self.show_noise),
         ];
         // `.`, `!` and F5 only move the cursor, so they are keys and not menu rows.

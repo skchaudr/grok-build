@@ -39,13 +39,10 @@ const SESSION: &str = "work";
 const CALL_LIMIT_STEP: u32 = 5;
 const CALL_LIMIT_MAX: u32 = 100;
 
-/// The settings popup is at least this wide and this tall; it grows to hold a step's tools.
+/// The settings popup is at least this wide; it is as tall as its rows and notes.
 const POPUP_W: u16 = 44;
-const POPUP_H: u16 = 12;
 /// The least width of the names in the settings popup, with the gap after them.
 const LABEL_W: u16 = 13;
-/// Rows kept under the settings for what the selected one says about itself.
-const POPUP_NOTE_ROWS: usize = 3;
 /// The most rows a note takes; a longer one ends in an ellipsis.
 const POPUP_NOTE_MAX: usize = 8;
 
@@ -1403,14 +1400,16 @@ fn render_popup(buf: &mut Buffer, area: Rect, p: &Popup, step: &Step, theme: &Th
     } else {
         popup_notes(p, step, rows[cursor], text_w, theme)
     };
-    // The top border, the rows, a gap, what is said about the selected row, the bottom border.
-    let note_h = notes.len().max(POPUP_NOTE_ROWS);
-    let wanted_h = u16::try_from(rows.len() + note_h + 3).unwrap_or(u16::MAX);
-    let h = wanted_h.max(POPUP_H).min(area.height);
+    // The top border, the rows, then (only when there is one) a gap and what is said about the
+    // selected row, the bottom border: the popup is as tall as what it holds.
+    let gap_for = |note_h: usize| usize::from(note_h > 0 && !rows.is_empty());
+    let wanted_h = u16::try_from(rows.len() + notes.len() + gap_for(notes.len()) + 2).unwrap_or(u16::MAX);
+    let h = wanted_h.min(area.height);
     let inside = usize::from(h - 2);
     // In a short window the notes give way before the rows do.
-    let note_h = note_h.min(inside.saturating_sub(2));
-    let visible = (inside - note_h - 1).min(rows.len());
+    let note_h = if rows.is_empty() { notes.len().min(inside) } else { notes.len().min(inside.saturating_sub(2)) };
+    let gap = gap_for(note_h);
+    let visible = (inside - note_h - gap).min(rows.len());
 
     let px = area.x + (area.width - w) / 2;
     let py = area.y + (area.height - h) / 2;
@@ -1480,7 +1479,7 @@ fn render_popup(buf: &mut Buffer, area: Rect, p: &Popup, step: &Step, theme: &Th
             put(buf, at, py + h - 1, more_w, &more, Style::default().fg(theme.gray));
         }
     }
-    let notes_y = py + 1 + visible as u16 + 1;
+    let notes_y = py + 1 + (visible + gap) as u16;
     for (offset, (text, style)) in notes.iter().take(note_h).enumerate() {
         put(buf, px + 2, notes_y + offset as u16, w - 4, text, *style);
     }

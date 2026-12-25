@@ -161,6 +161,17 @@ pub struct AcpxModalState {
     acpx_sessions: Vec<SessionSummary>,
     /// The agent sessions of each run, by run id, with the `updated_ms` they were read at.
     run_sessions: HashMap<String, (i64, RunSessions)>,
+    /// `m` on the Run screen: the prompt bar for a message to the running agent step. It owns every key.
+    step_message: Option<StepMessageBar>,
+    /// The `step.message` request on the wire: (requestId, step), polled for the server's answer.
+    step_message_sent: Option<(String, String)>,
+}
+
+/// The one-row prompt bar of `m`: the run and step it talks to, and the text typed so far.
+struct StepMessageBar {
+    run_id: String,
+    node_id: String,
+    text: String,
 }
 
 impl AcpxModalState {
@@ -233,6 +244,8 @@ impl AcpxModalState {
             help_scroll: 0,
             acpx_sessions: Vec::new(),
             run_sessions: HashMap::new(),
+            step_message: None,
+            step_message_sent: None,
         };
         state.rescan_runs();
         state.rescan_sessions();
@@ -374,6 +387,7 @@ impl AcpxModalState {
             // run itself shows nothing new.
             Mode::Run | Mode::Step => {
                 !self.answerers.is_empty()
+                    || self.step_message_sent.is_some()
                     || self.decision.is_some()
                     || self.decision_answer.is_some()
                     || self
@@ -385,7 +399,7 @@ impl AcpxModalState {
     }
 
     pub fn poll(&mut self) -> bool {
-        let answerers_changed = self.poll_answerers() | self.poll_decision();
+        let answerers_changed = self.poll_answerers() | self.poll_decision() | self.poll_step_message();
         match self.mode {
             Mode::Ledger => {
                 let runs_changed = self.rescan_runs();
@@ -411,6 +425,7 @@ impl AcpxModalState {
     pub fn wants_esc(&self) -> bool {
         self.help_open
             || self.menu.is_some()
+            || self.step_message.is_some()
             || self.decision.is_some()
             || self.mode != Mode::Ledger
             || !self.ledger.lines_esc_closes()
@@ -438,6 +453,10 @@ impl AcpxModalState {
         let had_notice = self.notice.take().is_some();
         if key.kind != KeyEventKind::Release && key.code != KeyCode::Char('g') {
             self.two_g = TwoG::default();
+        }
+        // The `m` prompt bar is open and takes every key.
+        if self.step_message.is_some() {
+            return self.step_message_key(key);
         }
         // The panels popup is open and takes every key.
         if self.mode == Mode::Run && self.panels.popup_open() {
@@ -545,6 +564,9 @@ impl AcpxModalState {
                     return None;
                 }
                 let mut items = rv.menu_items();
+                if self.step_message_target().is_some() {
+                    items.insert(0, MenuItem::action("Message the running agent", ch('m')));
+                }
                 if self.open_run_decision_gate().is_some() {
                     items.insert(0, MenuItem::action("Answer the question", ch('d')));
                 }
@@ -574,6 +596,11 @@ impl AcpxModalState {
 
     /// Pasted text. Only an open reply editor takes it; nothing else in the modal reads paste.
     pub fn handle_paste(&mut self, text: &str) -> AcpxOutcome {
+        // The `m` prompt bar is one row: pasted lines join with spaces.
+        if let Some(bar) = self.step_message.as_mut() {
+            bar.text.push_str(&text.split(['\r', '\n']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));
+            return AcpxOutcome::Changed;
+        }
         let Some(flow) = self.decision.as_mut() else {
             return AcpxOutcome::Unchanged;
         };
@@ -1019,6 +1046,84 @@ impl AcpxModalState {
         true
     }
 
+    /// The run and step `m` would message: a live workflow-server run whose selected step is an
+    /// agent step running now. None for acpx's own runs, which take no messages.
+    fn step_message_target(&self) -> Option<(String, String)> {
+        let rv = self.run_view.as_ref()?;
+        if self.mode != Mode::Run || rv.captures_keys() || rv.graph_zoomed() {
+            return None;
+        }
+        let run = rv.run();
+        if !run.summary.status.is_live() {
+            return None;
+        }
+        let node_id = rv.running_agent_node()?;
+        let m = runtime::mirror()?;
+        if !mirror::is_mirror_dir(m.root(), &run.summary.dir) {
+            return None;
+        }
+        Some((mirror::run_id_of_folder(&run.summary.dir)?, node_id))
+    }
+
+    /// Keys while the `m` prompt bar is open: typed text, Backspace, Enter sends, Esc cancels.
+    fn step_message_key(&mut self, key: &KeyEvent) -> AcpxOutcome {
+        if key.kind == KeyEventKind::Release {
+            return AcpxOutcome::Unchanged;
+        }
+        let Some(bar) = self.step_message.as_mut() else {
+            return AcpxOutcome::Unchanged;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.step_message = None;
+            }
+            KeyCode::Enter => {
+                let text = bar.text.trim().to_string();
+                if text.is_empty() {
+                    return AcpxOutcome::Unchanged;
+                }
+                let Some(bar) = self.step_message.take() else {
+                    return AcpxOutcome::Unchanged;
+                };
+                let Some(m) = runtime::mirror() else {
+                    self.set_notice("message not sent: the workflow server is not connected".to_string());
+                    return AcpxOutcome::Changed;
+                };
+                // Sent once: the server keeps no record, so a repeat would deliver it twice.
+                let request = m.client().send_step_message(&bar.run_id, &text, false);
+                self.step_message_sent = Some((request, bar.node_id.clone()));
+                self.notice = Some(ModalNotice { text: format!("message sent to {}", bar.node_id), warning: false });
+            }
+            KeyCode::Backspace => {
+                bar.text.pop();
+            }
+            KeyCode::Char(ch) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                bar.text.push(ch);
+            }
+            _ => return AcpxOutcome::Unchanged,
+        }
+        AcpxOutcome::Changed
+    }
+
+    /// The server's answer to the message sent from the bar; true when it arrived.
+    fn poll_step_message(&mut self) -> bool {
+        let Some((request, node)) = self.step_message_sent.as_ref() else {
+            return false;
+        };
+        let Some(m) = runtime::mirror() else {
+            return false;
+        };
+        let Some(response) = m.client().take_response(request) else {
+            return false;
+        };
+        self.notice = Some(match response.error_text() {
+            None => ModalNotice { text: format!("{node} has your message"), warning: false },
+            Some(error) => ModalNotice::warning(format!("message to {node} not delivered: {error}")),
+        });
+        self.step_message_sent = None;
+        true
+    }
+
     /// Drive every in-flight gate answer one step on the tick. True when one
     /// finished or made progress worth showing.
     fn poll_answerers(&mut self) -> bool {
@@ -1263,6 +1368,15 @@ impl AcpxModalState {
         }
         if let Some(outcome) = self.run_panel_key(key) {
             return outcome;
+        }
+        // `m` on a running agent step: the prompt bar for a message to it. Elsewhere `m` is the graph, as `z` is.
+        if key.code == KeyCode::Char('m')
+            && key.modifiers.is_empty()
+            && key.kind != KeyEventKind::Release
+            && let Some((run_id, node_id)) = self.step_message_target()
+        {
+            self.step_message = Some(StepMessageBar { run_id, node_id, text: String::new() });
+            return AcpxOutcome::Changed;
         }
         if self.in_hub
             && key.code == KeyCode::Char('a')
@@ -1606,6 +1720,10 @@ impl AcpxModalState {
         if self.mode == Mode::Run && self.panels.popup_open() {
             return vec!["Space change", "Esc close"];
         }
+        if self.step_message.is_some() {
+            return vec!["Enter send", "Esc cancel"];
+        }
+        let can_message = self.step_message_target().is_some();
         let mut labels = match self.mode {
             Mode::Ledger => self.ledger.lines_shortcuts(),
             Mode::Run => {
@@ -1625,6 +1743,9 @@ impl AcpxModalState {
                     if self.detail.cursor_on_tool() {
                         labels.insert(1, "Enter/Space expand");
                     }
+                    if can_message {
+                        labels.insert(0, "m message");
+                    }
                     labels
                 } else {
                     let mut labels = self.run_view.as_ref().map_or_else(Vec::new, |rv| rv.shortcuts());
@@ -1633,6 +1754,9 @@ impl AcpxModalState {
                     }
                     if !captures && self.open_run_decision_gate().is_some() {
                         labels.insert(1, "d question");
+                    }
+                    if can_message {
+                        labels.insert(1, "m message");
                     }
                     labels
                 }
@@ -1852,9 +1976,46 @@ pub fn render_acpx_modal(
         state.panels.render_popup(buf, content, &theme);
     }
 
-    if let Some(notice) = state.notice.as_ref() {
+    if let Some(bar) = state.step_message.as_ref() {
+        render_step_message_bar(buf, content, bar, &theme);
+    } else if let Some(notice) = state.notice.as_ref() {
         render_notice_row(buf, content, notice, &theme);
     }
+}
+
+/// The `m` prompt bar on the content's last row: `message <step> ❯ text▏` with its keys at the right.
+fn render_step_message_bar(buf: &mut Buffer, content: Rect, bar: &StepMessageBar, theme: &Theme) {
+    if content.height == 0 || content.width == 0 {
+        return;
+    }
+    let y = content.y + content.height - 1;
+    let width = content.width as usize;
+    let base = Style::default().fg(theme.text_primary).bg(theme.bg_dark);
+    buf.set_stringn(content.x, y, " ".repeat(width), width, base);
+    let label = format!("message {} ❯ ", bar.node_id);
+    let keys = "  Enter send · Esc cancel";
+    let room = width.saturating_sub(label.width() + keys.width() + 1);
+    // The end of a long message stays in view, where the cursor is.
+    let shown: String = {
+        let mut tail: Vec<char> = Vec::new();
+        let mut used = 0;
+        for ch in bar.text.chars().rev() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > room {
+                break;
+            }
+            used += w;
+            tail.push(ch);
+        }
+        tail.into_iter().rev().collect()
+    };
+    let line = Line::from(vec![
+        Span::styled(label, base.fg(theme.accent_user).add_modifier(Modifier::BOLD)),
+        Span::styled(shown, base),
+        Span::styled("▏", base.fg(theme.accent_user)),
+        Span::styled(keys, base.fg(theme.gray)),
+    ]);
+    buf.set_line(content.x, y, &line, content.width);
 }
 
 fn render_notice_row(buf: &mut Buffer, content: Rect, notice: &ModalNotice, theme: &Theme) {
@@ -3102,7 +3263,8 @@ const RUN_KEYS: &[(&str, &str)] = &[
     (". / !", "Go to the current step / the next failed one"),
     ("Tab", "Step text: move by line and copy"),
     ("J / K, D / U", "Scroll the step text by rows / by a page"),
-    ("m / z", "Graph, full screen"),
+    ("z (m)", "Graph, full screen"),
+    ("m", "On a running agent step: send it a message"),
     ("M / Z", "Step text, full screen"),
     ("n", "Show or hide heartbeat events"),
     ("r", "Replay the step's conversation"),

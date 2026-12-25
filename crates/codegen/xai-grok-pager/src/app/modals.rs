@@ -6055,14 +6055,9 @@ fn workbench_outcome(
             *active_modal = None;
             InputOutcome::Action(Action::AcpxRun { flow_file, input_json: Some(input_json) })
         }
-        // The composer sits behind the modal: close it, then fill the draft. Nothing is sent.
-        WorkbenchOutcome::Draft(text) => {
-            if let Some(ActiveModal::Workbench { state }) = active_modal.as_mut() {
-                state.release();
-            }
-            *active_modal = None;
-            InputOutcome::Action(Action::WorkbenchDraft { text })
-        }
+        // The dispatch closes the workbench once a coding agent's composer holds the draft. Nothing is sent.
+        // In `grok acpx` with no coding agent to hand it to, the workbench stays open.
+        WorkbenchOutcome::Draft(text) => InputOutcome::Action(Action::WorkbenchDraft { text }),
         WorkbenchOutcome::Replay(request) => InputOutcome::Action(Action::AcpxReplay(Box::new(request))),
         WorkbenchOutcome::Copy(text) => InputOutcome::Action(Action::AcpxCopy { text }),
         // The popup stays open. The theme holds for the session; the config file is not written.

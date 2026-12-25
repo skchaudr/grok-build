@@ -413,6 +413,28 @@ fn write_run_at(
                     new_session_lines.push(serde_json::to_string(&line)?);
                 }
             }
+            // What the operator sent the running step (`m` on the Run screen): the user's turn in the
+            // step's conversation, so it renders as a prompt between the agent's replies.
+            ActivityKind::OperatorMessage => {
+                if !act.text.is_empty() {
+                    let seq = next_session_seq(&mut meta, &act.attempt_id);
+                    let line = json!({
+                        "seq": seq,
+                        "at": act.at,
+                        "direction": "inbound",
+                        "message": {
+                            "method": "session/update",
+                            "params": {
+                                "update": {
+                                    "sessionUpdate": "user_message_chunk",
+                                    "content": { "type": "text", "text": act.text }
+                                }
+                            }
+                        }
+                    });
+                    new_session_lines.push(serde_json::to_string(&line)?);
+                }
+            }
             ActivityKind::Status => {}
         }
     }

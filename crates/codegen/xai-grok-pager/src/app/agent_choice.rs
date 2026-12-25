@@ -73,6 +73,14 @@ impl MachinePicker {
         self.choices.iter().find(|choice| choice.name == name)
     }
 
+    /// The first choice that runs Claude (`claude-agent-acp` and its wrappers), by command label.
+    pub fn claude_choice(&self) -> Option<&AgentChoice> {
+        use crate::slash::external_common::{agent_label_from_cmd, is_claude_label};
+        self.choices
+            .iter()
+            .find(|choice| is_claude_label(agent_label_from_cmd(&choice.cmd).as_deref()) || choice.name == "claude")
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.choices.iter().map(|choice| choice.name.as_str())
     }

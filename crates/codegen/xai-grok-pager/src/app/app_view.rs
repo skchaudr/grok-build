@@ -1489,6 +1489,21 @@ impl AppView {
     pub fn is_zdr_blocked(&self) -> bool {
         self.is_zdr && !self.zdr_access_enabled
     }
+    /// The agent is `grok-acpx-acp`: a command parser for flows, not a coding agent that can take a draft.
+    /// A leader-picked choice labels its agent; a single `--agent-cmd` launch labels the app.
+    pub(crate) fn agent_hosts_acpx(&self, id: AgentId) -> bool {
+        use crate::slash::external_common::{is_claude_label, is_pi_label};
+        let label = self
+            .agents
+            .get(&id)
+            .and_then(|agent| agent.agent_label.as_deref())
+            .or(self.external_agent_label.as_deref());
+        match label {
+            Some(label) if label.ends_with("acpx") => true,
+            Some(label) if is_claude_label(Some(label)) || is_pi_label(Some(label)) => false,
+            _ => crate::appearance::cache::load_acpx_mode(),
+        }
+    }
     /// User is not gated (no gate from remote settings or subscription fallback).
     pub fn has_access(&self) -> bool {
         self.gate.is_none()
@@ -4062,6 +4077,23 @@ impl AppView {
                     .dashboard
                     .as_ref()
                     .is_some_and(|d| d.attached_agent == Some(id));
+                // `grok acpx`: the chat behind Home is only a command parser. Esc on it while it is empty
+                // goes back to the hub instead of leaving the operator at a bare `❯` prompt.
+                if !overlay_active
+                    && let Event::Key(key) = ev
+                    && key.kind == KeyEventKind::Press
+                    && key.code == KeyCode::Esc
+                    && key.modifiers.is_empty()
+                    && self.agent_hosts_acpx(id)
+                    && self.agents.get(&id).is_some_and(|agent| {
+                        agent.active_modal.is_none()
+                            && agent.active_subagent.is_none()
+                            && agent.scrollback.is_empty()
+                            && agent.prompt.text().is_empty()
+                    })
+                {
+                    return InputOutcome::Action(Action::OpenWorkbench { run: None });
+                }
                 if !overlay_active
                     && let Event::Key(key) = ev
                     && key.kind != KeyEventKind::Release
@@ -6102,6 +6134,8 @@ impl AppView {
         let esc_owned_before_agent = self.esc_owned_before_agent();
         let zdr_blocked_for_draw = self.is_zdr_blocked();
         let has_access = self.has_access();
+        // `grok acpx` boots onto Home: no chat welcome on the frames before it opens.
+        let acpx_boot_blank = crate::app::acpx_boot_hold() && self.ready_for_startup_typeahead();
         let privacy_banner = self.privacy_banner_should_show();
         let voice_available = self.voice_available();
         let voice_on_surface = self.voice_target_on_active_surface();
@@ -6201,6 +6235,7 @@ impl AppView {
                     };
                 if view_area.height > 0 {
                     match *active_view {
+                        ActiveView::Welcome if acpx_boot_blank => {}
                         ActiveView::Welcome => {
                             let mut flags_vec: Vec<crate::views::prompt_widget::PromptFlag<'_>> =
                                 Vec::new();

@@ -75,6 +75,7 @@ mod mouse;
 pub(crate) mod open_in_editor;
 mod queue_edit;
 mod reader_thread;
+pub(crate) mod agent_relaunch;
 pub(crate) mod screen_mode_relaunch;
 mod session_load_barrier;
 mod startup_failure;
@@ -215,6 +216,15 @@ pub(crate) fn set_external_agent_active(on: bool) {
 #[cfg(test)]
 pub(crate) fn set_external_agent_active(on: bool) {
     EXTERNAL_AGENT_ACTIVE_TEST.set(on);
+}
+/// `grok acpx` is booting straight onto Home: the Welcome surface draws blank until the workbench opens,
+/// so frame 0 never flashes the hosted agent's chat welcome. Set and cleared by the event loop.
+static ACPX_BOOT_HOLD: AtomicBool = AtomicBool::new(false);
+pub(crate) fn acpx_boot_hold() -> bool {
+    ACPX_BOOT_HOLD.load(Ordering::Acquire)
+}
+pub(crate) fn set_acpx_boot_hold(on: bool) {
+    ACPX_BOOT_HOLD.store(on, Ordering::Release);
 }
 /// Test-only override for [`minimal_mode_active`] (unit tests exercising minimal-gated input paths without a terminal).
 /// Save/restore around use: this is process-global state.
@@ -1746,6 +1756,16 @@ pub async fn run(
             }
             // One read: both quit hints share it, and tests pass the value in directly.
             let resume_cmd = std::env::var(GROK_RESUME_CMD_ENV).ok();
+            // `grok acpx` handed a draft to Claude: become the pager on Claude, same folder.
+            if let Some(handoff) = agent_relaunch::take() {
+                if let Err(e) = agent_relaunch::exec(&handoff) {
+                    tracing::error!(error = %e, "claude hand-off relaunch failed");
+                    if terminal_reading {
+                        let _ = writeln!(io::stderr(), "{e}\nThe draft:\n{}", handoff.draft);
+                    }
+                }
+                return Ok(false);
+            }
             if let Some(relaunch) = run_result.relaunch.as_ref() {
                 if let Err(e) = screen_mode_relaunch::exec_screen_mode_relaunch(
                     &relaunch.session_id,

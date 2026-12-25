@@ -2933,8 +2933,7 @@ impl WorkbenchState {
     }
 
     /// Every workflow file, never-run ones included, with the repository it is in. The selected
-    /// row has the selection background only while this list is in focus; otherwise it keeps
-    /// its marker alone.
+    /// row has the `▸` marker and the selection background only while this list is in focus.
     fn render_library_panel(
         &mut self,
         buf: &mut Buffer,
@@ -2992,9 +2991,10 @@ impl WorkbenchState {
             .take(rows)
         {
             let is_selected = selected == Some(index);
-            let marker = if is_selected { "▸" } else { " " };
-            let row = format!(" {marker} {:<name_w$}", truncate_str(&entry.name, name_w));
             let lit = is_selected && focused;
+            // Only the list in focus shows where the arrows act, as the run lists do.
+            let marker = if lit { "▸" } else { " " };
+            let row = format!(" {marker} {:<name_w$}", truncate_str(&entry.name, name_w));
             let mut style = text;
             if lit {
                 style = style.bg(theme.bg_highlight).add_modifier(Modifier::BOLD);
@@ -3971,9 +3971,10 @@ mod tests {
         assert_eq!(state.focus, PANEL_LIVE);
         assert!(!lit_row(&mut state, "alpha"));
         assert!(lit_row(&mut state, "hub-tui"));
-        // The library row keeps its marker.
+        // Only the focused list draws the marker.
         let text = screen(&mut state);
-        assert!(text.contains("▸ alpha"), "{text}");
+        assert!(!text.contains("▸ alpha"), "{text}");
+        assert_eq!(text.matches('▸').count(), 1, "{text}");
     }
 
     #[test]
