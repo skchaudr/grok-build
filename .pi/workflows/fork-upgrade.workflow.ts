@@ -1,5 +1,6 @@
-// Bring the Grok fork up to native Grok and Codex: themes and glass, line-by-line chat, session sidebar, subagent chat. Four Opus agents write at once in this checkout.
+// Bring the Grok fork up to native Grok and Codex. Each round compares them on screen, then several Opus agents write at once in this checkout. Round 2: live agents inside the hub, the rough edges from round 1, and what the comparison finds.
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -9,15 +10,17 @@ import {
   defineWorkflow,
   idempotentEffect,
   manualEffect,
+  type WorkflowActionContext,
   type WorkflowNodeContext,
 } from "@osolmaz/pi-workflows";
 
 /**
  *   prefetch        clean tree, latest main, one Gortex briefing per slice
- *   write           four Opus agents edit this checkout at the same time; none of them compiles
- *   join            one Opus makes the four parts compile and work together
+ *   compare         Opus uses native Grok, Codex and the installed fork side by side and lists what the fork lacks
+ *   write           one Opus agent per slice, all editing this checkout at the same time; none of them compiles
+ *   join            one Opus makes the parts compile and work together
  *   build_and_fuzz  one release build (only a failed build goes back to join), then 25s of Bombadil as notes
- *   review          fresh Opus uses the built program beside native Grok and Codex; one round of fixes at most
+ *   review          fresh Opus uses the built program; one round of fixes at most
  *   land, install   push main, install on both Macs
  *
  * The pager's test suite is never compiled or run here.
@@ -29,65 +32,51 @@ type Ctx = WorkflowNodeContext;
 const DATA = path.join(homedir(), ".pi/agent/workflows/fork-upgrade");
 const SPEC = "tests/bombadil/grok-acpx.spec.ts";
 const PAGER = "crates/codegen/xai-grok-pager/src";
-const THEME = "crates/codegen/xai-grok-pager-render/src/theme";
 const SHIP_BAR =
-  "Only these go in fixes: it crashes, it loses someone's work, a basic job that worked before is now impossible, or one of the four parts does not work at all. Everything else ships and goes in notes. No program is free of bugs, so do not look for zero.";
+  "Only these go in fixes: it crashes, it loses someone's work, a basic job that worked before is now impossible, or one of the parts does not work at all. Everything else ships and goes in notes. No program is free of bugs, so do not look for zero.";
 
 type Slice = { id: string; title: string; graph: string; brief: string[] };
 const SLICES: Slice[] = [
   {
-    id: "themes",
-    title: "More Zed themes, richer Zed colours, a shorter Pi list, and glass",
-    graph: "theme registration, ThemeKind, Pi theme picker list, theme cache current palette, background painting, ui settings",
+    id: "hub",
+    title: "Live agents inside the workflow hub",
+    graph: "acpx modal run view step detail conversation live, ReplayRequest open_acpx, open_live_in trace view, piw mirror state updates, trace_return leave_view",
     brief: [
-      'Sab: "There are way too many pi themes ... bring in some more Zed themes and do a pass on zed themes to ensure they are getting similar coverage as the best pi themes are getting. But importantly, I want to experiment with getting a glass or transparent background with my grok fork ontop of it"',
-      `- Zed ports are generated: edit scripts/themes/zed_port.py, then run it as \`python3 scripts/themes/zed_port.py ${DATA}/zed .\`. Never edit zed_ports.rs by hand. Every Zed source theme is under ${DATA}/zed. Keep docs/custom/THEMES.md in step.`,
-      `- Coverage: the ports repeat a few colours. In Kanso Mist five backgrounds are identical and headings 1 to 4 match. ${THEME}/pi/map.rs derives in-between shades (shift_luminance, blend) for what a theme leaves out. Do the same in the script for every port: where the source repeats or omits a value, derive a distinct one from the theme's own colours. Keep colours the source does set apart. Text must stay readable: keep the contrast rules the script's comments describe, and make the script fail when one is broken.`,
-      "- Add 12 to 16 new ports, dark and light, chosen to look different from each other and from the 22 there now. Prefer Nord, Rosé Pine, Catppuccin, Nightfox, Tokyo Night, Serendipity, Vercel, V0, 0x96f, and themes built for glass or blur. For a blurred or translucent source, use an opaque base colour and leave see-through to the glass switch.",
-      "- Pi themes: the picker lists about 100. Show a curated set of the best 20 or so, varied, and put the rest behind one 'All Pi themes' row or the picker's search. Delete none; `/theme <name>` must still find every one, and a hidden theme that is in use still shows.",
-      "- Glass: a setting, `[ui] glass`, off by default, in the settings window and as a `/glass` command that toggles it live and saves it. It works with every theme: page backgrounds become Color::Reset so the terminal's own transparency shows through, while text, accents, code blocks, the band behind your messages, selections and popups keep the theme's colours, so they stay readable. Apply it in one place, where the current palette is handed out, not at each drawing site. Code that needs a real background colour for contrast or blending must still get the theme's original one.",
+      'Sab, on a step that shows "session events file unavailable" while its agents work: "I just will have to juggle both apps while I am focusing on workflows, and all because the same interface and code does not need a new viewer". So the hub itself shows them.',
+      "- A workflow step can start agents of its own. It now publishes one update for each: `type` is `agent-session`, `key` names the agent, and `data` is `{ schema: \"pi-workflows.agent-session.v1\", label, source: \"claude\", sessionId, cwd, transcript, status: \"running\" | \"completed\" | \"failed\", line }`. `line` is the last thing it said and `transcript` is its session file. The newest update for a key replaces the older ones. This very workflow's `write` step publishes them.",
+      `- They arrive in the run view's state as \`updates\`, each with nodeId, attemptId, type, key and data. The server side is ~/repos/pi-workflows/src/server/view.ts, read only. ${PAGER}/piw/mirror.rs turns that state into what the hub reads and drops updates today. Carry them through, for finished steps too.`,
+      "- In the step's detail pane, list its agents: a status mark, the label, how long since it last wrote, and its latest line, updating while it runs. The pane must not say 'session events file unavailable' for a step that has agents. For a step with neither agents nor a conversation, say in plain words that it runs code and has no conversation.",
+      `- Arrow keys and the mouse pick an agent. Enter opens its full transcript in the same view Traces uses, live while it runs, with that view's own keys. Reuse open_live_in, open_claude_in and the trace view in ${PAGER}/app/dispatch/standalone_traces.rs; do not write a second transcript viewer. open_live_in only returns to a Traces list now, so make the way back work for the hub.`,
+      "- Esc returns to the hub exactly as it was: same run, same step, same agent selected, graph still updating.",
+      "- An `agent` step that is running now opens the same way, live, not only after it ends.",
+      "- The graph's return arrow stops one row short of the box it points at (seen under `join`). Make it touch.",
     ],
   },
   {
-    id: "lines",
-    title: "Move, select and copy by line in the chat",
-    graph: "scrollback pane keyboard navigation, entry selection, text selection copy, scroll viewport by rows, scrollback key hints",
+    id: "feel",
+    title: "The rough edges of the sidebar and the chat",
+    graph: "session sidebar focus and footer hints, rebind_pi_session_for, last activity age ordering, follow newest reply after send, composer border colour",
     brief: [
-      'Sab: "Codex has EXACTLY what I want for Grok fork --> linewise navigation, as well as linewise copy, NOT block navigation and only in a separate message popup viewer is it linewise" and "in codex it is smooth scrolling viewport, grok it is jarring".',
-      `- Codex is open source and in Rust. Its version is ${DATA}/codex/codex-rs/tui/src/transcript_view/select_mode.rs, with select_mode/ and selection.rs beside it. Read it for behaviour, and write ours on the fork's own scrollback types.`,
-      "- When the chat has the keyboard, there is a cursor on a line of the visible, wrapped text. Up/Down and j/k move it one line. The view scrolls one row at a time, only when the cursor reaches the edge, and never jumps to a block. Page, half-page, top and bottom keys move the cursor too.",
-      "- `v` or Shift+Up/Down starts a selection that grows by line, `o` swaps its ends, `y` copies what is selected, `Y` copies whole lines, Enter with a selection copies it and returns to the latest message, Esc clears the selection first and leaves second. Copied text is the real text: wrapped lines are joined, and no borders, bullets or padding are added.",
-      "- Enter with no selection does what Enter does today for the block under the cursor: open a tool call, a message, or a subagent. Keep fold and unfold, search, links, mouse selection, and the jumps between turns working from the cursor's line.",
-      "- Line by line is the default. A setting, 'Transcript navigation: Lines / Blocks', brings the old way back. The footer shows the keys that work right now.",
-      `- Start in ${PAGER}/scrollback/ (scrollback_pane.rs, text_selection.rs, state/nav.rs, state/selection.rs). New code goes in a new file there. This part adds no global key.`,
+      "A reviewer used the new session list (F6), line-by-line chat, themes and subagent view, and found these. Fix each at its cause:",
+      "- Coming back from the list to a chat in the Claude build shows 'Pi could not switch to the selected session'. It is false: the message reaches the right session. dispatch/ctx.rs rebind_pi_session_for must run only for a Pi agent.",
+      "- Enter in the session list must put the keyboard in that chat's composer. It goes to whichever pane the chat last used, so typed letters act as keys and are lost.",
+      "- Looking at an old session in the list changes its age to 'now' and moves it up. Only a new message or real agent work may change a session's age and place, here and in the full-screen dashboard.",
+      "- While the list has the keyboard, the footer shows the chat's keys. Show the list's.",
+      "- Opening the list must have the open session in view, however long the groups above it are.",
+      "- Sending a message while scrolled up must bring the view to the newest line and follow the reply.",
+      "- The composer border is the same blue in Nord, Kanso Mist and Dracula. It must follow the theme.",
+      "- In a Claude answer with a subagent in the middle, two sentences ran together ('butterfly.The subagent'). Separate pieces of text need a break between them.",
+      "- The in-app shortcut list still describes the old `v` and `Y`. It must match the 'Transcript navigation' setting in use.",
+      `- Start in ${PAGER}/app/session_sidebar.rs, ${PAGER}/app/dispatch/session_sidebar.rs, ${PAGER}/views/session_sidebar.rs and ${PAGER}/app/agent_view/line_mode.rs.`,
     ],
   },
   {
-    id: "sidebar",
-    title: "A slim session list on the left",
-    graph: "dashboard rows state, session list grouping by project, switch active agent, dashboard preview, agent view layout split, session replay load",
+    id: "parity",
+    title: "What native Grok and Codex still do better",
+    graph: "line_nav cursor and smooth scroll, session sidebar rows, subagent composer steering queue, subagent list and status rows",
     brief: [
-      'Sab: "note its sidebar, as you navigate those sessiosn to the left they mostly load, so having numerous at a time and switching becomes really simple rather that the current grok agents dashboard which is a full on whole screen and is so much space for what really could be compact".',
-      `- Native Grok has it too. Its dashboard guide is ${DATA}/native/23-dashboard.md. Codex's is in ${DATA}/codex/codex-rs/tui/src (app/conversation_workspace.rs, app/agents_overview_selection.rs).`,
-      "- A column on the left, about 32 wide, with the chat beside it. First row '+ New Agent', then sessions grouped by project, one line each: a status mark, the name cut to fit, and its age at the right. The open session is highlighted. Running, waiting for you, and idle look different.",
-      "- Moving up and down loads that session's chat beside the list after a short pause, so holding a key does not load every one on the way. Loading never blocks the keyboard. Enter puts the keyboard in that chat, and Esc in the list goes back to the chat you came from. Text typed but not sent in any session is kept.",
-      "- One new global key opens and focuses it, pressed again it closes. Pick one that is free in src/actions/defaults.rs and in ~/.config/rex/bindings. It is remembered between starts. On a terminal too narrow for both, focus shows the list alone.",
-      "- Mouse: click a row to open it, wheel to scroll the list.",
-      `- Reuse the dashboard's rows and state (${PAGER}/views/dashboard/) and its way of attaching a session. Put the view in a new file. The full-screen dashboard and the F3 panel stay as they are.`,
-    ],
-  },
-  {
-    id: "subagents",
-    title: "Open a subagent, chat with it and steer it",
-    graph: "subagent fullscreen takeover, ComposerRoute child session, SendChildPrompt effect, claude subagents bridge, send_subagent_message, queued prompts",
-    brief: [
-      'Sab: "grok now offers a subagent chat and steering now for you, they also provide the main parent model with more robust subagent tools so they are not fire and forget".',
-      `- Native Grok's rules are in ${DATA}/native/16-subagents.md, from 'Sending messages to subagents' and from the part on the subagent view's composer.`,
-      `- What exists: ${PAGER}/app/agent_view/role.rs decides whether a subagent's view has a composer. Pi subagents have one (ChildSession, Effect::SendChildPrompt). Every other kind is Hidden. ${PAGER}/acp/claude_subagents.rs says claude-agent-acp 0.76.0 refuses session/prompt to a child. Check the version installed now (find it from \`which claude-agent-acp\` and read its source) before you rely on that.`,
-      "- In a subagent's view: a composer; Enter queues the message for after its current turn, or steers when [ui].follow_up_behavior is steer; the send-now key steers. Waiting messages are listed above the composer with who sent them. A refused message shows a row saying why, and the text is kept.",
-      "- For Claude subagents, use whatever route the installed adapter really offers. If it offers none, do not fake one: show one line in the subagent's view saying this agent cannot take messages, and say so in your report with what the adapter would need.",
-      "- For Grok's own agent, make the parent model's messaging tool (active_agent_messages) available in the fork if everything it needs is here, and say so if it is not.",
-      "- Reaching a subagent must not need scrolling up to it: the 'subagent still running' line above the composer, and the count in the header, open the running subagent, or a short list when there are several. Clicking them works too. This part adds no global key.",
+      'Sab: "they made a lot of improvements and since they do not ship upstream anymore, we have to eyeball it and make the changes ourselves", about the sidebar, line-by-line navigation with a smooth viewport, and subagent chat and steering.',
+      `- Someone has just used all three side by side. What the fork lacks, or does worse, is listed below. Build those. Codex's source is ${DATA}/codex/codex-rs/tui/src and native Grok's guide is ${DATA}/native. Read them for behaviour, and write ours on the fork's own types.`,
     ],
   },
 ];
@@ -133,6 +122,19 @@ async function waitCargoFree(signal: AbortSignal) {
   }
 }
 
+type Difference = { area: string; theirs: string; ours: string };
+type Compared = { differences: Difference[]; broken: string[]; notes: string[] };
+/** A slice's instructions, with the comparison's findings added to the one that builds them. */
+function briefOf(slice: Slice, ctx: Ctx) {
+  if (slice.id !== "parity") return slice.brief;
+  const found = ctx.outputs.compare as Compared;
+  return [
+    ...slice.brief,
+    ...found.differences.map((d) => `- ${d.area}: they ${d.theirs}. The fork: ${d.ours}`),
+    ...(found.broken.length ? ["Broken in the fork, fix these first:", ...found.broken.map((b) => `- ${b}`)] : []),
+  ];
+}
+
 const visited = (ctx: Ctx) => (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId);
 const lastOf = (ctx: Ctx, ...ids: string[]) => visited(ctx).filter((id) => ids.includes(id)).at(-1);
 
@@ -141,22 +143,45 @@ const compileTrouble = (out: string) => {
   return (i >= 0 ? out.slice(i) : out.slice(-10_000)).slice(0, 24_000);
 };
 
+/** Tells the hub about an agent this step started, so its transcript can be opened from there. Never stops the work. */
+function agentPublisher(ctx: WorkflowActionContext, slice: Slice, sessionId: string) {
+  const cwd = fs.realpathSync(process.cwd());
+  const transcript = path.join(homedir(), ".claude/projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
+  let line = "starting";
+  let sentAt = 0;
+  const send = (status: "running" | "completed" | "failed") => {
+    sentAt = Date.now();
+    const data = { schema: "pi-workflows.agent-session.v1", label: slice.title, source: "claude", sessionId, cwd, transcript, status, line };
+    void ctx.publishUpdate({ type: "agent-session", key: slice.id, data }).catch(() => {});
+  };
+  return {
+    start: () => send("running"),
+    say: (text: string) => {
+      line = text.trim().split("\n")[0]?.slice(0, 200) || line;
+      if (Date.now() - sentAt > 5000) send("running");
+    },
+    end: (ok: boolean) => send(ok ? "completed" : "failed"),
+  };
+}
+
 /** One Opus agent writing one slice in this checkout. Its full log is <id>.jsonl and its report is <id>.md. */
-async function writeSlice(slice: Slice, briefing: string, dir: string, signal: AbortSignal) {
+async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionContext) {
+  const dir = sliceDir(ctx);
+  const signal = ctx.signal;
   const report = path.join(dir, `${slice.id}.md`);
   if (fs.existsSync(report)) return { id: slice.id, ok: true, report: fs.readFileSync(report, "utf8") };
   const prompt = [
     `Write one part of an upgrade to the Grok fork, a Rust ratatui program, in this checkout: ${slice.title}.`,
     "",
-    ...slice.brief,
+    ...briefOf(slice, ctx),
     "",
-    "# Three other agents are writing in this same checkout right now",
+    "# Other agents are writing in this same checkout right now",
     ...SLICES.filter((s) => s.id !== slice.id).map((s) => `- ${s.title}`),
     "Leave their work alone, and never undo a change you did not make. In a file you share with them, read the lines again just before you edit, and keep each edit small. Put your own code in new files where that fits.",
     "",
     "# How to work",
     "- Edit the files directly. Finish the whole part, wired in, with nothing left as a stub.",
-    "- Do not compile, and do not write or repair tests: another agent compiles all four parts together after you. So check each name, type and import against the source as you write.",
+    "- Do not compile, and do not write or repair tests: another agent compiles all the parts together after you. So check each name, type and import against the source as you write.",
     "- Do not run git commands that change anything.",
     '- `gortex` is running for this repo: `gortex context -t "..." --index .` finds code by task. `rg` finds text.',
     "- Never put a person's name in code or comments.",
@@ -173,15 +198,16 @@ async function writeSlice(slice: Slice, briefing: string, dir: string, signal: A
     "Read", "Edit", "Write", "Grep", "Glob",
     "Bash(rg:*)", "Bash(ls:*)", "Bash(which:*)", "Bash(gortex:*)",
     "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)",
-    ...(slice.id === "themes" ? ["Bash(python3 scripts/themes/zed_port.py:*)"] : []),
   ];
   const denied = [
     "Agent", "Bash(cargo:*)", "Bash(rm:*)",
     "Bash(git commit:*)", "Bash(git push:*)", "Bash(git stash:*)", "Bash(git checkout:*)",
     "Bash(git restore:*)", "Bash(git reset:*)", "Bash(git clean:*)",
   ];
+  const sessionId = randomUUID();
+  const hub = agentPublisher(ctx, slice, sessionId);
   const args = [
-    "-p", "--model", "opus", "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
+    "-p", "--model", "opus", "--session-id", sessionId, "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
     "--add-dir", DATA,
     "--allowedTools", allowed.join(","),
     "--disallowedTools", denied.join(","),
@@ -189,14 +215,18 @@ async function writeSlice(slice: Slice, briefing: string, dir: string, signal: A
   const log = fs.createWriteStream(path.join(dir, `${slice.id}.jsonl`), { flags: "a" });
   return new Promise<{ id: string; ok: boolean; report: string }>((resolve) => {
     const child = spawn("claude", args, { cwd: process.cwd(), env, signal, stdio: ["pipe", "pipe", "pipe"] });
+    hub.start();
     let tail = "";
     let errors = "";
     let result: Dict | undefined;
     const take = (line: string) => {
-      if (!line.includes('"type":"result"')) return;
+      if (!line.includes('"type":"result"') && !line.includes('"type":"assistant"')) return;
       try {
         const event = JSON.parse(line) as Dict;
         if (event.type === "result") result = event;
+        const content = isRecord(event.message) ? event.message.content : undefined;
+        if (event.type !== "assistant" || !Array.isArray(content)) return;
+        for (const part of content) if (isRecord(part) && part.type === "text" && nonEmpty(part.text)) hub.say(part.text);
       } catch {
         // Not a whole event.
       }
@@ -211,13 +241,17 @@ async function writeSlice(slice: Slice, briefing: string, dir: string, signal: A
     child.stderr.on("data", (chunk: Buffer) => {
       errors = (errors + chunk.toString()).slice(-4000);
     });
-    child.on("error", (err) => resolve({ id: slice.id, ok: false, report: String(err) }));
+    child.on("error", (err) => {
+      hub.end(false);
+      resolve({ id: slice.id, ok: false, report: String(err) });
+    });
     child.on("close", (code) => {
       take(tail);
       log.end();
       const text = String(result?.result ?? "");
       const ok = code === 0 && result?.is_error !== true && text.trim() !== "";
       if (ok) fs.writeFileSync(report, text);
+      hub.end(ok);
       resolve({ id: slice.id, ok, report: ok ? text : `stopped early (exit ${code}). ${text || errors}` });
     });
     child.stdin.on("error", () => {});
@@ -248,7 +282,7 @@ async function fuzz(signal: AbortSignal) {
 export default defineWorkflow({
   source: import.meta.url,
   name: "fork-upgrade",
-  title: "Grok fork · themes and glass, lines, sidebar, subagents",
+  title: "Grok fork · live agents in the hub, rough edges, native parity",
   startAt: "prefetch",
   maxSteps: 40,
   nodes: {
@@ -258,7 +292,7 @@ export default defineWorkflow({
       timeoutMs: 10 * 60_000,
       run: (ctx) => {
         const dirty = gitOk(["status", "--porcelain"]);
-        if (dirty) fail(`the checkout must be clean before four agents write in it:\n${dirty}`);
+        if (dirty) fail(`the checkout must be clean before several agents write in it:\n${dirty}`);
         gitOk(["pull", "--ff-only", "origin", "main"]);
         fs.mkdirSync(sliceDir(ctx), { recursive: true });
         const briefings: Record<string, string> = {};
@@ -271,13 +305,58 @@ export default defineWorkflow({
       },
     }),
 
+    compare: agent({
+      agent: "claude",
+      model: "opus",
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(rex:*)", "Bash(sleep:*)"],
+      timeoutMs: 45 * 60_000,
+      prompt: () =>
+        [
+          "Use three terminal programs side by side: native Grok, Codex and our Grok fork. Find what the fork lacks or does worse. Do not edit files, and do not start or stop workflow runs.",
+          "",
+          "# Open them",
+          "Open every window with `--focus=false --keep-open`, in a Rex session from `rex ls`, and close yours when you are done. Use `rex send-key`, `rex send` and `rex capture`. Make the windows about the same size.",
+          "- Native Grok: `rex window new cmp-native -s <session> --focus=false --keep-open -- ssh -t sab-air 'cd /tmp && exec .grok/bin/grok'` (use the full path under the home folder if that does not start).",
+          "- Codex: the same way, with `.local/bin/codex`.",
+          `- Our fork, already installed: \`rex window new cmp-fork -s <session> --focus=false --keep-open -c /tmp --interactive -- ${homedir()}/.grok-hub/scripts/hub/gb claude\`. \`gb pi\` and \`gb fork\` open it with Pi and with Grok's own agent.`,
+          "Start a new session in each, in /tmp. There you may send short, harmless messages: a 40-line list, or one subagent that counts the files in /tmp slowly. Send nothing in a session that was there before you, and change no settings.",
+          "",
+          "# Compare only these",
+          "1. The session list on the left (F6 in the fork): what a row shows, how a chat loads as you move, going back, narrow and wide windows.",
+          "2. Moving through a long answer: by line, by page, selecting, copying, how the view scrolls, what happens while text is still arriving.",
+          "3. Subagents: seeing that one runs, opening it, sending it a message, steering it, waiting messages, coming back, and what the parent model can do with it. In the fork, do this under `gb pi` and `gb fork` as well: nobody has tried messaging a subagent there yet. Claude subagents cannot take messages; that is known.",
+          `Native Grok's guide is ${DATA}/native and Codex's source is ${DATA}/codex/codex-rs/tui/src. Use them to know which keys to press. Report only what you saw happen on a screen.`,
+          "",
+          "# What to report",
+          "- differences: at most 10, the ones a person feels most first. Each says what they do and what the fork does instead. Leave out branding, colours, and differences that only look different and work as well.",
+          "- broken: things in the fork that fail outright.",
+          "- notes: what you could not try, and why.",
+          "Already being fixed, so leave them out: the false 'Pi could not switch' message, Enter in the list not reaching the composer, looking at a session changing its age, the footer in the list, sending while scrolled up, the composer border colour, the old `v` and `Y` in the shortcut list.",
+        ].join("\n"),
+      expectedOutput:
+        '{ "screens": { "native": "text from rex capture", "codex": "text from rex capture", "fork": "text from rex capture" }, "differences": [{ "area": "sidebar | lines | subagents", "theirs": "what native Grok or Codex does", "ours": "what the fork does" }], "broken": [], "notes": [] }',
+      validate: (o) => {
+        if (!isRecord(o) || !isRecord(o.screens) || !Array.isArray(o.differences)) fail("submit { screens, differences, broken, notes }");
+        const screens = o.screens as Dict;
+        const unseen = ["native", "codex", "fork"].filter((k) => String(screens[k] ?? "").trim().length < 80);
+        if (unseen.length) fail(`open these and include real text from rex capture: ${unseen.join(", ")}`);
+        const differences = o.differences.map((d) => {
+          if (!isRecord(d) || !nonEmpty(d.area) || !nonEmpty(d.theirs) || !nonEmpty(d.ours)) fail("each difference needs area, theirs and ours");
+          return { area: d.area, theirs: d.theirs, ours: d.ours };
+        });
+        const broken = strings(o.broken);
+        if (!differences.length && !broken.length) fail("list at least one difference: these are three separate programs");
+        return { screens, differences: differences.slice(0, 10), broken, notes: strings(o.notes) };
+      },
+    }),
+
     write: action({
       effect: idempotentEffect("fork-upgrade.write"),
-      statusDetail: "Four Opus agents writing at once",
+      statusDetail: "Three Opus agents writing at once",
       timeoutMs: null,
       run: async (ctx) => {
         const { briefings } = ctx.outputs.prefetch as { briefings: Record<string, string> };
-        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", sliceDir(ctx), ctx.signal)));
+        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx)));
         ctx.signal.throwIfAborted();
         if (!parts.some((p) => p.ok)) fail(`no slice finished:\n${parts.map((p) => `${p.id}: ${p.report}`).join("\n").slice(-4000)}`);
         return { parts };
@@ -290,7 +369,7 @@ export default defineWorkflow({
       session: "work",
       allowedTools: [
         "Read", "Edit", "Write", "Grep", "Glob",
-        "Bash(rg:*)", "Bash(gortex:*)", "Bash(cargo check:*)", "Bash(python3 scripts/themes/zed_port.py:*)",
+        "Bash(rg:*)", "Bash(gortex:*)", "Bash(cargo check:*)",
         "Bash(git diff:*)", "Bash(git status:*)",
       ],
       timeoutMs: null,
@@ -315,7 +394,7 @@ export default defineWorkflow({
         }
         const { parts } = ctx.outputs.write as { parts: { id: string; ok: boolean; report: string }[] };
         return [
-          "Four agents wrote four parts of an upgrade to the Grok fork in this checkout at the same time. Nothing has been compiled. Make them compile and work together as one program.",
+          "Several agents each wrote a part of an upgrade to the Grok fork in this checkout at the same time. Nothing has been compiled. Make the parts compile and work together as one program.",
           "- `git status` and `git diff` show everything they changed.",
           "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
           "- Finish any part that stopped early.",
@@ -324,7 +403,7 @@ export default defineWorkflow({
           "",
           ...parts.flatMap((p) => {
             const s = SLICES.find((x) => x.id === p.id);
-            return [`# ${s?.title}${p.ok ? "" : " (STOPPED EARLY)"}`, "What it should do:", ...(s?.brief ?? []), "", "What its agent reported:", p.report, ""];
+            return [`# ${s?.title}${p.ok ? "" : " (STOPPED EARLY)"}`, "What it should do:", ...(s ? briefOf(s, ctx) : []), "", "What its agent reported:", p.report, ""];
           }),
         ].join("\n");
       },
@@ -357,7 +436,7 @@ export default defineWorkflow({
         const join = ctx.outputs.join as { summary: string; keys: string[]; gaps: string[] };
         const env = `env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")}`;
         return [
-          "Use the built Grok fork and judge four new parts on the screen. Do not edit files, and do not start or stop workflow runs.",
+          "Use the built Grok fork and judge its new parts on the screen. Do not edit files, and do not start or stop workflow runs.",
           "",
           "# What was built",
           join.summary,
@@ -365,20 +444,19 @@ export default defineWorkflow({
           ...(join.gaps.length ? ["Known gaps:", ...join.gaps.map((g) => `- ${g}`)] : []),
           "",
           "# What was asked for",
-          ...SLICES.flatMap((s) => [`## ${s.title}`, ...s.brief]),
+          ...SLICES.flatMap((s) => [`## ${s.title}`, ...briefOf(s, ctx)]),
           "",
           "# How to look",
           "Open every window with `--focus=false`, in a Rex session from `rex ls`, and close it when you are done. Use `rex send-key`, `rex send` and `rex capture`.",
           `- The new build: \`rex window new fork-upgrade-review -s <session> --focus=false --keep-open -c /tmp --interactive -- ${env} ${homedir()}/.grok-hub/scripts/hub/gb claude\``,
-          "- Native Grok, to compare: the same command, ending in `-- ssh -t sab-air .grok/bin/grok`. Codex: `-- ssh -t sab-air .local/bin/codex`. Only look around in these. Send them no messages and change no settings.",
+          `- The hub: the same command, ending in \`gb acpx\` instead of \`gb claude\`. Pi and Grok's own agent: \`gb pi\` and \`gb fork\`.`,
           "- In the new build you may send short messages, such as asking for a 40-line list, or for one subagent that counts the files in /tmp. Send nothing in a session that was there before you.",
           "",
           "# Try",
-          "1. Themes: switch between four Zed themes, two of them new. Turn glass on and off in two of them. Put the theme and glass back as they were.",
-          "2. Lines: move by line through a long answer, check the view scrolls a row at a time, select three lines and copy them.",
-          "3. Sidebar: open it, move through several sessions, check the chat beside it follows, and go back to where you were.",
-          "4. Subagents: open a running one without scrolling to it, and try to send it a message.",
-          "5. Normal chat, `/theme` and the dashboard still work.",
+          `1. Hub: open this run, ${ctx.state.runId}. Its \`write\` step has finished agents: they are listed, Enter opens a transcript, Esc returns to the same place. Your own \`review\` step is running: open it live.`,
+          "2. Feel: check each fix in that part, one by one, and say for each whether it holds.",
+          "3. Parity: check each listed difference and each broken item, and say for each whether the fork now does it. Message and steer a running subagent under `gb pi` and `gb fork`.",
+          "4. Normal chat, `/theme`, `/glass`, `/traces` and the dashboard still work. Put the theme and glass back as they were.",
           "",
           "# Bombadil's 25 seconds of random keys. You decide whether any of it is a real bug",
           String((ctx.outputs.build_and_fuzz as Dict).bombadilNotes ?? ""),
@@ -391,7 +469,7 @@ export default defineWorkflow({
         ].join("\n");
       },
       expectedOutput:
-        '{ "seen": { "themes": "what you saw", "lines": "...", "sidebar": "...", "subagents": "..." }, "capturedScreen": "text from rex capture", "fixes": [], "notes": [] }',
+        '{ "seen": { "hub": "what you saw", "feel": "...", "parity": "..." }, "capturedScreen": "text from rex capture", "fixes": [], "notes": [] }',
       validate: (o, ctx) => {
         if (!isRecord(o) || !isRecord(o.seen) || !Array.isArray(o.fixes)) fail("submit { seen, capturedScreen, fixes, notes }");
         const seen = o.seen as Dict;
@@ -422,9 +500,9 @@ export default defineWorkflow({
         gitOk([
           "commit",
           "-m",
-          "feat(pager): line-by-line chat, session sidebar, subagent chat, glass and more Zed themes",
+          "feat(pager): live agents inside the workflow hub, sidebar and chat fixes, closer to native Grok and Codex",
           "-m",
-          "Written by the fork-upgrade workflow: four Opus agents at once, one build, Bombadil and a live review.",
+          "Written by the fork-upgrade workflow: a side-by-side comparison, three Opus agents at once, one build, Bombadil and a live review.",
           "-m",
           "Co-authored-by: claude-code opus-5.6",
         ]);
@@ -452,7 +530,8 @@ export default defineWorkflow({
     }),
   },
   edges: [
-    { from: "prefetch", to: "write" },
+    { from: "prefetch", to: "compare" },
+    { from: "compare", to: "write" },
     { from: "write", to: "join" },
     { from: "join", to: "build_and_fuzz" },
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { join: "join", review: "review" } } },
