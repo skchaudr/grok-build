@@ -16,3 +16,29 @@ For kickoff, delegation, review and release decisions, read `.pi/agents/delivery
 
 
 For workflow operability work, read [the workflow operator map](docs/workflow-operator-map.md) before changing the Grok Build TUI, ACPX dispatch, or Pi Workflows integration.
+
+## Project memory
+
+Before acting on plan state, ownership, rules or what's next, query the project's objects in `.mygraph/objects.jsonl`: one JSON object per line, rebuilt by a git hook after each commit. Filter by field first; search for words only to narrow the result.
+
+| Field | What it holds |
+|---|---|
+| `meta.kind` | `commit`, `file`, `file-section` |
+| `status` | `current` (at HEAD) or `historical` (commits) |
+| `meta.path`, `meta.heading` | the file, and the heading of the section |
+| `affects.files[].path` | files a commit touched |
+| `evidence[0].ref` | where it is written: `path:line` or a commit sha |
+| `summary` | the original text, unchanged |
+
+This repo has no rooms yet, so every object has `type` `observation` and room `root`; do not filter on those. The file is about 150 MB: always go through `jq` with a filter, never read it whole.
+
+```bash
+f() { jq -r "select($1) | \"\(.evidence[0].ref): \(.summary[:200])\"" .mygraph/objects.jsonl; }
+f '.meta.path=="docs/workflow-operator-map.md"'                                       # the sections of a file
+f '(.meta.heading//"")|test("install";"i")'                                           # sections by heading
+f '.meta.kind=="commit" and any(.affects.files[]; .path=="scripts/install-fork.sh")'  # a file's history
+f '.meta.kind=="file-section" and (.summary|ascii_downcase|contains("leader"))'       # a word, in document sections (slowest, about 5 s)
+```
+
+- `current` on a file only means it is still at HEAD, not that it is still true. Open `evidence[0].ref` before acting on it.
+- No `.mygraph/` folder on this machine, or no field fits the question: `python3 ~/repos/MyGraph/tools/mygraph.py ask grok-build "<question>"`.
