@@ -11,6 +11,13 @@
 - "We could have one letter and one menu that held all those actions and I so I wouldnt have to start every session with ? or memorize a letter"
 - "for some reason agents always thing 'stuff the screen with as much info as possible = better'"
 - "I particularly like the clean formatting of gtop, and abtop has a great popup panel that is used to toggle on and off settings with ease"
+- 2026-12-24, on the second Opus review, which turned on all six Home panels at 80x24 and reported them as "six slivers" next to abtop: "Wtf I wish I could street the workfflow, like did the Opus reviewer not look at abtop at all???? YEAH if you HAVE ALL panels on the screen, they are not going to all be nice and big"
+
+## For the reviewer
+
+- Judge Home with its default panels on (1, 2 and 3). Small panels when all six are on is expected, not a fault.
+- Use abtop before comparing with it: switch its panels on and off, and open its Config popup. That review only captured its opening screen, with two panels showing.
+- Compare the same number of panels at the same size.
 
 ## An agent's proposal, not yet seen working by Sab
 
