@@ -182,6 +182,7 @@ fn open_command_arg_picker(
     {
         return vec![];
     }
+    agent.refresh_pi_model_defaults(command);
     // Same usage-aware candidates as the inline completion, so both rank alike.
     let mut items =
         agent

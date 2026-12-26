@@ -860,6 +860,61 @@ impl AgentView {
         }
     }
 
+    pub(in crate::app) fn refresh_pi_model_defaults(&mut self, command: &str) {
+        if matches!(command, "model" | "m" | "effort")
+            && self.prompt.slash_controller.registry().is_pi_session()
+        {
+            let (model, thinking_level) = crate::pi_model_cache::load_pi_default_hints();
+            self.session.models.default_model = model;
+            self.session.models.default_thinking_level = thinking_level;
+        }
+    }
+
+    fn is_ctrl_s_key(ev: &crossterm::event::Event) -> bool {
+        matches!(ev, crossterm::event::Event::Key(key)
+            if key.code == crossterm::event::KeyCode::Char('s')
+                && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL))
+    }
+
+    /// Resolve the highlighted arg-picker row into a save-as-default action.
+    /// Model phase → `SaveDefaultModel`; effort phases →
+    /// `SaveDefaultThinkingLevel` (standalone `/effort` rows resolve against
+    /// the current model; chained `/model` rows carry
+    /// `"<model-token> <effort-token>"` insert text). Pi parity:
+    /// `app.models.save` / `app.thinking.save` (Ctrl+S).
+    fn arg_picker_save_as_default_action(
+        &self,
+        command: &str,
+        in_effort_phase: bool,
+    ) -> Option<Action> {
+        let item = match self.active_modal.as_ref() {
+            Some(ActiveModal::ArgPicker { items, state, .. }) => items.get(state.selected)?.clone(),
+            _ => return None,
+        };
+        let models = &self.session.models;
+        if matches!(command, "model" | "m") && !in_effort_phase {
+            let model_id =
+                crate::slash::commands::model::resolve_model_for_arg_item(models, &item)?;
+            return Some(Action::SaveDefaultModel(model_id));
+        }
+        if command == "effort" {
+            let model_id = models.current.clone()?;
+            let effort = models
+                .resolve_effort_for_model(&model_id, item.insert_text.trim())
+                .ok()?;
+            return Some(Action::SaveDefaultThinkingLevel { model_id, effort });
+        }
+        if matches!(command, "model" | "m") && in_effort_phase {
+            let (token, effort_token) = item.insert_text.rsplit_once(char::is_whitespace)?;
+            let model_id = models.resolve_by_name_or_id(token.trim_end())?;
+            let effort = models
+                .resolve_effort_for_model(&model_id, effort_token)
+                .ok()?;
+            return Some(Action::SaveDefaultThinkingLevel { model_id, effort });
+        }
+        None
+    }
+
     /// Arg picker input, separate from the command palette to avoid borrow conflicts.
     /// Stepping back from the model effort phase borrows both the slash registry and the session.
     fn handle_arg_picker_input(&mut self, ev: &crossterm::event::Event) -> InputOutcome {
@@ -887,6 +942,30 @@ impl AgentView {
                 ),
                 _ => return InputOutcome::Changed,
             };
+
+        // Pi parity: Ctrl+S in the model/effort picker saves the highlighted
+        // row as the persisted default instead of a session-only selection.
+        let registry = self.prompt.slash_controller.registry();
+        if selection == ArgPickerSelection::RunCommand
+            && matches!(command_clone.as_str(), "model" | "m" | "effort")
+            && Self::is_ctrl_s_key(ev)
+            && (registry.is_pi_session() || registry.external_agent_label().is_none())
+        {
+            if let Some(action) =
+                self.arg_picker_save_as_default_action(&command_clone, in_effort_phase)
+            {
+                let settings = match self.active_modal.as_mut() {
+                    Some(ActiveModal::ArgPicker {
+                        previous_settings, ..
+                    }) => previous_settings.take(),
+                    _ => None,
+                };
+                self.active_modal = settings.map(|state| ActiveModal::Settings { state });
+                return InputOutcome::Action(action);
+            }
+            // Unresolvable row: consume the key rather than filtering on it.
+            return InputOutcome::Changed;
+        }
 
         let config = PickerConfig {
             title: None,
@@ -1169,6 +1248,23 @@ impl AgentView {
                         }
                     }
                 }
+                // Pi parity: on the Pi lane, picker Enter is session-only
+                // (Pi's plain `onSelect`); persisting as default is Ctrl+S.
+                // The slash-command path below would route bare model names
+                // through `SetDefaultModel`, so dispatch the switch directly.
+                if self.prompt.slash_controller.registry().is_pi_session()
+                    && matches!(command_clone.as_str(), "model" | "m")
+                    && let Some(model_id) =
+                        crate::slash::commands::model::resolve_model_for_arg_item(
+                            &self.session.models,
+                            &item,
+                        )
+                {
+                    self.active_modal = None;
+                    return InputOutcome::Action(Action::SwitchModel(
+                        crate::app::actions::ModelChoice::new(model_id),
+                    ));
+                }
                 let full = format!("/{} {}", command_clone, item.insert_text.trim_end());
                 self.active_modal = None;
                 InputOutcome::Action(Action::SendSlashCommandPreservingDraft(full))
@@ -1378,6 +1474,7 @@ impl AgentView {
                                 let is_picker =
                                     matches!(trimmed.as_str(), "model" | "m" | "theme" | "t");
                                 if is_picker {
+                                    self.refresh_pi_model_defaults(&trimmed);
                                     let items = self.prompt.slash_controller.suggest_command_args(
                                         &trimmed,
                                         "",
@@ -3007,6 +3104,7 @@ impl AgentView {
                 items,
                 state,
                 window,
+                selection,
                 ..
             } = active_modal
             {
@@ -3055,6 +3153,16 @@ impl AgentView {
                 let compact = self.scrollback.appearance().prompt.compact;
                 // Surface `i search` in the footer when vim nav mode is active.
                 mw::push_vim_nav_search_hint(&mut picker_shortcuts, state.search_active);
+                // Pi parity: Ctrl+S saves the highlighted row as the persisted default.
+                if *selection == ArgPickerSelection::RunCommand
+                    && matches!(command.as_str(), "model" | "m" | "effort")
+                {
+                    picker_shortcuts.push(Shortcut {
+                        label: "Ctrl+S save default",
+                        id: 0,
+                        clickable: false,
+                    });
+                }
                 // Model picker is shorter than generic arg pickers (theme, etc.).
                 let is_model_picker = matches!(command.as_str(), "model" | "m");
                 let sizing = ModalSizing {

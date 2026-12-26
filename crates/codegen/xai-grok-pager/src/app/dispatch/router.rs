@@ -86,7 +86,7 @@ use super::settings::setters::{
     set_contextual_hint_export_copy, set_contextual_hint_image_input,
     set_contextual_hint_plan_mode, set_contextual_hint_send_now, set_contextual_hint_small_screen,
     set_contextual_hint_ssh_wrap, set_contextual_hint_undo, set_contextual_hint_word_select,
-    set_ctrl_o_tool_expansion, set_default_model, set_default_selected_permission,
+    save_default_thinking_level, set_ctrl_o_tool_expansion, set_default_model, set_default_selected_permission,
     set_display_refresh_auto_cadence, set_follow_up_behavior, set_fork_secondary_model, set_glass,
     set_host_feature_bool, set_hunk_tracker_mode, set_invert_scroll, set_keep_text_selection,
     set_max_thoughts_width, set_model_slot, set_multiline_mode, set_page_flip_on_send,
@@ -1474,7 +1474,11 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::SetTracesViews(v) => set_traces_views(app, v),
         Action::SetAutoDarkTheme(v) => set_auto_dark_theme(app, v),
         Action::SetAutoLightTheme(v) => set_auto_light_theme(app, v),
-        Action::SetDefaultModel(v) => set_default_model(app, v),
+        Action::SetDefaultModel(v) => set_default_model(app, v, false),
+        Action::SaveDefaultModel(v) => set_default_model(app, v, true),
+        Action::SaveDefaultThinkingLevel { model_id, effort } => {
+            save_default_thinking_level(app, model_id, effort)
+        }
         Action::ClearDefaultModel => clear_default_model(app),
         Action::SetForkSecondaryModel(v) => set_fork_secondary_model(app, v),
         Action::ClearForkSecondaryModel => clear_fork_secondary_model(app),

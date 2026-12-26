@@ -357,6 +357,10 @@ fn build_model_items(
         if is_current {
             display.push_str(" (current)");
         }
+        // Pi model selector badges the persisted default model (`· default`).
+        if models.default_model.as_ref() == Some(id) {
+            display.push_str(" \u{00b7} default");
+        }
 
         let description = provider.to_string();
 
@@ -666,6 +670,7 @@ fn build_effort_items(models: &ModelState, model_id: &acp::ModelId, prefix: &str
     build_effort_arg_items(
         &options,
         models.reasoning_effort,
+        models.default_thinking_level,
         is_current_model,
         |option| effort_insert_text(prefix, option),
     )
@@ -1123,6 +1128,49 @@ mod tests {
     }
 
     #[test]
+    fn model_rows_badge_the_persisted_default() {
+        let mut state = ModelState::default();
+        let (rid, rinfo) = model_with_reasoning("reasoning-x", "Reasoning X");
+        let (pid, pinfo) = plain_model("grok-4.5", "Grok 4.5");
+        state.available.insert(rid.clone(), rinfo);
+        state.available.insert(pid.clone(), pinfo);
+        state.default_model = Some(pid);
+
+        let cmd = ModelCommand;
+        let ctx = AppCtx {
+            models: &state,
+            cwd: std::path::Path::new("."),
+            has_session_announcements: false,
+            billing_surface_visible: true,
+            usage_command_visible: true,
+            workflows_available: true,
+            saved_workflows: &[],
+            workflow_runs: &[],
+            screen_mode: crate::app::ScreenMode::Fullscreen,
+            current_title: None,
+        };
+        let items = cmd.suggest_args(&ctx, "").unwrap();
+        let plain = items
+            .iter()
+            .find(|i| i.insert_text == "test/grok-4.5")
+            .unwrap();
+        assert!(
+            plain.display.contains("\u{00b7} default"),
+            "default row must badge, display={}",
+            plain.display
+        );
+        let reasoning = items
+            .iter()
+            .find(|i| i.insert_text.starts_with("test/reasoning-x"))
+            .unwrap();
+        assert!(
+            !reasoning.display.contains("default"),
+            "non-default row must not badge, display={}",
+            reasoning.display
+        );
+    }
+
+    #[test]
     fn model_rows_show_provider_and_disambiguate_duplicate_names() {
         let mut state = ModelState::default();
         let a = acp::ModelId::new(Arc::from("anthropic::claude-haiku-4-5"));
@@ -1423,7 +1471,7 @@ mod tests {
 
     /// The bare `/model <name>` form dispatches
     /// `Action::SetDefaultModel(<ModelId>)` instead of the legacy
-    /// `Action::SwitchModel { effort: None }`. The dispatcher routes
+    /// `Action::SwitchModel` without an effort override. The dispatcher routes
     /// the typed setter through both `Effect::SwitchModel`
     /// (session-level mutation) AND `Effect::PersistSetting`
     /// (next-session default).

@@ -78,6 +78,13 @@ pub struct ModelState {
     pub available: IndexMap<acp::ModelId, acp::ModelInfo>,
     pub current: Option<acp::ModelId>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Pi persisted default model (`settings.json` defaultProvider/defaultModel),
+    /// when known. Distinct from `current`: the selector badges this row `· default`
+    /// (Pi parity). Populated from Pi settings hints, not the ACP wire.
+    pub default_model: Option<acp::ModelId>,
+    /// Pi persisted default thinking level (`settings.json` defaultThinkingLevel),
+    /// when known. Selector badges the matching effort row `· default`.
+    pub default_thinking_level: Option<ReasoningEffort>,
     /// Session-only Pi scoped-model list. Empty means every available model.
     scoped_models: Vec<ScopedModel>,
     /// External override for the context window size (tokens).
@@ -900,6 +907,8 @@ impl From<Option<acp::SessionModelState>> for ModelState {
                     available: models,
                     current: current_model,
                     reasoning_effort,
+                    default_model: None,
+                    default_thinking_level: None,
                     scoped_models: Vec::new(),
                     context_window_override: None,
                     context_window_selection,

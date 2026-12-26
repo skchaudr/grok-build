@@ -1477,6 +1477,7 @@ impl AgentView {
             }
             ActionId::ModelPicker => {
                 let command = "model";
+                self.refresh_pi_model_defaults(command);
                 let items = self.prompt.slash_controller.suggest_command_args(
                     command,
                     "",
@@ -2919,6 +2920,114 @@ mod plan_approval_model_handoff_tests {
         agent.handle_input(&Event::Key(key!(Esc).to_key_event()), &reg);
         assert!(agent.active_modal.is_none());
         assert!(agent.plan_approval_view.is_some());
+    }
+}
+#[cfg(test)]
+mod model_picker_save_default_tests {
+    use super::test_fixtures::make_agent;
+    use crate::actions::ActionRegistry;
+    use crate::app::actions::Action;
+    use crate::app::app_view::InputOutcome;
+    use crate::key;
+    use crate::views::modal::ActiveModal;
+    use agent_client_protocol as acp;
+    use crossterm::event::Event;
+    use std::sync::Arc;
+
+    fn open_model_picker(agent: &mut crate::app::agent_view::AgentView) {
+        let reg = ActionRegistry::defaults();
+        agent.handle_input(&Event::Key(key!('l', CONTROL).to_key_event()), &reg);
+        assert!(
+            matches!(agent.active_modal, Some(ActiveModal::ArgPicker { .. })),
+            "Ctrl+L must open the model picker"
+        );
+    }
+
+    /// Pi parity: Ctrl+S in the model picker saves the highlighted model as
+    /// the default instead of a session-only pick.
+    #[test]
+    fn ctrl_s_in_model_picker_saves_default_model() {
+        let mut agent = make_agent();
+        let id = acp::ModelId::new(Arc::from("test-model"));
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Test Model".to_string()),
+        );
+        agent.session.models.current = Some(id.clone());
+        open_model_picker(&mut agent);
+        let reg = ActionRegistry::defaults();
+        let outcome = agent.handle_input(&Event::Key(key!('s', CONTROL).to_key_event()), &reg);
+        match outcome {
+            InputOutcome::Action(Action::SaveDefaultModel(mid)) => assert_eq!(mid, id),
+            other => panic!("expected SaveDefaultModel, got {other:?}"),
+        }
+        assert!(agent.active_modal.is_none(), "picker closes after save");
+    }
+
+    #[test]
+    fn pi_keyboard_picker_reads_default_and_enter_switches_session_only() {
+        let mut agent = make_agent();
+        agent
+            .prompt
+            .slash_controller
+            .registry_mut()
+            .set_external_agent_with_label(true, Some("grok-pi".into()));
+        let id = acp::ModelId::new(Arc::from("test::test-model"));
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Test Model".to_string()),
+        );
+
+        let dir = tempfile::tempdir().expect("temporary Pi settings directory");
+        let path = dir.path().join("settings.json");
+        let settings = r#"{"defaultProvider":"test","defaultModel":"test-model"}"#;
+        std::fs::write(&path, settings).expect("seed settings");
+        crate::pi_model_cache::with_pi_settings_path_for_test(&path, || {
+            open_model_picker(&mut agent);
+            assert_eq!(agent.session.models.default_model.as_ref(), Some(&id));
+            let outcome = agent.handle_input(
+                &Event::Key(key!(Enter).to_key_event()),
+                &ActionRegistry::defaults(),
+            );
+            assert!(matches!(outcome, InputOutcome::Action(Action::SwitchModel(choice))
+                if choice.model_id == id && choice.effort.is_none()));
+        });
+        assert_eq!(std::fs::read_to_string(path).expect("read settings"), settings);
+    }
+
+    /// Pi parity: Ctrl+S in the chained effort phase saves the default
+    /// thinking level for the pending model.
+    #[test]
+    fn ctrl_s_in_effort_phase_saves_default_thinking_level() {
+        use xai_grok_shell::sampling::types::ReasoningEffort;
+        let mut agent = make_agent();
+        let id = acp::ModelId::new(Arc::from("test::reasoning-x"));
+        let info = acp::ModelInfo::new(id.clone(), "Reasoning X".to_string()).meta(
+            serde_json::json!({ "supportsReasoningEffort": true })
+                .as_object()
+                .cloned(),
+        );
+        agent.session.models.available.insert(id.clone(), info);
+        open_model_picker(&mut agent);
+        let reg = ActionRegistry::defaults();
+        // Enter on the reasoning row chains into the effort phase.
+        agent.handle_input(&Event::Key(key!(Enter).to_key_event()), &reg);
+        assert!(
+            matches!(
+                &agent.active_modal,
+                Some(ActiveModal::ArgPicker { args_query, .. }) if !args_query.is_empty()
+            ),
+            "Enter must chain into the effort phase"
+        );
+        let outcome = agent.handle_input(&Event::Key(key!('s', CONTROL).to_key_event()), &reg);
+        match outcome {
+            InputOutcome::Action(Action::SaveDefaultThinkingLevel {
+                model_id,
+                effort: ReasoningEffort::Xhigh,
+            }) => assert_eq!(model_id, id),
+            other => panic!("expected SaveDefaultThinkingLevel(Xhigh), got {other:?}"),
+        }
+        assert!(agent.active_modal.is_none(), "picker closes after save");
     }
 }
 #[cfg(test)]

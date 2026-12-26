@@ -1525,6 +1525,139 @@ fn set_default_model_external_agent_does_not_persist() {
         "external agent switch must still emit SwitchModel",
     );
 }
+/// Picker Ctrl+S (`SaveDefaultModel`, forced): persists even when the model
+/// is already the session's current model, without a redundant switch.
+#[test]
+fn save_default_model_force_persists_when_already_current() {
+    use agent_client_protocol as acp;
+    use std::sync::Arc;
+    let mut app = test_app_with_agent();
+    let id = acp::ModelId::new(Arc::from("grok-4.5"));
+    let agent_id = AgentId(0);
+    {
+        let agent = app.agents.get_mut(&agent_id).unwrap();
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Grok 4.5".to_string()),
+        );
+        agent.session.models.current = Some(id.clone());
+    }
+    let effects = dispatch(Action::SaveDefaultModel(id.clone()), &mut app);
+    assert_eq!(
+        effects.len(),
+        1,
+        "expected PersistSetting only, got {effects:?}"
+    );
+    assert!(matches!(
+        &effects[0],
+        Effect::PersistSetting {
+            key: "default_model",
+            ..
+        }
+    ));
+    assert_eq!(app.agents[&agent_id].session.models.default_model, Some(id));
+}
+/// Picker Ctrl+S on an effort row (Grok lane): switches the session effort;
+/// no persisted-default claim (Grok lane has no default-effort setting).
+#[test]
+fn save_default_thinking_level_grok_lane_switches_without_persist() {
+    use agent_client_protocol as acp;
+    use std::sync::Arc;
+    use xai_grok_shell::sampling::types::ReasoningEffort;
+    let mut app = test_app_with_agent();
+    let id = acp::ModelId::new(Arc::from("grok-4.5"));
+    let agent_id = AgentId(0);
+    {
+        let agent = app.agents.get_mut(&agent_id).unwrap();
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Grok 4.5".to_string()),
+        );
+        agent.session.models.current = Some(id.clone());
+        agent.session.models.reasoning_effort = Some(ReasoningEffort::Medium);
+    }
+    let effects = dispatch(
+        Action::SaveDefaultThinkingLevel {
+            model_id: id.clone(),
+            effort: ReasoningEffort::High,
+        },
+        &mut app,
+    );
+    assert_eq!(
+        effects.len(),
+        1,
+        "expected SwitchModel only, got {effects:?}"
+    );
+    assert!(matches!(
+        &effects[0],
+        Effect::SwitchModel { choice, .. }
+            if choice.model_id == id && choice.effort == Some(ReasoningEffort::High)
+    ));
+    assert_eq!(
+        app.agents[&agent_id].session.models.default_thinking_level,
+        None
+    );
+}
+/// The same actions in Pi, Claude, or Codex may change the session; only Pi
+/// may write Pi's startup defaults.
+#[test]
+fn save_defaults_writes_pi_settings_only_for_pi_sessions() {
+    use agent_client_protocol as acp;
+    use std::sync::Arc;
+    use xai_grok_shell::sampling::types::ReasoningEffort;
+
+    let dir = tempfile::tempdir().expect("temporary Pi settings directory");
+    let path = dir.path().join("settings.json");
+    let initial = r#"{"theme":"dark"}"#;
+    let id = acp::ModelId::new(Arc::from("anthropic::claude-x"));
+    let agent_id = AgentId(0);
+
+    for (label, is_pi) in [("grok-pi", true), ("claude", false), ("codex", false)] {
+        std::fs::write(&path, initial).expect("seed settings");
+        let mut app = test_app_with_agent();
+        app.external_agent = true;
+        // Use a Pi launcher for every case: the selected session controls saves.
+        app.external_agent_label = Some("grok-pi".into());
+        let agent = app.agents.get_mut(&agent_id).unwrap();
+        agent.agent_label = Some(label.into());
+        agent.session.models.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Claude X".to_string()),
+        );
+        agent.session.models.current = Some(id.clone());
+        agent.session.models.reasoning_effort = Some(ReasoningEffort::Medium);
+        assert_eq!(app.is_pi_agent(agent_id), is_pi);
+
+        crate::pi_model_cache::with_pi_settings_path_for_test(&path, || {
+            let effects = dispatch(Action::SaveDefaultModel(id.clone()), &mut app);
+            assert!(effects.is_empty(), "already current: {effects:?}");
+            let effects = dispatch(
+                Action::SaveDefaultThinkingLevel {
+                    model_id: id.clone(),
+                    effort: ReasoningEffort::High,
+                },
+                &mut app,
+            );
+            assert!(matches!(&effects[..], [Effect::SwitchModel { .. }]));
+        });
+
+        let settings = std::fs::read_to_string(&path).expect("read settings");
+        let models = &app.agents[&agent_id].session.models;
+        if is_pi {
+            assert_eq!(models.default_model.as_ref(), Some(&id));
+            assert_eq!(models.default_thinking_level, Some(ReasoningEffort::High));
+            let doc: serde_json::Value = serde_json::from_str(&settings).expect("parse settings");
+            assert_eq!(doc["defaultProvider"], serde_json::json!("anthropic"));
+            assert_eq!(doc["defaultModel"], serde_json::json!("claude-x"));
+            assert_eq!(doc["defaultThinkingLevel"], serde_json::json!("high"));
+            assert_eq!(doc["theme"], serde_json::json!("dark"));
+        } else {
+            assert_eq!(settings, initial, "{label} wrote Pi settings");
+            assert_eq!(models.default_model, None);
+            assert_eq!(models.default_thinking_level, None);
+        }
+    }
+}
 /// A model counts as used only once the switch is confirmed; passive state,
 /// a pending switch and a failed switch must not add usage.
 #[test]
