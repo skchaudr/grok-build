@@ -178,13 +178,18 @@ const gateChoices = defineHumanChoices({
 const SHOT_PATH = path.join(DATA, "shot.sh");
 /** Saves one Rex block as <name>.png and <name>.txt. Cells the program does not paint take the page colour, so glass shows as pink. */
 const SHOT = `#!/bin/bash
-# shot.sh <run id> <rex block> <picture name> [page colour]
+# shot.sh <run id> <rex block> <picture name> [page colour] [saved picture to put below it]
 set -e
 dir="$(cd "$(dirname "$0")" && pwd)/runs/$(basename "$1")/pictures"; mkdir -p "$dir"; shift
 name="$(basename "$2")"; tmp="$(mktemp -d)"
 rex capture -b "$1" --trim > "$dir/$name.txt"
-{ echo '<meta charset=utf-8><style>body{margin:0;background:'"\${3:-#777}"'}body>div{font:13px/17px Menlo!important;width:max-content}body>div div{display:inline-block!important;height:17px;vertical-align:top}</style>'; rex capture -b "$1" --format=html; } > "$tmp/$name.html"
-qlmanage -t -s 1600 -o "$tmp" "$tmp/$name.html" >/dev/null 2>&1
+rex capture -b "$1" --format=html > "$dir/$name.html"
+cat "$dir/$name.html" > "$tmp/body"
+if [ -n "$4" ]; then cat "$dir/$(basename "$4").html" >> "$tmp/body"; basename "$4" > "$dir/$name.beside"; fi
+# Quick Look draws a page about 1024 by 1024 and cuts off the rest, so shrink the screens to fit.
+zoom="$(perl -CSD -ne 's/<[^>]*>//g; s/&#?[A-Za-z0-9]+;/x/g; chomp; $c = length if length > $c; $r++; END { $z = 1; for ([$c * 7.85, 1000], [$r * 17 + 30, 1000]) { $f = $_->[1] / ($_->[0] || 1); $z = $f if $f < $z } printf "%.3f", $z }' "$tmp/body")"
+{ echo '<meta charset=utf-8><style>body{margin:0;zoom:'"$zoom"';background:'"\${3:-#777}"'}body>div{font:13px/17px Menlo!important;width:max-content;margin-bottom:12px}body>div div{display:inline-block!important;height:17px;vertical-align:top}</style>'; cat "$tmp/body"; } > "$tmp/$name.html"
+qlmanage -t -s 2000 -o "$tmp" "$tmp/$name.html" >/dev/null 2>&1
 mv "$tmp/$name.html.png" "$dir/$name.png"; rm -r "$tmp"
 echo "$dir/$name.png"
 `;
@@ -252,6 +257,23 @@ const themePictures = (ctx: Ctx, since: number) =>
   fs.existsSync(pictureDir(ctx))
     ? fs.readdirSync(pictureDir(ctx)).filter((f) => /^zed-.+\.png$/.test(f) && missingPictures(ctx, [f.slice(0, -4)], since).length === 0)
     : [];
+
+/** The theme picture was saved with one of the best Pi themes below it, and both show the same text. */
+function besidePi(ctx: Ctx, name: string) {
+  const read = (file: string) => {
+    const full = path.join(pictureDir(ctx), file);
+    return fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "";
+  };
+  const other = read(`${name}.beside`).trim();
+  if (!/^pi-best-[123]$/.test(other)) return false;
+  const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const theirs = new Set(lines(read(`${other}.txt`)));
+  const ours = lines(read(`${name}.txt`));
+  return ours.length > 0 && ours.filter((l) => theirs.has(l)).length >= ours.length * 0.7;
+}
+
+/** Words that admit a thing was not checked. */
+const UNTRIED = /\b(?:not|never|nobody|\w+n't)\s+(?:\w+\s+){0,3}?(?:tried|tested|seen|checked|verified|reproduced|opened|looked)\b|\b(?:untested|untried|unverified|unchecked)\b|\b(?:could not|couldn't|cannot|can't|did not|didn't|unable to)\s+(?:\w+\s+)?(?:test|try|check|verify|open|reproduce|show)\b/i;
 
 const saved = (ctx: Ctx, step: string) => path.join(sliceDir(ctx), `${step}.json`);
 const save = (ctx: Ctx, step: string, value: unknown) => fs.writeFileSync(saved(ctx, step), JSON.stringify(value, null, 2));
@@ -411,17 +433,32 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
   });
 }
 
+/** The demo from acpx-polish, so the workflow screen has something to open. */
+const DEMO_WORKFLOW = `import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
+export default defineWorkflow({
+  source: import.meta.url,
+  name: "alpha",
+  title: "Alpha demo",
+  startAt: "step1",
+  nodes: {
+    step1: agent({ agent: "claude", model: "sonnet", allowedTools: ["Read"], prompt: () => "Read file", expectedOutput: '{ "ok": true }' }),
+  },
+  edges: [],
+});
+`;
+
 /** Bombadil presses keys in the built program for 25 seconds, in a throwaway home. What it finds is a note for the reviewer. */
 async function fuzz(signal: AbortSignal) {
   const root = fs.mkdtempSync("/tmp/bombadil-fork-round-3-");
   try {
     const demo = path.join(root, "repos/demo");
-    fs.mkdirSync(demo, { recursive: true });
+    fs.mkdirSync(path.join(demo, ".pi/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(demo, ".pi/workflows/alpha.workflow.ts"), DEMO_WORKFLOW);
     const start = `cd ${demo} && exec env -u PAGER HOME=${root} ${at("target/release/xai-grok-pager")} --agent-cmd ${at("target/release/grok-acpx-acp")}`;
     const spec = fs.existsSync(at(SPEC)) ? ["--specification", at(SPEC)] : [];
     const limits = ["--exit-on-violation", "--columns", "100", "--rows", "32", "--time-limit-fuzz", "25s", "--time-limit-run", "8s"];
     const r = await runAsync("bombadil", ["terminal", "fuzz", ...spec, ...limits, "--output-path", path.join(root, "fuzz.bin"), "--", "sh", "-c", start], signal);
-    if (r.ok) return "Bombadil found nothing.";
+    if (r.ok) return "Bombadil found nothing on the workflow screen, the only screen it opens. It says nothing about chats, the sidebar, subagents, themes or glass.";
     const made = (f: string) => fs.statSync(path.join(root, f)).mtimeMs;
     const trace = fs.readdirSync(root).filter((f) => /^fuzz.*\.bin$/.test(f)).sort((a, b) => made(a) - made(b)).at(-1);
     const screens = trace ? runSync("bombadil", ["trace", path.join(root, trace), "--screen"]).stdout.slice(-6000) : "";
@@ -562,6 +599,7 @@ export default defineWorkflow({
           "- Native Grok: `ssh -t sab-air 'cd /tmp && exec ~/.grok/bin/grok'`. Codex: `ssh -t sab-air 'cd /tmp && exec ~/.local/bin/codex'`. Our fork: " + `\`${GB} claude\` and \`${GB} fork\`.`,
           `- Which keys to press: native Grok's guide is ${REF}/native and Codex's source is ${REF}/codex/codex-rs/tui/src.`,
           "- Make the windows the same size. Start a new chat in each. Send nothing in a chat that was there before you, and change no settings.",
+          "- Native Grok and Codex: one chat each and at most three short messages in each, on the model it opens with. One of native Grok's asks for a subagent. Leave both chats there: a later step opens them again. Name them in notes.",
           "",
           "# The screens, with the picture names to use",
           "1. The session list: `before-sidebar-native`, `before-sidebar-codex`, `before-sidebar-fork`. What a row shows, how a chat loads as you move, going back.",
@@ -695,10 +733,11 @@ export default defineWorkflow({
           "# How to show each",
           "- steer: type to the connected agent yourself while it works, and show its answer to you. Do it with a peer and a built-in subagent in `gb claude`, and with a subagent in `gb pi` and `gb fork`.",
           "- glass: pass `#f0f` as the page colour. Every unpainted cell shows pink, so the prompt box and code blocks must be pink too. Then try a light theme.",
-          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. Switch with \`/theme\` in that one window and save \`zed-<theme name>\` for all ${ZED_THEMES} Zed themes, then the three best Pi themes on the same screen. Look at every one.`,
+          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. In that one window, 100 columns by 30 rows, switch with \`/theme\`. Save \`pi-best-1\` to \`pi-best-3\` first, light and dark both among them. Then, without moving the view, save \`zed-<theme name>\` for all ${ZED_THEMES} Zed themes, each beside the Pi theme nearest to it: \`shot.sh <run> <block> zed-<theme name> '#777' pi-best-2\`. Look at every pair: the Zed theme is on top. The diff must be in every picture.`,
           "- scroll: a long saved chat. `scroll-1`, `scroll-2` and `scroll-3` are three single presses of Down in a row at the bottom edge: the text moves one row each time. Then go through tables, code and folded groups, and say where it jumps, if it does.",
           `- hub: open this run, ${ctx.state.runId}, in \`gb acpx\`. Its \`write\` step has ${SLICES.length} finished agents and your own \`look\` step is running.`,
-          "- parity: the same screens as the `before-` pictures. Put each beside the native one and say what still differs.",
+          "- parity: the same screens as the `before-` pictures. Put each beside the native one and say what still differs. For native Grok and Codex, open the chats `compare` made and send no messages. What it noted:",
+          ...(JSON.parse(fs.readFileSync(saved(ctx, "compare"), "utf8")) as { notes: string[] }).notes.map((n) => `  - ${n}`),
           "- Also check that normal chat, `/theme`, `/traces` and the dashboard still work. Put the theme and glass back as they were.",
           "",
           ...rexRules(ctx, "round3-look"),
@@ -709,7 +748,7 @@ export default defineWorkflow({
           String((ctx.outputs.build_and_fuzz as Dict).bombadilNotes ?? ""),
           "",
           "# Judging",
-          "- A part passes when the pictures show it doing what was asked. Not tried, not seen or partly working is a fail: put it in fixes.",
+          "- A part passes when the pictures show it doing what was asked. Not tried, not seen or partly working is a fail: put it in fixes. A pass or a note that says something was not checked is rejected.",
           "- Small flaws in something that works go in notes. No program is free of bugs, so do not hunt for zero.",
           "- For each picture, say what it shows, in one sentence. If a thing cannot be shown, save a picture of what happens instead and put it in fixes.",
         ].join("\n");
@@ -724,6 +763,8 @@ export default defineWorkflow({
         const untold = PICTURES.filter((p) => !nonEmpty(pictures[p]));
         if (untold.length) fail(`open these and say what they show: ${untold.join(", ")}`);
         const themes = themePictures(ctx, builtAt).length;
+        const unpaired = themePictures(ctx, builtAt).filter((f) => !besidePi(ctx, f.slice(0, -4)));
+        if (unpaired.length) fail(`these are not beside a pi-best picture of the same screen: ${unpaired.join(", ")}`);
         if (themes < ZED_THEMES) fail(`only ${themes} of ${ZED_THEMES} Zed themes have a zed-<name> picture of this build`);
         const parts = SLICES.map((s) => {
           const p = (o.parts as unknown[]).find((x) => isRecord(x) && x.id === s.id);
@@ -732,6 +773,11 @@ export default defineWorkflow({
         });
         const fixes = strings(o.fixes);
         const failed = parts.filter((p) => !p.pass);
+        const claims = [...parts.filter((p) => p.pass).map((p) => `${p.id}: ${p.saw}`), ...strings(o.notes)];
+        const untried = claims.filter((c) => UNTRIED.test(c));
+        if (untried.length) {
+          fail(`these say something was not checked. Check it, or fail that part and put it in fixes. If you did check it, say what you saw:\n${untried.join("\n")}`);
+        }
         if (failed.length && !fixes.length) fail(`say in fixes what is wrong with: ${failed.map((p) => p.id).join(", ")}`);
         if (fixes.length && !failed.length) fail("fixes is not empty, so at least one part did not pass");
         const route = fixes.length && !visited(ctx).includes("look") ? "join" : "gate";
