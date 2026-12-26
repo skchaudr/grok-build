@@ -1,8 +1,8 @@
 // Round 3: finish the Grok Fork upgrade. Shape copied from acpx-polish; every part is proven with pictures, and nothing reaches main until a person says so.
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
   action,
@@ -20,16 +20,17 @@ import {
 } from "@osolmaz/pi-workflows";
 
 /**
- *   prefetch        clean tree, latest main, one Gortex briefing per slice, the picture script
- *   prove           sends real messages to running Claude agents by each route, before any code is written
- *   reproduce       makes the open bugs happen on the installed build, before anyone fixes them
+ *   prefetch        no local code changes, latest main, one Gortex briefing per slice, the picture script
+ *   prove           sends real messages to running Claude agents by each route. It only informs `steer`; it cannot stop the run
+ *   baseline        uses the installed build: what already works is kept, what is broken gets written
  *   compare         pictures of native Grok, Codex and the fork on the same screens
- *   write           one Opus agent per slice, all editing this checkout at once; none of them compiles
- *   join            one Opus makes the slices compile and work together
- *   build_and_fuzz  one release build (only a failed build goes back to join), then 25s of Bombadil as notes
- *   look            fresh Opus uses the build and must bring a picture for every slice; one round of fixes
- *   gate            a person opens the pictures and the build, then says land, fix or stop. No time limit
- *   land, install   push main, install on both Macs
+ *   write           one Opus agent per slice that needs work, all editing this checkout at once; none of them compiles
+ *   join            the one owner of the result: makes the slices compile and work together
+ *   build_and_fuzz  one release build, then 25s of Bombadil as notes. Two compile repairs in a row, then it stops
+ *   look            fresh Opus uses the build: works, broken or unverified for every behaviour. One automatic repair, of broken ones only
+ *   gate            a person opens the pictures and approves this exact build, or says fix or stop. No time limit
+ *   land            pushes only the approved code; if main brought other code, it builds and comes back to the gate
+ *   install         the approved binaries, not a new build, on both Macs
  *
  * The pager's test suite is never compiled or run here.
  */
@@ -44,7 +45,11 @@ const SPEC = "tests/bombadil/grok-acpx.spec.ts";
 const PAGER = "crates/codegen/xai-grok-pager/src";
 const RENDER = "crates/codegen/xai-grok-pager-render/src";
 const GB = path.join(homedir(), ".grok-hub/scripts/hub/gb");
-const ZED_THEMES = 38;
+/** Everything a slice may change, and all that lands. */
+const PATHS = ["crates", "scripts/themes", "docs/custom/THEMES.md"];
+const STAGE = [...PATHS, ":(exclude,glob)**/*.snap.new"];
+const BINARIES = ["xai-grok-pager", "grok-pi-acp", "grok-acpx-acp", "grok-traces"];
+const COMPILE_REPAIRS = 2;
 
 const MODELS = [
   "# Models for test messages",
@@ -53,18 +58,29 @@ const MODELS = [
   "- Keep messages short. Anything that needs no model, such as themes, times, scrolling and the sidebar, is checked with saved chats.",
 ];
 
-type Slice = { id: string; title: string; graph: string; needs?: ("prove" | "reproduce" | "compare")[]; pictures: string[]; brief: string[] };
+/**
+ * `checks` are the behaviours a person can see, by picture name. `baseline` tries them on the installed build first, and
+ * a slice whose checks all work is not written. `fresh` slices are known to be missing, so they skip the baseline.
+ */
+type Slice = { id: string; title: string; graph: string; needs?: ("prove" | "compare")[]; fresh?: boolean; checks: Record<string, string>; brief: string[] };
 const SLICES: Slice[] = [
   {
     id: "steer",
     title: "Steer a main agent and the agent connected to it, in grok claude, gb pi and gb fork",
     graph: "fork session peer agent, claude subagents bridge, composer route child messaging, session sidebar rows, SendMessage tool, acpx named session",
     needs: ["prove"],
-    pictures: ["steer-claude-peer", "steer-claude-main-hears-back", "steer-claude-subagent", "steer-pi", "steer-fork"],
+    fresh: true,
+    checks: {
+      "steer-claude-peer": "In `gb claude`, a peer sits under its main agent in the sidebar, and a message typed there reaches it while it works.",
+      "steer-claude-main-hears-back": "The main agent starts a peer, messages it and reads its answer.",
+      "steer-claude-subagent": "In `gb claude`, a message typed to a built-in subagent reaches it through the main agent.",
+      "steer-pi": "In `gb pi`, a message steers a running subagent.",
+      "steer-fork": "In `gb fork`, a message steers a running subagent.",
+    },
     brief: [
       'Sab: "Main agent --> some other agent connected to it --> interact/steer both". And: "why must it be subagents, why not get a little creative and have peer agents launched by a main agent, then they absolutely can be".',
       "- Peers come first. In `grok claude`, a chat you fork, and a Claude session the main agent starts, are full sessions. They sit under the main agent in the compact sidebar, not only in the full-screen dashboard. Moving to one loads its chat, and typing there goes straight to it, while it works or after.",
-      "- The main agent can start a peer, message it, read its answer and stop it, so peers are not fire and forget. Use the routes that `prove` saw work, listed below. Do not build on one that failed.",
+      "- The main agent can start a peer, message it, read its answer and stop it, so peers are not fire and forget. Use the routes that `prove` saw work, listed below. `arrived` says whether the message got in during the turn, which is what steering needs. Do not build on a route that failed. If none worked, leave Claude out, say so, and do Pi and the fork.",
       "- Claude's built-in subagents get a text box too. The message goes through the main agent's SendMessage tool, and the screen says so. `acp/claude_subagents.rs` says no message can reach a child: that is true only of a direct prompt, so correct it.",
       "- `gb pi`: messaging and steering a subagent is written and was never tried. Read it through end to end and finish what is missing. `gb fork` worked for a reviewer; do not break it.",
       "- A sent message shows whether it is waiting, delivered or refused. It never just disappears.",
@@ -75,7 +91,11 @@ const SLICES: Slice[] = [
     id: "glass",
     title: "Glass background in a see-through Rex window",
     graph: "glass setting apply_glass theme backgrounds, composer background, code block background, selected row background",
-    pictures: ["glass-chat", "glass-prompt-and-code", "glass-light-theme"],
+    checks: {
+      "glass-chat": "With `/glass` on, the chat background is unpainted.",
+      "glass-prompt-and-code": "With `/glass` on, the prompt box, user messages, code blocks and current-line bar are unpainted and still readable.",
+      "glass-light-theme": "The same holds in a light theme, and turning glass off restores the theme exactly.",
+    },
     brief: [
       'Sab: "importantly, I want to experiment with getting a glass or transparent background with my grok fork". Sab\'s terminal is Rex, which supports transparency.',
       "- `/glass` clears the main background today. The prompt box, the user message box, code blocks and the current-line bar stay solid. With glass on, those let the terminal through too.",
@@ -89,10 +109,18 @@ const SLICES: Slice[] = [
     id: "themes",
     title: "Zed themes as rich as the best Pi themes",
     graph: "zed ports theme palette, pi theme map derived colours, curated pi list, diff colours, syntax comment colour",
-    pictures: ["pi-best-1", "pi-best-2", "pi-best-3", "theme-diff-dark", "theme-diff-light"],
+    fresh: true,
+    checks: {
+      "pi-best-1": "The richest Pi theme, on the screen every theme is compared on.",
+      "pi-best-2": "The second richest Pi theme, on the same screen.",
+      "pi-best-3": "The third richest Pi theme, on the same screen.",
+      "theme-diff-dark": "In a dark Zed theme, added, removed and changed words in a diff differ and are readable.",
+      "theme-diff-light": "The same in a light Zed theme.",
+      "theme-coverage": "Beside its Pi theme, every Zed theme shows as many distinct colours for the same things. Picture the weakest pair.",
+    },
     brief: [
       'Sab: "bring in some more Zed themes and do a pass on zed themes to ensure they are getting similar coverage as the best pi themes are getting". And: "There are way too many pi themes".',
-      `- Round 1 brought the Zed themes to ${ZED_THEMES}. Nobody compared them with Pi's. Pick the three richest Pi themes, list every colour role they set to a distinct value, and give each Zed theme the same coverage from its own palette. No role may fall back to a neighbour's colour when the theme's Zed file has a better one.`,
+      `- Round 1 brought the Zed themes to 38. Nobody compared them with Pi's. Pick the three richest Pi themes, list every colour role they set to a distinct value, and give each Zed theme the same coverage from its own palette. No role may fall back to a neighbour's colour when the theme's Zed file has a better one.`,
       "- Fix the source, scripts/themes/zed_port.py, and regenerate. Do not hand-edit generated colours.",
       "- Known faint text: code comments in Ayu Glass Mirage and Kanso Mist against the code background, and grey text in Tokyo Night Dark's session list. Set a minimum contrast in the script for text on every background it is drawn on, so no theme can ship that way.",
       "- Diffs need added, removed and changed-word colours that differ from each other and stay readable.",
@@ -104,24 +132,58 @@ const SLICES: Slice[] = [
     id: "scroll",
     title: "Smooth line-by-line scrolling through a long chat, like Codex",
     graph: "line mode cursor scroll viewport, scrollback nav, gg and G keys, trace view keys, smooth scroll animation",
-    needs: ["reproduce", "compare"],
-    pictures: ["scroll-1", "scroll-2", "scroll-3", "scroll-gg-top"],
+    needs: ["compare"],
+    checks: {
+      "scroll-line-cursor": "Up, Down, j and k move the line cursor one row at a time, and `v` selects whole lines.",
+      "scroll-edge": "Past the bottom or top edge of a long chat, one press moves the view one row, also through tables, code, folded tool groups and very long messages.",
+      "scroll-glide": "Holding the key, half pages, pages and the mouse wheel glide, and the view never jumps to the start of a block.",
+      "scroll-new-text": "Text arriving while scrolled up does not move the view.",
+      "scroll-gg": "`gg` and `G` reach the top and bottom in chats, in transcripts opened from `/traces` and in `gb acpx`.",
+    },
     brief: [
       'Sab: "codex offers transcript navigation that is linewise ... not block navigation which is disorienting, in codex it is smooth scrolling viewport, grok it is jarring".',
+      "- The line cursor itself landed in round 1. Do not redo it. Another agent is adding a character cursor in line_mode.rs and line_nav.rs, so change those two only for `gg` and for what happens at the edge of the view.",
       "- In a long chat, one key press moves the view by at most one row once the cursor reaches the edge. Holding the key, half pages, pages and the mouse wheel glide. The view never jumps to the start of a block, including past folded tool groups, tables, code and very long messages.",
       "- New text arriving while scrolled up never moves the view.",
       "- `gg` did nothing in an opened transcript although `Home` worked. `gg` and `G` work in chats, Traces transcripts and `grok acpx`, with Vim mode on or off, as long as the composer does not have the keyboard.",
-      `- Codex's line mode is ${REF}/codex/codex-rs/tui/src/transcript_view. Read it for behaviour, and write ours on the fork's own types. Start in ${PAGER}/app/agent_view/line_mode.rs and ${PAGER}/scrollback/state/nav.rs.`,
+      `- Codex's line mode is ${REF}/codex/codex-rs/tui/src/transcript_view. Read it for behaviour, and write ours on the fork's own types. Start in ${PAGER}/scrollback/state/nav.rs and ${PAGER}/scrollback/state/line_nav.rs.`,
+    ],
+  },
+  {
+    id: "copy",
+    title: "Copy mode: pick any character with the keyboard, as the mouse already can",
+    graph: "line mode cursor selection, mouse text selection across messages, copy selection text, selection highlight, ctrl-x shortcuts",
+    fresh: true,
+    checks: {
+      "copy-char-cursor": "`Ctrl-X` then `[` puts a cursor on a character where the person is reading, and h, l, j, k and the arrows move it by one character or one displayed row, wrapped rows included.",
+      "copy-across-messages": "With `v`, a selection starts halfway through a wrapped diff line, runs into the next tool call's command and stops mid-line.",
+      "copy-swap-end": "`o` moves the other end, so the starting character can be adjusted.",
+      "copy-same-as-mouse": "`y` puts exactly the same text on the clipboard as selecting the same passage with the mouse.",
+      "copy-whole-lines": "In copy mode `V` selects whole lines, `Y` copies whole lines, and `Enter` copies and returns to the latest message.",
+      "copy-fast-jumps": "`Esc` clears the selection, `q` closes copy mode, and outside it the fast jumps between messages and tool calls and the line cursor with `v` work as before.",
+    },
+    brief: [
+      'Sab: "full vi navigation character selection ... preserving the ability to navigate fast and copy large chunks quickly like today, but then also the ability to slow down and be more fine tuned". And: "Grok already offers multi message spanning mouse copy, I am just asking for the same but with my keyboard".',
+      "- Today the keyboard cursor stays at the left edge and picks whole lines only. The mouse can already start mid-line in a diff, drag into the next tool call and stop partway through its command. Give the keyboard that same precision.",
+      "- Reuse the mouse's own selection for the highlight and for the copied text, so both give the same result. Do not write a second way to turn a selection into text. Trace it first, in the files below.",
+      "- Copy mode is entered on purpose, so nothing outside it changes: the line cursor, its `v`, and the jumps between messages and tool calls stay as they are.",
+      "- Keys in copy mode: `h`/`l` one character, `j`/`k` one displayed row including wrapped rows, arrows the same. `v` selects characters, `V` whole lines, `o` switches ends, `y` copies the selection, `Y` copies whole lines, `Enter` copies and returns to the latest message, `Esc` clears the selection, `q` closes copy mode.",
+      "- Moving up or down keeps the column, also past a shorter row. Wide characters and emoji count as one step. The cursor is visible on every theme, and the view follows it by one row at the edge.",
+      "- `Ctrl-X` opens the shortcuts list today. Keep that, and let `[` pressed next close the list and enter copy mode. The list and the footer name the new keys.",
+      `- Start in ${PAGER}/app/agent_view/line_mode.rs, ${PAGER}/scrollback/state/line_nav.rs, ${PAGER}/app/agent_view/selection.rs and ${PAGER}/scrollback/text_selection.rs. Ctrl-X is in ${PAGER}/app/agent_view/input.rs and ${PAGER}/views/shortcuts_help.rs. Put copy mode in its own file.`,
+      `- Codex's Select Transcript mode is the reference: ${REF}/codex/codex-rs/tui/src/transcript_view/select_mode.rs and select_mode/. Read it for behaviour, and write ours on the fork's own types.`,
     ],
   },
   {
     id: "sidebar",
     title: "Session sidebar: the vanished project folder and the wrong times on old chats",
     graph: "session sidebar groups rows projects, session roster refresh, preview load timestamps, replayed message time",
-    needs: ["reproduce"],
-    pictures: ["sidebar-folder-kept", "sidebar-old-chat-times"],
+    checks: {
+      "sidebar-folder-kept": "The open chat's project folder stays in the sidebar while a subagent runs and after it ends.",
+      "sidebar-old-chat-times": "An old chat previewed in the sidebar shows when each message was written, not when it was loaded.",
+    },
     brief: [
-      "- In `gb claude`, a whole project folder, with the open chat in it, vanished from the sidebar while a subagent ran. Round 2 shipped a guess. Find the cause from `reproduce` below and from the code. If it could not be made to happen, list every path that can drop a group and close each one: the open chat's project is always listed.",
+      "- In `gb claude`, a whole project folder, with the open chat in it, vanished from the sidebar while a subagent ran. Round 2 shipped a guess. Find the cause from what `baseline` saw and from the code. If it could not be made to happen, list every path that can drop a group and close each one: the open chat's project is always listed.",
       "- An old chat previewed in the sidebar shows the time it was loaded on each message. Show when each message was written, from the saved session. If a time is not saved, show none.",
       `- Start in ${PAGER}/app/session_sidebar.rs, ${PAGER}/app/dispatch/session_sidebar.rs and ${PAGER}/views/session_sidebar.rs.`,
     ],
@@ -130,8 +192,11 @@ const SLICES: Slice[] = [
     id: "hub",
     title: "Workflow screen, grok acpx: timings, next agent, message a step",
     graph: "acpx modal run view workflow_agent open agent transcript, traces timeline view, step.message client, footer hints",
-    needs: ["reproduce"],
-    pictures: ["hub-timings", "hub-next-agent", "hub-message-sent"],
+    checks: {
+      "hub-timings": "In a transcript opened from `gb acpx`, `v` opens that agent's timings, and Esc goes back the way it came.",
+      "hub-next-agent": "`Tab` in that transcript moves to the step's next running agent, and wraps round.",
+      "hub-message-sent": "`m` messages the running step, and the message shows as sent, then received, or the screen says why not.",
+    },
     brief: [
       "- In a transcript opened from `grok acpx`, `v` opens the Traces timings for that agent, and Esc returns to the transcript, then to the same step.",
       "- `Tab` in that transcript moves to the next running agent of the step, and wraps round.",
@@ -144,8 +209,11 @@ const SLICES: Slice[] = [
     id: "chat",
     title: "Three chat bugs: double Worked for, /model in gb pi, lost message in gb fork",
     graph: "turn completion worked for marker, woken subagent turn, model command set_model pi, prompt queue busy agent queue panel",
-    needs: ["reproduce"],
-    pictures: ["chat-worked-for-once", "chat-pi-model", "chat-fork-busy-message"],
+    checks: {
+      "chat-worked-for-once": "In `gb fork`, waking a finished subagent with a message shows \"Worked for…\" once.",
+      "chat-pi-model": "`/model` in `gb pi` lets a person choose a model and see it change.",
+      "chat-fork-busy-message": "In `gb fork`, a message sent while the main agent is busy is always on screen as waiting, sent or refused.",
+    },
     brief: [
       '- "Worked for…" appears twice after a finished subagent is woken. One turn gets one line.',
       '- `/model` in `gb pi` fails with "Method not found". Find what Pi\'s adapter does support, use that, and let the person choose a model and see it change.',
@@ -158,18 +226,25 @@ const SLICES: Slice[] = [
     title: "The fork beside native Grok and Codex",
     graph: "session sidebar rows, line navigation, subagent composer queue and status rows",
     needs: ["compare"],
-    pictures: ["pair-sidebar-native", "pair-sidebar-codex", "pair-sidebar-fork", "pair-subagent-native", "pair-subagent-fork", "pair-scroll-codex", "pair-scroll-fork"],
+    fresh: true,
+    checks: {
+      "pair-sidebar-fork": "The fork's session list does what `compare` found native Grok's and Codex's do better. Say what still differs.",
+      "pair-subagent-fork": "The fork's subagent screen does what `compare` found native Grok's does better. Say what still differs.",
+      "pair-scroll-fork": "Reading a long answer in the fork moves as calmly as in Codex. Say what still differs.",
+    },
     brief: [
       'Sab: "they made a lot of improvements and since they do not ship upstream anymore, we have to eyeball it and make the changes ourselves".',
-      "- `compare` below used all three and saved pictures. Open the pictures. Build every difference listed that another slice does not already own.",
+      "- `compare` below used all three and saved pictures. Open the pictures. Build the differences listed that another slice does not already own, and nothing else.",
       `- Codex's source is ${REF}/codex/codex-rs/tui/src and native Grok's guide is ${REF}/native. Read them for behaviour, and write ours on the fork's own types.`,
     ],
   },
 ];
-const PICTURES = SLICES.flatMap((s) => s.pictures);
+/** Tried on the installed build before anything is written. */
+const BASELINE = SLICES.filter((s) => !s.fresh).flatMap((s) => Object.keys(s.checks));
+const CHECKS: Record<string, string> = Object.assign({}, ...SLICES.map((s) => s.checks));
 
 const gateChoices = defineHumanChoices({
-  land: choice({ label: "Land it on main and install on both Macs" }),
+  land: choice({ label: "Land this exact build on main and install it on both Macs" }),
   fix: choice({ label: "Fix this first", input: textInput({ name: "instructions", prompt: "What is wrong?", minLength: 1, maxLength: 8_000 }) }),
   stop: choice({ label: "Stop. Keep the work in the checkout" }),
 });
@@ -224,9 +299,9 @@ function runAsync(command: string, args: string[], signal: AbortSignal) {
   });
 }
 
-function gitOk(args: string[]) {
-  const r = runSync("git", args);
-  if (!r.ok) fail(`git ${args[0]} failed: ${(r.stderr || r.stdout).trim()}`);
+function gitOk(args: string[], env = process.env) {
+  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8", env, maxBuffer: 32 * 1024 * 1024 });
+  if (r.status !== 0) fail(`git ${args[0]} failed: ${(r.stderr || r.stdout || String(r.error ?? "")).trim()}`);
   return r.stdout.trim();
 }
 
@@ -253,10 +328,9 @@ function missingPictures(ctx: Ctx, names: string[], since = 0) {
     return !s || s.size < 5_000 || s.mtimeMs < since;
   });
 }
-const themePictures = (ctx: Ctx, since: number) =>
-  fs.existsSync(pictureDir(ctx))
-    ? fs.readdirSync(pictureDir(ctx)).filter((f) => /^zed-.+\.png$/.test(f) && missingPictures(ctx, [f.slice(0, -4)], since).length === 0)
-    : [];
+/** Picture names of the Zed themes that exist now, read from the generated file, so none can be left out or made up. */
+const zedThemes = () =>
+  [...fs.readFileSync(at(`${RENDER}/theme/zed_ports.rs`), "utf8").matchAll(/pub const fn (\w+)\(\) -> Self/g)].map((m) => `zed-${String(m[1]).replaceAll("_", "-")}`);
 
 /** The theme picture was saved with one of the best Pi themes below it, and both show the same text. */
 function besidePi(ctx: Ctx, name: string) {
@@ -272,17 +346,112 @@ function besidePi(ctx: Ctx, name: string) {
   return ours.length > 0 && ours.filter((l) => theirs.has(l)).length >= ours.length * 0.7;
 }
 
-/** Words that admit a thing was not checked. */
-const UNTRIED = /\b(?:not|never|nobody|\w+n't)\s+(?:\w+\s+){0,3}?(?:tried|tested|seen|checked|verified|reproduced|opened|looked)\b|\b(?:untested|untried|unverified|unchecked)\b|\b(?:could not|couldn't|cannot|can't|did not|didn't|unable to)\s+(?:\w+\s+)?(?:test|try|check|verify|open|reproduce|show)\b/i;
+/** What a tester says about one behaviour. Unverified is an honest answer: a person sees it, and nobody is sent to "fix" it. */
+type Result = { id: string; outcome: "works" | "broken" | "unverified"; did: string; saw: string };
+const RESULT_SHAPE = '"scroll-gg": { "outcome": "works | broken | unverified", "did": "the exact keys", "saw": "what happened on the screen" }';
+const RESULT_RULES = [
+  "- `works`: you did it and the picture shows it. `broken`: you did it and it went wrong. `unverified`: you could not do it, or could not tell. Say why in `saw`.",
+  "- Unverified is an honest answer and is never counted against you. Do not call something broken because you could not test it, and do not call it working because you expect it to.",
+];
+function readResults(o: unknown, checks: string[], ctx: Ctx, prefix = "", since = 0): Result[] {
+  if (!isRecord(o) || !isRecord(o.results)) fail("submit { results }");
+  const all = o.results as Dict;
+  const results = checks.map((id) => {
+    const r = all[id];
+    if (!isRecord(r) || !["works", "broken", "unverified"].includes(String(r.outcome)) || !nonEmpty(r.did) || !nonEmpty(r.saw)) {
+      fail(`${id}: give outcome (works, broken or unverified), did and saw`);
+    }
+    return { id, outcome: r.outcome as Result["outcome"], did: r.did, saw: r.saw };
+  });
+  const missing = missingPictures(ctx, results.filter((r) => r.outcome !== "unverified").map((r) => prefix + r.id), since);
+  if (missing.length) fail(`works and broken need a picture of this build. Missing or too old: ${missing.join(", ")}`);
+  return results;
+}
+
+/** When a message reached an agent, read from that agent's own transcript: with tool calls before and after it, it got in during the turn. */
+function arrival(file: string, word: string) {
+  const lines = fs.readFileSync(file, "utf8").split("\n").flatMap((line) => {
+    try {
+      return [JSON.parse(line) as Dict];
+    } catch {
+      return [];
+    }
+  });
+  const got = lines.findIndex((l) => (l.type === "user" || l.type === "attachment") && JSON.stringify(l).includes(word));
+  const usedTool = (part: Dict[]) => part.some((l) => l.type === "assistant" && JSON.stringify(l).includes('"type":"tool_use"'));
+  if (got < 0) return "not seen in the transcript";
+  return usedTool(lines.slice(0, got)) && usedTool(lines.slice(got + 1)) ? "during the turn" : "not shown to be during the turn";
+}
+
+/** The code as it stands in the checkout, as one git tree id. The real index is not touched. */
+function codeTree() {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "round-3-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") };
+  try {
+    gitOk(["read-tree", "HEAD"], env);
+    gitOk(["add", "-A", "--", ...STAGE], env);
+    return gitOk(["write-tree"], env);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const sha = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+type Candidate = { tree: string; binaries: Record<string, string> };
+const builtFiles = (): Record<string, string> => Object.fromEntries(BINARIES.map((b) => [b, sha(at(`target/release/${b}`))]));
+const candidateOf = (ctx: Ctx) => (ctx.outputs.build_and_fuzz as { candidate: Candidate }).candidate;
+/** Why the checkout is no longer the build that was looked at, or nothing. */
+function changedSince(c: Candidate) {
+  if (codeTree() !== c.tree) return "the code changed after it was built";
+  const now = builtFiles();
+  const other = BINARIES.filter((b) => now[b] !== c.binaries[b]);
+  return other.length ? `rebuilt since: ${other.join(", ")}` : "";
+}
+
+/** Code files that differ from the commit this run started on. */
+function changedFiles(ctx: Ctx) {
+  const { baseHead } = load(ctx, "base", { baseHead: "HEAD" });
+  const list = (args: string[]) => gitOk(args).split("\n").filter(Boolean);
+  return new Set([...list(["diff", "--name-only", baseHead, "--", ...PATHS]), ...list(["ls-files", "--others", "--exclude-standard", "--", ...PATHS])]);
+}
 
 const saved = (ctx: Ctx, step: string) => path.join(sliceDir(ctx), `${step}.json`);
 const save = (ctx: Ctx, step: string, value: unknown) => fs.writeFileSync(saved(ctx, step), JSON.stringify(value, null, 2));
 
+function load<T>(ctx: Ctx, step: string, otherwise: T): T {
+  return fs.existsSync(saved(ctx, step)) ? (JSON.parse(fs.readFileSync(saved(ctx, step), "utf8")) as T) : otherwise;
+}
+
+/** What `baseline` saw decides what is written: a slice with nothing broken or unknown is left alone. */
+function plan(ctx: Ctx) {
+  const seen = load<Result[]>(ctx, "baseline", []);
+  const { differences } = load<{ differences: unknown[] }>(ctx, "compare", { differences: [] });
+  return SLICES.map((slice) => {
+    const results = seen.filter((r) => r.id in slice.checks);
+    const working = results.filter((r) => r.outcome === "works");
+    const write = slice.id === "parity" ? differences.length > 0 : slice.fresh === true || working.length < Object.keys(slice.checks).length;
+    return { slice, results, working, write };
+  });
+}
+
 /** A slice's instructions, with what the earlier steps found on a real screen. */
 function briefOf(slice: Slice, ctx: Ctx) {
+  const mine = plan(ctx).find((p) => p.slice.id === slice.id);
+  const working = mine?.working ?? [];
+  const seen = (mine?.results ?? []).filter((r) => r.outcome !== "works");
   return [
     ...slice.brief,
-    ...(slice.needs ?? []).flatMap((step) => ["", `What \`${step}\` found, its pictures are in ${pictureDir(ctx)}:`, fs.readFileSync(saved(ctx, step), "utf8")]),
+    "",
+    "What must be true at the end:",
+    ...Object.entries(slice.checks).filter(([id]) => !working.some((r) => r.id === id)).map(([id, what]) => `- ${id}: ${what}`),
+    ...(working.length ? ["", "Already works on the installed build. Keep it exactly as it is, and do not rewrite it:", ...working.map((r) => `- ${CHECKS[r.id]}`)] : []),
+    ...(seen.length
+      ? [
+          "",
+          `What a tester saw on the installed build. Pictures are \`before-<name>\` in ${pictureDir(ctx)}. Where it says unverified, read the code, and change it only if the code shows a fault:`,
+          ...seen.map((r) => `- ${r.id}, ${r.outcome}. Did: ${r.did} Saw: ${r.saw}`),
+        ]
+      : []),
+    ...(slice.needs ?? []).flatMap((step) => ["", `What \`${step}\` found:`, JSON.stringify(load<unknown>(ctx, step, "Nothing: that step did not finish."), null, 1)]),
   ];
 }
 
@@ -334,7 +503,11 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
   const signal = ctx.signal;
   const report = path.join(dir, `${slice.id}.md`);
   const sessionFile = path.join(dir, `${slice.id}.session`);
-  if (fs.existsSync(report)) {
+  // A report only counts while the files it changed are still changed: the checkout may have been cleaned since.
+  const touchedFile = path.join(dir, `${slice.id}.files.json`);
+  const before = fs.existsSync(touchedFile) ? (JSON.parse(fs.readFileSync(touchedFile, "utf8")) as string[]) : [];
+  const still = changedFiles(ctx);
+  if (fs.existsSync(report) && before.length && before.every((f) => still.has(f))) {
     const text = fs.readFileSync(report, "utf8");
     if (fs.existsSync(sessionFile)) {
       const done = agentPublisher(publish, slice, fs.readFileSync(sessionFile, "utf8").trim());
@@ -349,7 +522,7 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
     ...briefOf(slice, ctx),
     "",
     "# Other agents are writing in this same checkout right now",
-    ...SLICES.filter((s) => s.id !== slice.id).map((s) => `- ${s.title}`),
+    ...plan(ctx).filter((p) => p.write && p.slice.id !== slice.id).map((p) => `- ${p.slice.title}`),
     "Leave their work alone, and never undo a change you did not make. In a file you share with them, read the lines again just before you edit, and keep each edit small. Put your own code in new files where that fits.",
     "",
     "# How to work",
@@ -393,6 +566,7 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
     let tail = "";
     let errors = "";
     let result: Dict | undefined;
+    const touched = new Set<string>();
     const take = (line: string) => {
       if (!line.includes('"type":"result"') && !line.includes('"type":"assistant"')) return;
       try {
@@ -400,7 +574,13 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
         if (event.type === "result") result = event;
         const content = isRecord(event.message) ? event.message.content : undefined;
         if (event.type !== "assistant" || !Array.isArray(content)) return;
-        for (const part of content) if (isRecord(part) && part.type === "text" && nonEmpty(part.text)) hub.say(part.text);
+        for (const part of content) {
+          if (!isRecord(part)) continue;
+          if (part.type === "text" && nonEmpty(part.text)) hub.say(part.text);
+          if (part.type === "tool_use" && (part.name === "Edit" || part.name === "Write") && isRecord(part.input)) {
+            touched.add(path.relative(process.cwd(), path.resolve(String(part.input.file_path ?? ""))));
+          }
+        }
       } catch {
         // Not a whole event.
       }
@@ -423,10 +603,15 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
       take(tail);
       log.end();
       const text = String(result?.result ?? "");
-      const ok = code === 0 && result?.is_error !== true && text.trim() !== "";
-      if (ok) fs.writeFileSync(report, text);
+      const changed = changedFiles(ctx);
+      const files = [...touched].filter((f) => changed.has(f));
+      const ok = code === 0 && result?.is_error !== true && text.trim() !== "" && files.length > 0;
+      if (ok) {
+        fs.writeFileSync(touchedFile, JSON.stringify(files, null, 1));
+        fs.writeFileSync(report, text);
+      }
       hub.end(ok);
-      resolve({ id: slice.id, ok, report: ok ? text : `stopped early (exit ${code}). ${text || errors}` });
+      resolve({ id: slice.id, ok, report: ok ? text : `stopped early (exit ${code}, ${files.length} files changed). ${text || errors}` });
     });
     child.stdin.on("error", () => {});
     child.stdin.end(prompt);
@@ -480,16 +665,21 @@ export default defineWorkflow({
       statusDetail: "Clean tree, latest main, Gortex briefings",
       timeoutMs: 10 * 60_000,
       run: (ctx) => {
+        const head = () => gitOk(["rev-parse", "HEAD"]);
         if (continued(ctx)) {
-          const lost = ["prove", "reproduce", "compare"].filter((step) => !fs.existsSync(saved(ctx, step)));
+          const lost = ["base", "baseline", "compare"].filter((step) => !fs.existsSync(saved(ctx, step)));
           if (lost.length) fail(`cannot continue, nothing saved from: ${lost.join(", ")}`);
+          const { baseHead } = load(ctx, "base", { baseHead: "" });
+          if (baseHead !== head()) fail(`cannot continue: that run started on ${baseHead}, and the checkout is on ${head()}`);
         } else {
-          const dirty = gitOk(["status", "--porcelain"]);
-          if (dirty) fail(`the checkout must be clean before several agents write in it:\n${dirty}`);
+          // Files outside the code, such as notes beside the workflows, neither block the run nor land with it.
+          const dirty = [gitOk(["status", "--porcelain", "--untracked-files=no"]), gitOk(["ls-files", "--others", "--exclude-standard", "--", ...PATHS])].filter(Boolean).join("\n");
+          if (dirty) fail(`the code must be unchanged before several agents write in it:\n${dirty}`);
           gitOk(["pull", "--ff-only", "origin", "main"]);
         }
         fs.mkdirSync(pictureDir(ctx), { recursive: true });
         fs.writeFileSync(SHOT_PATH, SHOT, { mode: 0o755 });
+        if (!continued(ctx)) save(ctx, "base", { baseHead: head() });
         const briefings: Record<string, string> = {};
         for (const s of SLICES) {
           const r = runSync("gortex", ["--no-progress", "--loading-wait", "120s", "context", "-t", s.graph, "--index", process.cwd(), "-n", "14", "--token-budget", "5000"]);
@@ -497,7 +687,7 @@ export default defineWorkflow({
           briefings[s.id] = r.stdout.slice(0, 28_000);
         }
         const nonce = `heron-${randomUUID().slice(0, 8)}`;
-        return { route: continued(ctx) ? "write" : "prove", briefings, nonce, baseHead: gitOk(["rev-parse", "HEAD"]) };
+        return { route: continued(ctx) ? "write" : "prove", briefings, nonce, baseHead: head() };
       },
     }),
 
@@ -517,7 +707,7 @@ export default defineWorkflow({
           "3. `session-peer`: two separate Claude Code sessions, where one messages the other with SendMessage. `claude --help` covers `--bg`, `agents` and `attach`, and there is a setting for messages from your other sessions. Set it with `--settings` for this test only; never edit a settings file.",
           `In each, the message is: "End your final answer with the word ${nonce}."`,
           "",
-          "A route worked only if the agent that was already running received the message and its answer ended with that word. Say when it arrived: during the work, or only after the turn ended. If a route fails, try a second way before you give up on it, and give the exact error.",
+          "A route worked only if the agent that was already running received the message and its answer ended with that word. Send it while the agent still has work left: its transcript is checked for whether it got in during the turn. If a route fails, try a second way before you give up on it, and give the exact error.",
           "End every session you started.",
           "",
           ...rexRules(ctx, "round3-prove"),
@@ -526,7 +716,7 @@ export default defineWorkflow({
         ].join("\n");
       },
       expectedOutput:
-        '{ "routes": [{ "route": "subagent | acpx-peer | session-peer", "worked": true, "arrived": "during the work", "how": "exact commands or tool calls", "reply": "the answer, word for word", "transcript": "/full/path/to/the/receiving/agent.jsonl", "error": "" }] }',
+        '{ "routes": [{ "route": "subagent | acpx-peer | session-peer", "worked": true, "how": "exact commands or tool calls", "reply": "the answer, word for word", "transcript": "/full/path/to/the/receiving/agent.jsonl", "error": "" }] }',
       validate: (o, ctx) => {
         if (!isRecord(o) || !Array.isArray(o.routes)) fail("submit { routes }");
         const { nonce } = ctx.outputs.prefetch as { nonce: string };
@@ -539,51 +729,52 @@ export default defineWorkflow({
             const file = String(r.transcript ?? "");
             if (!fs.existsSync(file) || !fs.readFileSync(file, "utf8").includes(nonce)) fail(`${name}: ${nonce} is not in the transcript ${file}`);
           }
-          return { route: name, worked: r.worked, arrived: String(r.arrived ?? ""), how: r.how, reply: String(r.reply ?? ""), error: String(r.error ?? "") };
+          return { route: name, worked: r.worked, arrived: r.worked ? arrival(String(r.transcript), nonce) : "", how: r.how, reply: String(r.reply ?? ""), error: String(r.error ?? "") };
         });
         save(ctx, "prove", routes);
-        return { route: routes.some((r) => r.worked) ? "reproduce" : "stopped", routes };
+        return { routes };
       },
     }),
 
-    reproduce: agent({
+    baseline: agent({
       agent: "claude",
       model: "opus",
       allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(sleep:*)", "Bash(rex:*)", `Bash(${SHOT_PATH}:*)`],
-      timeoutMs: 45 * 60_000,
+      timeoutMs: 90 * 60_000,
       prompt: (ctx) =>
         [
-          "Make these bugs happen in the installed Grok fork, and write down the exact keys that do it. Other agents fix them from your notes. Do not edit files, and do not start or stop workflow runs.",
+          "Use the installed Grok fork and say which of these behaviours work today. What works will be left alone and only the rest gets written, so a wrong answer either breaks something good or leaves a bug in. Do not edit files, and do not start or stop workflow runs.",
           `Open it with \`${GB} claude\`, \`${GB} pi\`, \`${GB} fork\` or \`${GB} acpx\`.`,
+          ...(ctx.results.prove && ctx.results.prove.outcome !== "ok"
+            ? ["", `The step before this one, which tested messaging, ended with ${ctx.results.prove.outcome}: ${ctx.results.prove.error ?? "no error text"}. It may have left its windows open: if \`rex ls\` shows a session named round3-prove, close it with \`rex session kill round3-prove\`. Do not redo its work.`]
+            : []),
           "",
-          "- `folder`: in `gb claude`, with the session sidebar open (F6), a whole project folder, with the open chat in it, vanished while a subagent ran. Try at least four different ways: a subagent running, one finishing, a second chat in another folder, switching away and back.",
-          "- `times`: an old chat previewed in the sidebar shows the time it was loaded instead of when it was written. Compare with the times in its saved file.",
-          "- `gg`: in a transcript opened from `gb acpx` and from `/traces`, `gg` does nothing although Home works. Try with Vim mode on and off.",
-          "- `worked`: in `gb fork`, wake a finished subagent with a message. \"Worked for…\" appears twice.",
-          "- `model`: `/model` in `gb pi` fails with \"Method not found\".",
-          "- `lost`: in `gb fork`, send a message while the main agent is busy with a subagent. It showed up nowhere. Try at least four times, with the queue panel open and closed.",
-          "- `hub`: in `gb acpx`, open a step's agent: what do `v` and `Tab` do? On a running step, what does `m` do? If no step is running, read the code and say so.",
+          "# The behaviours",
+          ...BASELINE.map((id) => `- ${id}: ${CHECKS[id]}`),
           "",
-          "For each, save a picture named `before-<id>`. If it does not happen, say everything you tried. Do not guess at a cause: say what you saw.",
+          "# What was reported before. Try these, and believe only what you see",
+          "- sidebar-folder-kept: with the sidebar open (F6) in `gb claude`, a whole project folder, with the open chat in it, vanished while a subagent ran. Try a subagent running, one finishing, a second chat in another folder, and switching away and back.",
+          "- sidebar-old-chat-times: compare with the times in the chat's saved file.",
+          "- scroll-gg: in an opened transcript `gg` did nothing, although Home worked. Vim mode is on.",
+          "- chat-pi-model: it failed with \"Method not found\".",
+          "- chat-fork-busy-message: a message once showed up nowhere. Try at least four times, with the queue panel open and closed.",
+          "- glass: pass `#f0f` as the page colour to the picture script. Unpainted cells show pink.",
+          "- hub: if no step is running, the keys that need one are unverified.",
           "",
-          ...rexRules(ctx, "round3-reproduce"),
+          "# Outcomes",
+          ...RESULT_RULES,
+          "- A bug that was reported but does not happen after a real try is `unverified`, with everything you tried in `did`.",
+          "- Save each picture as `before-<name>`. Do not guess at a cause: say what you saw.",
+          "",
+          ...rexRules(ctx, "round3-baseline"),
           "",
           ...MODELS,
         ].join("\n"),
-      expectedOutput: '{ "bugs": [{ "id": "folder", "happened": true, "keys": "exact steps", "saw": "what was on the screen", "tried": "everything tried" }] }',
+      expectedOutput: `{ "results": { ${RESULT_SHAPE} } }`,
       validate: (o, ctx) => {
-        if (!isRecord(o) || !Array.isArray(o.bugs)) fail("submit { bugs }");
-        const ids = ["folder", "times", "gg", "worked", "model", "lost", "hub"];
-        const bugs = ids.map((id) => {
-          const b = (o.bugs as unknown[]).find((x) => isRecord(x) && x.id === id);
-          if (!isRecord(b) || typeof b.happened !== "boolean" || !nonEmpty(b.saw) || !nonEmpty(b.keys)) fail(`report ${id} with happened, keys and saw`);
-          if (!b.happened && !nonEmpty(b.tried)) fail(`${id} did not happen: say everything you tried`);
-          return { id, happened: b.happened, keys: b.keys, saw: b.saw, tried: String(b.tried ?? "") };
-        });
-        const missing = missingPictures(ctx, ids.map((id) => `before-${id}`));
-        if (missing.length) fail(`save these pictures: ${missing.join(", ")}`);
-        save(ctx, "reproduce", bugs);
-        return { bugs };
+        const results = readResults(o, BASELINE, ctx, "before-");
+        save(ctx, "baseline", results);
+        return { results };
       },
     }),
 
@@ -614,7 +805,7 @@ export default defineWorkflow({
         ].join("\n"),
       expectedOutput: '{ "differences": [{ "area": "sidebar | scroll | subagents", "theirs": "what native Grok or Codex does", "ours": "what the fork does", "picture": "before-sidebar-codex" }], "notes": [] }',
       validate: (o, ctx) => {
-        if (!isRecord(o) || !Array.isArray(o.differences) || !o.differences.length) fail("submit { differences, notes } with at least one difference");
+        if (!isRecord(o) || !Array.isArray(o.differences)) fail("submit { differences, notes }. No differences is a valid answer");
         const names = ["sidebar-native", "sidebar-codex", "sidebar-fork", "scroll-codex", "scroll-fork", "subagent-native", "subagent-fork"].map((n) => `before-${n}`);
         const missing = missingPictures(ctx, names);
         if (missing.length) fail(`save these pictures: ${missing.join(", ")}`);
@@ -630,16 +821,20 @@ export default defineWorkflow({
 
     write: action({
       effect: idempotentEffect("fork-round-3.write"),
-      statusDetail: `${SLICES.length} Opus agents writing at once`,
+      statusDetail: "One Opus agent per slice that needs work, all at once",
       timeoutMs: 3 * 60 * 60_000,
       run: async (ctx) => {
         const { briefings } = ctx.outputs.prefetch as { briefings: Record<string, string> };
         const updates = updateQueue(ctx);
-        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx, updates.publish)));
+        const todo = plan(ctx).filter((p) => p.write).map((p) => p.slice);
+        const parts = await Promise.all(todo.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx, updates.publish)));
         await updates.drain();
         ctx.signal.throwIfAborted();
-        if (!parts.some((p) => p.ok)) fail(`no slice finished:\n${parts.map((p) => `${p.id}: ${p.report}`).join("\n").slice(-4000)}`);
-        return { parts };
+        const unfinished = parts.filter((p) => !p.ok);
+        if (unfinished.length) {
+          fail(`${unfinished.length} of ${parts.length} slices did not finish. The rest are kept: start again with {"continueRun":"${path.basename(sliceDir(ctx))}"}.\n${unfinished.map((p) => `${p.id}: ${p.report}`).join("\n").slice(-4000)}`);
+        }
+        return { parts, leftAlone: plan(ctx).filter((p) => !p.write).map((p) => p.slice.title) };
       },
     }),
 
@@ -661,13 +856,10 @@ export default defineWorkflow({
           return ["Sab, or the person overseeing this for Sab, used the build and wants this fixed before it lands. Do all of it:", String(answer.input?.instructions ?? ""), "", `Pictures of the build: ${pictureDir(ctx)}`, check].join("\n");
         }
         if (prev === "look") {
-          const seen = ctx.outputs.look as { fixes: string[]; notes: string[] };
+          const broken = (ctx.outputs.look as { results: Result[] }).results.filter((r) => r.outcome === "broken");
           return [
-            "A fresh reviewer used the built program and found that these do not work. Fix them all.",
-            ...seen.fixes.map((f) => `- ${f}`),
-            "",
-            "Its smaller notes. Fix those that are quick and safe:",
-            ...seen.notes.map((n) => `- ${n}`),
+            "A fresh reviewer used the built program and saw these go wrong. Fix these and nothing else.",
+            ...broken.map((r) => `- ${r.id}. Should be: ${CHECKS[r.id]} They did: ${r.did} They saw: ${r.saw}`),
             "",
             `Pictures: ${pictureDir(ctx)}`,
             check,
@@ -678,13 +870,13 @@ export default defineWorkflow({
           "Several agents each wrote a part of an upgrade to the Grok fork in this checkout at the same time. Nothing has been compiled. Make the parts compile and work together as one program.",
           "- `git status` and `git diff` show everything they changed.",
           "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
-          "- Finish any part that stopped early, and anything a report says is missing.",
+          "- Finish what a part was asked for and its report says is missing. Add nothing that was not asked for.",
           "- Fix what they wrote. Do not cut a part out to make it compile.",
           check,
           "",
           ...parts.flatMap((p) => {
             const s = SLICES.find((x) => x.id === p.id);
-            return [`# ${s?.title}${p.ok ? "" : " (STOPPED EARLY)"}`, "What it should do:", ...(s?.brief ?? []), "", "What its agent reported:", p.report, ""];
+            return [`# ${s?.title}`, "What it should do:", ...(s ? briefOf(s, ctx) : []), "", "What its agent reported:", p.report, ""];
           }),
         ].join("\n");
       },
@@ -702,23 +894,30 @@ export default defineWorkflow({
       timeoutMs: 60 * 60_000,
       run: async (ctx) => {
         await waitCargoFree(ctx.signal);
+        const tree = codeTree();
         const build = await runAsync("cargo", ["build", "--release", "--locked", "-p", "xai-grok-pager-bin", "-p", "xai-grok-traces"], ctx.signal);
-        if (!build.ok) return { route: "join", buildError: compileTrouble(build.out), bombadilNotes: "", builtAt: 0 };
+        if (!build.ok) {
+          const steps = visited(ctx);
+          const failedBefore = steps.slice(steps.lastIndexOf("look") + 1).filter((id) => id === "build_and_fuzz").length;
+          return { route: failedBefore >= COMPILE_REPAIRS ? "stopped" : "join", buildError: compileTrouble(build.out), bombadilNotes: "", builtAt: 0 };
+        }
+        if (codeTree() !== tree) fail("the code changed while it was being built, so nobody could say what the build contains");
+        const candidate: Candidate = { tree, binaries: builtFiles() };
         const builtAt = Date.now();
-        return { route: "look", buildError: "", bombadilNotes: await fuzz(ctx.signal), builtAt };
+        return { route: "look", buildError: "", bombadilNotes: await fuzz(ctx.signal), builtAt, candidate };
       },
     }),
 
     look: agent({
       agent: "claude",
       model: "opus",
-      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(rex:*)", `Bash(${SHOT_PATH}:*)`],
-      timeoutMs: 90 * 60_000,
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)", `Bash(${SHOT_PATH}:*)`],
+      timeoutMs: 150 * 60_000,
       prompt: (ctx) => {
         const join = ctx.outputs.join as { summary: string; keys: string[]; gaps: string[] };
         const env = `env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")}`;
         return [
-          "Use the built Grok fork and prove, in pictures, whether each part does what Sab asked for. The last two rounds were passed by reviewers who read screen text and never looked. Do not edit files, and do not start or stop workflow runs.",
+          "Use the built Grok fork and show, in pictures, whether each part does what Sab asked for. The last two rounds were passed by reviewers who read screen text and never looked. Do not edit files, and do not start or stop workflow runs.",
           "",
           "# What the builders say, which is not evidence",
           join.summary,
@@ -728,16 +927,17 @@ export default defineWorkflow({
           "# The new build",
           `\`${env} ${GB} claude\`, and the same with \`pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
           "",
-          "# What was asked for, and the pictures that must exist",
-          ...SLICES.flatMap((s) => [`## ${s.id}: ${s.title}`, ...s.brief, `Pictures: ${s.pictures.join(", ")}`, ""]),
+          "# What was asked for, and what to judge",
+          ...SLICES.flatMap((s) => [`## ${s.id}: ${s.title}`, ...s.brief, "Judge these, each with a picture of the same name:", ...Object.entries(s.checks).map(([id, what]) => `- ${id}: ${what}`), ""]),
           "# How to show each",
           "- steer: type to the connected agent yourself while it works, and show its answer to you. Do it with a peer and a built-in subagent in `gb claude`, and with a subagent in `gb pi` and `gb fork`.",
           "- glass: pass `#f0f` as the page colour. Every unpainted cell shows pink, so the prompt box and code blocks must be pink too. Then try a light theme.",
-          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. In that one window, 100 columns by 30 rows, switch with \`/theme\`. Save \`pi-best-1\` to \`pi-best-3\` first, light and dark both among them. Then, without moving the view, save \`zed-<theme name>\` for all ${ZED_THEMES} Zed themes, each beside the Pi theme nearest to it: \`shot.sh <run> <block> zed-<theme name> '#777' pi-best-2\`. Look at every pair: the Zed theme is on top. The diff must be in every picture.`,
-          "- scroll: a long saved chat. `scroll-1`, `scroll-2` and `scroll-3` are three single presses of Down in a row at the bottom edge: the text moves one row each time. Then go through tables, code and folded groups, and say where it jumps, if it does.",
-          `- hub: open this run, ${ctx.state.runId}, in \`gb acpx\`. Its \`write\` step has ${SLICES.length} finished agents and your own \`look\` step is running.`,
-          "- parity: the same screens as the `before-` pictures. Put each beside the native one and say what still differs. For native Grok and Codex, open the chats `compare` made and send no messages. What it noted:",
-          ...(JSON.parse(fs.readFileSync(saved(ctx, "compare"), "utf8")) as { notes: string[] }).notes.map((n) => `  - ${n}`),
+          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. In that one window, 100 columns by 30 rows, switch with \`/theme\`. Save \`pi-best-1\` to \`pi-best-3\` first, light and dark both among them. Then, without moving the view, save \`zed-<theme name>\` for every Zed theme, each beside the Pi theme nearest to it: \`shot.sh <run> <block> zed-<theme name> '#777' pi-best-2\`. Look at every pair: the Zed theme is on top. The diff must be in every picture. The names: ${zedThemes().join(", ")}.`,
+          "- scroll: a long saved chat. For `scroll-edge`, press Down once at a time at the bottom edge and compare the screen after each press: the text moves one row. Then go through tables, code and folded groups, and say where it jumps, if it does.",
+          "- copy: a saved chat with a wrapped diff followed by a shell tool call. Start halfway through a diff line, extend into the command, stop mid-line, and use `o` to adjust the starting character. Read the copy with `pbpaste`. Then select the same passage with the mouse, compare the two texts character for character, and put both in `saw`. If you cannot drive the mouse from here, `copy-same-as-mouse` is unverified; still give the copied text.",
+          `- hub: open this run, ${ctx.state.runId}, in \`gb acpx\`. Its \`write\` step has several finished agents and your own \`look\` step is running.`,
+          "- parity: the same screens as the `before-` pictures. Compare each with the native one and say what still differs. For native Grok and Codex, open the chats `compare` made and send no messages. What it noted:",
+          ...load<{ notes: string[] }>(ctx, "compare", { notes: [] }).notes.map((n) => `  - ${n}`),
           "- Also check that normal chat, `/theme`, `/traces` and the dashboard still work. Put the theme and glass back as they were.",
           "",
           ...rexRules(ctx, "round3-look"),
@@ -748,40 +948,24 @@ export default defineWorkflow({
           String((ctx.outputs.build_and_fuzz as Dict).bombadilNotes ?? ""),
           "",
           "# Judging",
-          "- A part passes when the pictures show it doing what was asked. Not tried, not seen or partly working is a fail: put it in fixes. A pass or a note that says something was not checked is rejected.",
-          "- Small flaws in something that works go in notes. No program is free of bugs, so do not hunt for zero.",
-          "- For each picture, say what it shows, in one sentence. If a thing cannot be shown, save a picture of what happens instead and put it in fixes.",
+          ...RESULT_RULES,
+          "- Judge what was asked. A small flaw in something that works goes in notes, and the thing still works. No program is free of bugs, so do not hunt for zero.",
+          "- Broken things are repaired once. Unverified ones go to a person, who decides whether they matter.",
         ].join("\n");
       },
-      expectedOutput: '{ "parts": [{ "id": "steer", "pass": true, "saw": "what you did and what happened" }], "pictures": { "steer-claude-peer": "what it shows" }, "fixes": [], "notes": [] }',
+      expectedOutput: `{ "results": { ${RESULT_SHAPE} }, "notes": [] }`,
       validate: (o, ctx) => {
-        if (!isRecord(o) || !Array.isArray(o.parts) || !isRecord(o.pictures) || !Array.isArray(o.fixes)) fail("submit { parts, pictures, fixes, notes }");
         const { builtAt } = ctx.outputs.build_and_fuzz as { builtAt: number };
-        const pictures = o.pictures as Dict;
-        const missing = missingPictures(ctx, PICTURES, builtAt);
-        if (missing.length) fail(`these pictures of the new build are missing or older than it: ${missing.join(", ")}`);
-        const untold = PICTURES.filter((p) => !nonEmpty(pictures[p]));
-        if (untold.length) fail(`open these and say what they show: ${untold.join(", ")}`);
-        const themes = themePictures(ctx, builtAt).length;
-        const unpaired = themePictures(ctx, builtAt).filter((f) => !besidePi(ctx, f.slice(0, -4)));
-        if (unpaired.length) fail(`these are not beside a pi-best picture of the same screen: ${unpaired.join(", ")}`);
-        if (themes < ZED_THEMES) fail(`only ${themes} of ${ZED_THEMES} Zed themes have a zed-<name> picture of this build`);
-        const parts = SLICES.map((s) => {
-          const p = (o.parts as unknown[]).find((x) => isRecord(x) && x.id === s.id);
-          if (!isRecord(p) || typeof p.pass !== "boolean" || !nonEmpty(p.saw)) fail(`judge ${s.id} with pass and saw`);
-          return { id: s.id, title: s.title, pass: p.pass, saw: p.saw };
-        });
-        const fixes = strings(o.fixes);
-        const failed = parts.filter((p) => !p.pass);
-        const claims = [...parts.filter((p) => p.pass).map((p) => `${p.id}: ${p.saw}`), ...strings(o.notes)];
-        const untried = claims.filter((c) => UNTRIED.test(c));
-        if (untried.length) {
-          fail(`these say something was not checked. Check it, or fail that part and put it in fixes. If you did check it, say what you saw:\n${untried.join("\n")}`);
+        const results = readResults(o, Object.keys(CHECKS), ctx, "", builtAt);
+        if (results.find((r) => r.id === "theme-coverage")?.outcome !== "unverified") {
+          const themes = zedThemes();
+          const missing = missingPictures(ctx, themes, builtAt);
+          if (missing.length) fail(`these Zed themes have no picture of this build: ${missing.join(", ")}`);
+          const unpaired = themes.filter((name) => !besidePi(ctx, name));
+          if (unpaired.length) fail(`these are not paired with a pi-best picture of the same screen: ${unpaired.join(", ")}`);
         }
-        if (failed.length && !fixes.length) fail(`say in fixes what is wrong with: ${failed.map((p) => p.id).join(", ")}`);
-        if (fixes.length && !failed.length) fail("fixes is not empty, so at least one part did not pass");
-        const route = fixes.length && !visited(ctx).includes("look") ? "join" : "gate";
-        const result = { route, parts, pictures: Object.fromEntries(PICTURES.map((p) => [p, String(pictures[p])])), fixes, notes: strings(o.notes), pictureDir: pictureDir(ctx) };
+        const route = results.some((r) => r.outcome === "broken") && !visited(ctx).includes("look") ? "join" : "gate";
+        const result = { route, results, notes: strings((o as Dict).notes), pictureDir: pictureDir(ctx) };
         save(ctx, "look", result);
         return result;
       },
@@ -791,20 +975,25 @@ export default defineWorkflow({
       audience: "operator",
       choices: gateChoices,
       request: ({ outputs }) => {
-        const seen = outputs.look as { parts: { title: string; pass: boolean; saw: string }[]; fixes: string[]; pictureDir: string };
-        const passed = seen.parts.filter((p) => p.pass).length;
+        const seen = outputs.look as { results: Result[]; notes: string[]; pictureDir: string };
+        const { candidate } = outputs.build_and_fuzz as { candidate: Candidate };
+        const only = (outcome: Result["outcome"]) => seen.results.filter((r) => r.outcome === outcome);
+        const list = (title: string, items: string[]) =>
+          items.length ? [{ kind: "section" as const, title }, { kind: "bullets" as const, items: items.map((i) => i.slice(0, 400)) }] : [];
+        const said = (r: Result) => `${r.id}: ${r.saw}`;
         return {
-          title: "Round 3: land it, or fix it first?",
-          subject: seen,
+          title: "Round 3: land this build, or fix it first?",
+          subject: { ...seen, candidate },
           presentation: {
             schema: "pi-workflows.decision-presentation.v1",
-            summary: `${passed} of ${seen.parts.length} parts passed. Nothing is on main or installed yet.`,
+            summary: `${only("works").length} of ${seen.results.length} behaviours work, ${only("broken").length} are broken, ${only("unverified").length} could not be checked. This build is not on main or installed yet.`,
             blocks: [
-              { kind: "section", title: "Parts" },
-              { kind: "bullets", items: seen.parts.map((p) => `${p.pass ? "Pass" : "FAIL"}: ${p.title}`) },
-              ...(seen.fixes.length ? [{ kind: "section" as const, title: "Still wrong" }, { kind: "bullets" as const, items: seen.fixes.map((f) => f.slice(0, 400)) }] : []),
+              ...list("Broken", only("broken").map(said)),
+              ...list("Not checked: try these yourself", only("unverified").map(said)),
+              ...list("Works", only("works").map((r) => CHECKS[r.id] ?? r.id)),
+              ...list("Small notes", seen.notes.slice(0, 12)),
               { kind: "section", title: "Before you answer" },
-              { kind: "paragraph", text: `Open the pictures in ${seen.pictureDir}. Glass in a real see-through Rex window has to be seen by eye: pictures only show which cells are unpainted.` },
+              { kind: "paragraph", text: `You approve code ${candidate.tree.slice(0, 12)} and Grok binary ${String(candidate.binaries["xai-grok-pager"]).slice(0, 12)}. Exactly that is pushed and installed. Pictures: ${seen.pictureDir}. Glass in a real see-through Rex window has to be seen by eye.` },
             ],
           },
         };
@@ -813,8 +1002,8 @@ export default defineWorkflow({
 
     stopped: action({
       effect: idempotentEffect("fork-round-3.stopped"),
-      statusDetail: "Stopped. Nothing was committed or installed",
-      run: (ctx) => ({ installed: false, prove: ctx.outputs.prove ?? null, look: ctx.outputs.look ?? null }),
+      statusDetail: "Stopped. Nothing was pushed or installed",
+      run: (ctx) => ({ installed: false, buildError: String((ctx.outputs.build_and_fuzz as Dict | undefined)?.buildError ?? ""), look: ctx.outputs.look ?? null }),
     }),
 
     land: action({
@@ -822,27 +1011,34 @@ export default defineWorkflow({
       statusDetail: "Commit and push main",
       timeoutMs: 30 * 60_000,
       run: async (ctx) => {
-        gitOk(["add", "-A", "--", "crates", "scripts/themes", "docs/custom/THEMES.md", ":(exclude,glob)**/*.snap.new"]);
-        const files = gitOk(["diff", "--cached", "--name-only"]);
-        if (!files) fail("nothing to commit");
-        gitOk([
+        const approved = candidateOf(ctx);
+        const changed = changedSince(approved);
+        if (changed) return { route: "build_and_fuzz", why: changed };
+        gitOk(["add", "-A", "--", ...STAGE]);
+        // After a rebuild the commit already exists, and only repairs, if any, are new.
+        if (gitOk(["diff", "--cached", "--name-only", "--", ...PATHS])) gitOk([
           "commit",
           "-m",
-          "feat(pager): steer connected agents, full glass, richer Zed themes, smooth scrolling, sidebar and chat fixes",
+          "feat(pager): steer connected agents, keyboard copy mode, full glass, richer Zed themes, smooth scrolling, sidebar and chat fixes",
           "-m",
-          "Written by the fork-round-3 workflow: messaging proven first, eight Opus agents at once, one build, pictures of every part, and a person's yes.",
+          "Written by the fork-round-3 workflow: the installed build tried first, one Opus agent per slice at once, pictures of every part, and a person's yes to this exact build.",
           "-m",
           "Co-authored-by: claude-code opus-5.6",
         ]);
+        if (gitOk(["rev-parse", "HEAD^{tree}"]) !== approved.tree) fail("the commit is not the approved code. It is committed here and was not pushed");
         gitOk(["fetch", "origin", "main"]);
         if (!runSync("git", ["merge-base", "--is-ancestor", "origin/main", "HEAD"]).ok) {
-          gitOk(["rebase", "--autostash", "origin/main"]);
-          await waitCargoFree(ctx.signal);
-          const check = await runAsync("cargo", ["check", "--locked", "-p", "xai-grok-pager", "-p", "xai-grok-pager-bin"], ctx.signal);
-          if (!check.ok) fail(`committed here but not pushed: it does not compile on top of the newest main.\n${compileTrouble(check.out)}`);
+          const code = gitOk(["diff", "--name-only", "HEAD...origin/main", "--", ".", ":(exclude).pi", ":(exclude)docs"]);
+          const rebase = runSync("git", ["rebase", "--autostash", "origin/main"]);
+          if (!rebase.ok) {
+            runSync("git", ["rebase", "--abort"]);
+            fail(`main has changes that clash with this. Committed here, not pushed:\n${(rebase.stderr || rebase.stdout).slice(-3000)}`);
+          }
+          // Other people's code makes this another program than the one that was approved.
+          if (code) return { route: "build_and_fuzz", why: `main brought other code: ${code.split("\n").slice(0, 20).join(", ")}` };
         }
         gitOk(["push", "origin", "HEAD:main"]);
-        return { commit: gitOk(["rev-parse", "HEAD"]), files: files.split("\n") };
+        return { route: "install", commit: gitOk(["rev-parse", "HEAD"]) };
       },
     }),
 
@@ -852,23 +1048,29 @@ export default defineWorkflow({
       timeoutMs: 60 * 60_000,
       run: async (ctx) => {
         await waitCargoFree(ctx.signal);
-        const r = await runAsync("zsh", ["scripts/install-fork.sh"], ctx.signal);
+        const { binaries } = candidateOf(ctx);
+        const now = builtFiles();
+        if (BINARIES.some((b) => now[b] !== binaries[b])) fail("main was pushed, but target/release is no longer the approved build, so nothing was installed");
+        // --as-built copies these files and compares checksums on both Macs. Without it the script would build again.
+        const r = await runAsync("zsh", ["scripts/install-fork.sh", "--as-built"], ctx.signal);
         if (!r.ok) fail(`main was pushed, but install failed:\n${r.out.slice(-4000)}`);
-        const seen = ctx.outputs.look as { fixes: string[]; notes: string[] };
-        return { installed: true, land: ctx.outputs.land, stillWrong: seen.fixes, notes: seen.notes };
+        if (sha(path.join(homedir(), ".grok/bin/grok-fork")) !== binaries["xai-grok-pager"]) fail("the installed Grok is not the approved build");
+        const { results, notes } = ctx.outputs.look as { results: Result[]; notes: string[] };
+        return { installed: true, land: ctx.outputs.land, stillOpen: results.filter((x) => x.outcome !== "works"), notes };
       },
     }),
   },
   edges: [
     { from: "prefetch", switch: { on: "$.route", cases: { prove: "prove", write: "write" } } },
-    { from: "prove", switch: { on: "$.route", cases: { reproduce: "reproduce", stopped: "stopped" } } },
-    { from: "reproduce", to: "compare" },
+    // Messaging is one slice. Whatever happens here, the rest goes on.
+    { from: "prove", switch: { on: "$result.outcome", cases: { ok: "baseline", failed: "baseline", timed_out: "baseline" } } },
+    { from: "baseline", to: "compare" },
     { from: "compare", to: "write" },
     { from: "write", to: "join" },
     { from: "join", to: "build_and_fuzz" },
-    { from: "build_and_fuzz", switch: { on: "$.route", cases: { join: "join", look: "look" } } },
+    { from: "build_and_fuzz", switch: { on: "$.route", cases: { join: "join", look: "look", stopped: "stopped" } } },
     { from: "look", switch: { on: "$.route", cases: { join: "join", gate: "gate" } } },
     humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", fix: "join", stop: "stopped" } }),
-    { from: "land", to: "install" },
+    { from: "land", switch: { on: "$.route", cases: { install: "install", build_and_fuzz: "build_and_fuzz" } } },
   ],
 });
