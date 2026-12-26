@@ -1083,6 +1083,19 @@ fn minimal_will_open_session(term_state: &TerminalState, app: &AppView) -> bool 
         && matches!(app.active_view, ActiveView::Welcome)
         && !app.is_zdr_blocked()
 }
+
+/// `[ui].skip_welcome`: a plain start lands on an empty session instead of the welcome screen.
+///
+/// Full-TUI only: minimal has no welcome screen to skip, and it already opens a session on
+/// its own. The gates deliberately mirror [`minimal_will_open_session`]: a ZDR-blocked account
+/// stays on the welcome notice, while sign-in or folder trust defers the session through
+/// `deferred_startup.new_session` so it opens after the gates resolve.
+fn skip_welcome_active(term_state: &TerminalState, app: &AppView) -> bool {
+    !term_state.screen_mode.is_minimal()
+        && matches!(app.active_view, ActiveView::Welcome)
+        && !app.is_zdr_blocked()
+        && crate::appearance::cache::load_skip_welcome()
+}
 /// Run the main event loop until quit.
 /// Returns a [`RunResult`] with optional exit info (for the resume hint) and a flag for restarting the binary to pick up a downloaded update.
 /// The initial theme MUST come from `term_state.initial_theme`; see [`TerminalState::initial_theme`] for why.
@@ -2020,6 +2033,14 @@ pub(crate) async fn run(
         }
         MaterializedStartup::NewAuto => None,
     };
+    let open_dashboard_at_startup =
+        std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref() == Ok("1");
+    let skip_welcome_at_startup = startup_action.is_none()
+        && args.initial_prompt().is_none()
+        && !open_dashboard_at_startup
+        && !acpx_home_pending
+        && !standalone_traces
+        && skip_welcome_active(&term_state, &app);
     if let Some(action) = startup_action {
         let effs = dispatch::dispatch(action, &mut app);
         if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
@@ -2052,10 +2073,17 @@ pub(crate) async fn run(
             return Ok(finish_run(&mut app));
         }
         presenter.request_presentation(&mut app, terminal, false);
-        if args.initial_prompt().is_none() && !minimal_will_open_session(&term_state, &app) {
+        if args.initial_prompt().is_none()
+            && !minimal_will_open_session(&term_state, &app)
+            && !skip_welcome_at_startup
+        {
             app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
         }
-    } else if args.initial_prompt().is_none() && !minimal_will_open_session(&term_state, &app) {
+    } else if args.initial_prompt().is_none()
+        && !minimal_will_open_session(&term_state, &app)
+        && !skip_welcome_at_startup
+    {
+        // No session work follows: startup ends at interactive.
         app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
     }
     if let Some(initial_prompt) = args.initial_prompt() {
@@ -2071,7 +2099,7 @@ pub(crate) async fn run(
             app.finish_startup(xai_grok_telemetry::startup::StartupOutcome::Ok);
         }
     }
-    if std::env::var("GROK_OPEN_DASHBOARD_AT_STARTUP").as_deref() == Ok("1") {
+    if open_dashboard_at_startup {
         unsafe { std::env::remove_var("GROK_OPEN_DASHBOARD_AT_STARTUP") };
         if app.session_startup_allowed() {
             let effs = dispatch::dispatch(Action::OpenDashboard, &mut app);
@@ -2083,7 +2111,7 @@ pub(crate) async fn run(
             app.deferred_startup.open_dashboard = true;
         }
     }
-    if minimal_will_open_session(&term_state, &app) {
+    if minimal_will_open_session(&term_state, &app) || skip_welcome_at_startup {
         if app.session_startup_allowed() {
             let effs = dispatch::dispatch(Action::NewSession, &mut app);
             if process_effects(effs, &mut tasks, &mut app, &progress_tx) {

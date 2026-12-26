@@ -792,6 +792,7 @@ fn rows_contain_categories_and_settings_through_pr_14() {
             "fork_secondary_model",
             "recap_models",
             "show_tips",
+            "skip_welcome",
             "auto_update",
             "contextual_hints",
             "hunk_tracker_mode",

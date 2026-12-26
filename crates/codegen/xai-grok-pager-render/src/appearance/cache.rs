@@ -30,6 +30,7 @@ const TIMESTAMPS_DEFAULT: bool = true;
 /// Aliased rather than hardcoded so [`UiConfig::SHOW_TIMELINE_DEFAULT`] stays the single source of truth.
 const TIMELINE_DEFAULT: bool = UiConfig::SHOW_TIMELINE_DEFAULT;
 const PAGE_FLIP_ON_SEND_DEFAULT: bool = UiConfig::PAGE_FLIP_ON_SEND_DEFAULT;
+const SKIP_WELCOME_DEFAULT: bool = UiConfig::SKIP_WELCOME_DEFAULT;
 /// Rollout flag.
 const COMBINE_QUEUED_PROMPTS_DEFAULT: bool = false;
 const FOLLOW_UP_BEHAVIOR_DEFAULT: FollowUpBehavior = FollowUpBehavior::Queue;
@@ -176,6 +177,33 @@ pub fn set_page_flip_on_send(enabled: bool) {
     PAGE_FLIP_ON_SEND_LOADED.with(|l| l.set(true));
 }
 
+// -- Skip welcome --------------------------------------------------------------
+
+thread_local! {
+    static SKIP_WELCOME_CURRENT: Cell<bool> = const { Cell::new(SKIP_WELCOME_DEFAULT) };
+    static SKIP_WELCOME_LOADED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Cached `skip_welcome`, seeding from `[ui]` on first call.
+pub fn load_skip_welcome() -> bool {
+    SKIP_WELCOME_LOADED.with(|loaded| {
+        if !loaded.get() {
+            SKIP_WELCOME_CURRENT.with(|c| {
+                c.set(load_bool_from_effective_config(
+                    "skip_welcome",
+                    SKIP_WELCOME_DEFAULT,
+                ))
+            });
+            loaded.set(true);
+        }
+    });
+    SKIP_WELCOME_CURRENT.with(|c| c.get())
+}
+
+pub fn set_skip_welcome(enabled: bool) {
+    SKIP_WELCOME_CURRENT.with(|c| c.set(enabled));
+    SKIP_WELCOME_LOADED.with(|l| l.set(true));
+}
 thread_local! {
     static COMBINE_QUEUED_PROMPTS_CURRENT: Cell<bool> =
         const { Cell::new(COMBINE_QUEUED_PROMPTS_DEFAULT) };
@@ -1200,6 +1228,7 @@ pub fn prime(ui: &UiConfig) {
     set_timestamps(ui.show_timestamps.unwrap_or(TIMESTAMPS_DEFAULT));
     set_show_timeline(ui.show_timeline_enabled());
     set_page_flip_on_send(ui.page_flip_on_send_enabled());
+    set_skip_welcome(ui.skip_welcome_enabled());
     set_combine_queued_prompts(
         ui.combine_queued_prompts
             .unwrap_or(COMBINE_QUEUED_PROMPTS_DEFAULT),
@@ -1398,6 +1427,10 @@ mod tests {
             ui.codemode_expanded_by_default
                 .unwrap_or(CODEMODE_EXPANDED_BY_DEFAULT_DEFAULT)
         );
+        assert_eq!(
+            SKIP_WELCOME_DEFAULT,
+            ui.skip_welcome.unwrap_or(SKIP_WELCOME_DEFAULT)
+        );
         assert_eq!(PI_USER_MARKDOWN_DEFAULT, ui.pi_user_markdown);
         // Deliberately asserting on a constant: the rollout contract pins the default off
         #[allow(clippy::assertions_on_constants)]
@@ -1467,6 +1500,35 @@ mod tests {
             assert!(load_page_flip_on_send());
             set_page_flip_on_send(false);
             assert!(!load_page_flip_on_send());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn set_then_load_round_trips_skip_welcome() {
+        std::thread::spawn(|| {
+            set_skip_welcome(true);
+            assert!(load_skip_welcome());
+            set_skip_welcome(false);
+            assert!(!load_skip_welcome());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn prime_seeds_skip_welcome_from_ui_config() {
+        std::thread::spawn(|| {
+            let ui = UiConfig {
+                skip_welcome: Some(true),
+                ..UiConfig::default()
+            };
+            prime(&ui);
+            assert!(load_skip_welcome());
+            // Unset must fall back to the welcome screen.
+            prime(&UiConfig::default());
+            assert!(!load_skip_welcome());
         })
         .join()
         .unwrap();
