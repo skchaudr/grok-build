@@ -151,26 +151,26 @@ const SLICES: Slice[] = [
   },
   {
     id: "copy",
-    title: "Copy mode: pick any character with the keyboard, as the mouse already can",
-    graph: "line mode cursor selection, mouse text selection across messages, copy selection text, selection highlight, ctrl-x shortcuts",
+    title: "Character cursor: pick any text in the chat with the keyboard, across messages",
+    graph: "line mode cursor selection, mouse text selection hit test nearest in range, copy selection text, selection highlight, fold keys h l, next response jump",
     fresh: true,
     checks: {
-      "copy-char-cursor": "`Ctrl-X` then `[` puts a cursor on a character where the person is reading, and h, l, j, k and the arrows move it by one character or one displayed row, wrapped rows included.",
+      "copy-char-cursor": "`Tab` from the prompt puts a cursor on a character in the chat and `Tab` goes back. h, l, j, k and the arrows move it by one character or one displayed row, wrapped rows included.",
       "copy-across-messages": "With `v`, a selection starts halfway through a wrapped diff line, runs into the next tool call's command and stops mid-line.",
       "copy-swap-end": "`o` moves the other end, so the starting character can be adjusted.",
-      "copy-same-as-mouse": "`y` puts exactly the same text on the clipboard as selecting the same passage with the mouse.",
-      "copy-whole-lines": "In copy mode `V` selects whole lines, `Y` copies whole lines, and `Enter` copies and returns to the latest message.",
-      "copy-fast-jumps": "`Esc` clears the selection, `q` closes copy mode, and outside it the fast jumps between messages and tool calls and the line cursor with `v` work as before.",
+      "copy-same-as-mouse": "A mouse drag also runs from one message into the next, and `y` copies exactly the same text as the mouse does for the same passage.",
+      "copy-whole-lines": "`V` selects whole lines, `Y` copies whole lines, and `Enter` copies the selection and returns to the latest message.",
+      "copy-fast-jumps": "`J`/`K` jump a turn and `{`/`}` jump one message or tool call, and with a selection open they extend it. `Esc` clears the selection, and `e` still folds.",
     },
     brief: [
       'Sab: "full vi navigation character selection ... preserving the ability to navigate fast and copy large chunks quickly like today, but then also the ability to slow down and be more fine tuned". And: "Grok already offers multi message spanning mouse copy, I am just asking for the same but with my keyboard".',
-      "- Today the keyboard cursor stays at the left edge and picks whole lines only. The mouse can already start mid-line in a diff, drag into the next tool call and stop partway through its command. Give the keyboard that same precision.",
-      "- Reuse the mouse's own selection for the highlight and for the copied text, so both give the same result. Do not write a second way to turn a selection into text. Trace it first, in the files below.",
-      "- Copy mode is entered on purpose, so nothing outside it changes: the line cursor, its `v`, and the jumps between messages and tool calls stay as they are.",
-      "- Keys in copy mode: `h`/`l` one character, `j`/`k` one displayed row including wrapped rows, arrows the same. `v` selects characters, `V` whole lines, `o` switches ends, `y` copies the selection, `Y` copies whole lines, `Enter` copies and returns to the latest message, `Esc` clears the selection, `q` closes copy mode.",
+      "- Today the keyboard cursor stays at the left edge and picks whole lines only. Give it any character, and selections that run from the middle of one message to the middle of another.",
+      "- Grok's mouse drag cannot leave the message it starts in: `hit_test_nearest_in_range` keeps the end inside the anchor's entry and range. So extend the shared selection in text_selection.rs until its two ends can sit in different messages, and use it for the mouse and the keyboard: one highlight, one way to turn a selection into text. The messages between the ends are taken whole. Table cell selection inside one table stays as it is.",
+      "- There is no separate copy mode and no `Ctrl-X [`. Sab: \"I am thinking we stick to fast Tab in and fast Tab out\". `Tab` enters the chat with the cursor where the person is reading, and `Tab` leaves, as today. This cursor replaces the line cursor in `lines` navigation; `blocks` navigation stays as it is.",
+      "- Keys in the chat: `h`/`l` one character, `j`/`k` one displayed row including wrapped rows, arrows the same. `v` selects characters, `V` whole lines, `o` switches ends, `y` copies the selection, `Y` copies whole lines, `Enter` copies and returns to the latest message, `Esc` clears the selection. Without a selection, `y`, `Enter` and `Esc` do what they do today.",
       "- Moving up or down keeps the column, also past a shorter row. Wide characters and emoji count as one step. The cursor is visible on every theme, and the view follows it by one row at the edge.",
-      "- `Ctrl-X` opens the shortcuts list today. Keep that, and let `[` pressed next close the list and enter copy mode. The list and the footer name the new keys.",
-      `- Start in ${PAGER}/app/agent_view/line_mode.rs, ${PAGER}/scrollback/state/line_nav.rs, ${PAGER}/app/agent_view/selection.rs and ${PAGER}/scrollback/text_selection.rs. Ctrl-X is in ${PAGER}/app/agent_view/input.rs and ${PAGER}/views/shortcuts_help.rs. Put copy mode in its own file.`,
+      "- Sab: \"upper case J/K ought to preserve the block/message-spanning navigation, and same with {}\". `J`/`K` keep jumping a turn, as today. `{`/`}` are free today: they jump to the previous and next message or tool call. With a selection open, all four extend it. `h`, `l`, Left and Right fold today; in `lines` navigation they move the cursor, and `e`/`E` keep folding. The shortcuts list and the footer name the new keys.",
+      `- Start in ${PAGER}/app/agent_view/line_mode.rs, ${PAGER}/scrollback/state/line_nav.rs, ${PAGER}/app/agent_view/selection.rs and ${PAGER}/scrollback/text_selection.rs. The keys are in ${PAGER}/actions/defaults.rs.`,
       `- Codex's Select Transcript mode is the reference: ${REF}/codex/codex-rs/tui/src/transcript_view/select_mode.rs and select_mode/. Read it for behaviour, and write ours on the fork's own types.`,
     ],
   },
@@ -255,6 +255,7 @@ const SHOT_PATH = path.join(DATA, "shot.sh");
 const SHOT = `#!/bin/bash
 # shot.sh <run id> <rex block> <picture name> [page colour] [saved picture to put below it]
 set -e
+unset REX_BLOCK # with it set, -b only finds blocks in the session this runs from
 dir="$(cd "$(dirname "$0")" && pwd)/runs/$(basename "$1")/pictures"; mkdir -p "$dir"; shift
 name="$(basename "$2")"; tmp="$(mktemp -d)"
 rex capture -b "$1" --trim > "$dir/$name.txt"
@@ -459,7 +460,8 @@ const rexRules = (ctx: Ctx, session: string) => [
   "# Windows",
   `- Make one Rex session, \`rex session new ${session} -c /tmp\`, and open every window there with \`-s ${session} --focus=false --keep-open\`. Open nothing in any other session: that is where Sab works.`,
   "- At most 4 windows at once, and close each when you are done with it. Reuse a window instead of opening another. At the end, `rex session kill " + session + "`, also when something failed.",
-  "- Drive them with `rex send-key`, `rex send` and `rex capture`. Never use Ghostty or tmux.",
+  `- Drive them with \`rex send-key\`, \`rex send\` and \`rex capture\`, always with \`-s ${session} -b <block>\`: without \`-s\`, Rex only looks in the session you run in. Never use Ghostty or tmux.`,
+  "- The mouse works through `rex send`, with columns and rows counted from 1: press `$'\\x1b[<0;COL;ROWM'`, then one `$'\\x1b[<32;COL;ROWM'` for each step of the drag, then release with `$'\\x1b[<0;COL;ROWm'` (small m).",
   "",
   "# Pictures",
   `- \`${SHOT_PATH} ${path.basename(sliceDir(ctx))} <block> <name>\` saves a picture of a block as ${pictureDir(ctx)}/<name>.png. Open each one with Read and look at it. Text from \`rex capture\` is not a picture and proves nothing about looks.`,
@@ -932,9 +934,9 @@ export default defineWorkflow({
           "# How to show each",
           "- steer: type to the connected agent yourself while it works, and show its answer to you. Do it with a peer and a built-in subagent in `gb claude`, and with a subagent in `gb pi` and `gb fork`.",
           "- glass: pass `#f0f` as the page colour. Every unpainted cell shows pink, so the prompt box and code blocks must be pink too. Then try a light theme.",
-          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. In that one window, 100 columns by 30 rows, switch with \`/theme\`. Save \`pi-best-1\` to \`pi-best-3\` first, light and dark both among them. Then, without moving the view, save \`zed-<theme name>\` for every Zed theme, each beside the Pi theme nearest to it: \`shot.sh <run> <block> zed-<theme name> '#777' pi-best-2\`. Look at every pair: the Zed theme is on top. The diff must be in every picture. The names: ${zedThemes().join(", ")}.`,
+          `- themes: open one saved chat with headings, code, a table, a quote and an open diff. In that one window, always at the same size, switch with \`/theme\`. Save \`pi-best-1\` to \`pi-best-3\` first, light and dark both among them. Then, without moving the view, save \`zed-<theme name>\` for every Zed theme, each beside the Pi theme nearest to it: \`shot.sh <run> <block> zed-<theme name> '#777' pi-best-2\`. Look at every pair: the Zed theme is on top. The diff must be in every picture. The names: ${zedThemes().join(", ")}.`,
           "- scroll: a long saved chat. For `scroll-edge`, press Down once at a time at the bottom edge and compare the screen after each press: the text moves one row. Then go through tables, code and folded groups, and say where it jumps, if it does.",
-          "- copy: a saved chat with a wrapped diff followed by a shell tool call. Start halfway through a diff line, extend into the command, stop mid-line, and use `o` to adjust the starting character. Read the copy with `pbpaste`. Then select the same passage with the mouse, compare the two texts character for character, and put both in `saw`. If you cannot drive the mouse from here, `copy-same-as-mouse` is unverified; still give the copied text.",
+          "- copy: a saved chat with a wrapped diff followed by a shell tool call. Start halfway through a diff line, extend into the command, stop mid-line, and use `o` to adjust the starting character. Read the copy with `pbpaste`. Then select the same passage with the mouse, compare the two texts character for character, and put both in `saw`. Save the clipboard with `pbpaste` before you start and put it back at the end.",
           `- hub: open this run, ${ctx.state.runId}, in \`gb acpx\`. Its \`write\` step has several finished agents and your own \`look\` step is running.`,
           "- parity: the same screens as the `before-` pictures. Compare each with the native one and say what still differs. For native Grok and Codex, open the chats `compare` made and send no messages. What it noted:",
           ...load<{ notes: string[] }>(ctx, "compare", { notes: [] }).notes.map((n) => `  - ${n}`),
@@ -1019,7 +1021,7 @@ export default defineWorkflow({
         if (gitOk(["diff", "--cached", "--name-only", "--", ...PATHS])) gitOk([
           "commit",
           "-m",
-          "feat(pager): steer connected agents, keyboard copy mode, full glass, richer Zed themes, smooth scrolling, sidebar and chat fixes",
+          "feat(pager): steer connected agents, character cursor, full glass, richer Zed themes, smooth scrolling, sidebar and chat fixes",
           "-m",
           "Written by the fork-round-3 workflow: the installed build tried first, one Opus agent per slice at once, pictures of every part, and a person's yes to this exact build.",
           "-m",
