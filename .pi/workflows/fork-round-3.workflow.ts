@@ -20,7 +20,8 @@ import {
 } from "@osolmaz/pi-workflows";
 
 /**
- *   prefetch        no local code changes, latest main, one Gortex briefing per part; a failed briefing is repaired
+ *   prepare         no local code changes, latest main. No scouts: each part below carries its own code
+ *                   (`code`), which is copied from the checkout into its writer's prompt
  *   write           one Opus agent per part, all editing this checkout at once; none of them compiles
  *   join            the integrator: finishes unfinished parts, makes everything compile and work together, writes Bombadil's chat flows
  *   build_and_fuzz  one release build, then Bombadil presses the keys on the chat and workflow screens
@@ -46,6 +47,8 @@ const CHAT_SPEC = "tests/bombadil/grok-chat.spec.ts";
 const CHAT_START = "tests/bombadil/grok-chat.sh";
 const PAGER = "crates/codegen/xai-grok-pager/src";
 const RENDER = "crates/codegen/xai-grok-pager-render/src";
+/** The Claude adapter `gb claude` runs, for the writers to read. */
+const CLAUDE_ADAPTER = "/opt/homebrew/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist";
 const GB = path.join(homedir(), ".grok-hub/scripts/hub/gb");
 /** Everything a slice may change, and all that lands. */
 const PATHS = ["crates", "tests/bombadil"];
@@ -61,12 +64,27 @@ const MODELS = [
 ];
 
 /** `done` is what a person can see working at the end. */
-type Slice = { id: string; title: string; graph: string; done: string[]; brief: string[] };
+/** `code` is what the writer needs in hand: "file#function", copied from the checkout into its prompt. */
+type Slice = { id: string; title: string; code: string[]; done: string[]; brief: string[] };
 const SLICES: Slice[] = [
   {
     id: "agents",
     title: "The dashboard as a hub: one open Grok manages many agents, Claude and Pi, in any folder",
-    graph: "dashboard rows peek reply dispatch attach stop, session roster entries origin activity, FetchRoster effect, session sidebar groups rows, dashboard roster rows, composer route send message, fork session peer agent",
+    code: [
+      `${PAGER}/app/roster.rs#RosterEntry`,
+      `${PAGER}/views/dashboard/row.rs#build_rows_with_roster`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_open_dashboard`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_attach`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_dispatch`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_peek_reply`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_question_answer`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_change_location`,
+      `${PAGER}/views/dashboard/peek.rs#compute_peek_fields`,
+      `${PAGER}/app/session_sidebar.rs#set_session_sidebar_roster`,
+      `${PAGER}/app/session_sidebar.rs#fetch_session_sidebar_sessions`,
+      `${PAGER}/app/effects/session_list.rs#session_picker_entry_to_roster`,
+      `${PAGER}/slash/commands/fork.rs#ForkToDashboardCommand`,
+    ],
     done: [
       "From one open Grok, the dashboard starts a Claude agent and a Pi agent in two different folders, and both work while you stay there.",
       "It lists them with the agents already running elsewhere on this Mac, plain `claude` in a terminal included: name, agent, folder, and working, idle or waiting for an answer. One that quits leaves within a few seconds.",
@@ -90,7 +108,7 @@ const SLICES: Slice[] = [
       "- Then the agents already running elsewhere on this Mac, in the same list. It works for a plain `gb claude` with nothing else set up, survives any one Grok stopping, and works between an old and a new build. The likely shape: each Grok announces its own sessions in a folder under ~/.grok and takes messages on its own socket there, and Claude sessions outside Grok come from their files above. If the code shows a better one, use it and say why.",
       "- The change stays in this repository. `gb` lives in another one, so do not depend on changing it.",
       "- A message goes to the process that owns the session, which handles it like a typed message: it steers a working agent and starts a turn in an idle one. Never load a session that is running elsewhere into a second process.",
-      "- For Claude sessions outside Grok, find out how SendMessage delivers and use that. If it can only be done through a Claude agent, send it through the main agent and say so on screen. If an agent can be seen but not messaged, its row says so.",
+      "- Claude sessions outside Grok, preferred: send straight to the socket named in messagingSocketPath, the way Claude's SendMessage does. The session file also has peerProtocol and peerFeatures, and a .key file sits beside it. Alternative: ask a Claude agent this Grok runs to pass the words on with SendMessage, and show that on screen. An agent that can be seen but not messaged says so on its row.",
       "- The announcing folder and socket are for this user only. A message carries its sender's name, and never answers a permission question for the agent that gets it.",
       "- A peer the main agent starts is a full session in this list, not fire and forget. Routes to build on: SendMessage between two Claude sessions, a chat you fork, and a named `acpx claude` session.",
       "- Agents on other machines are not part of this.",
@@ -101,19 +119,34 @@ const SLICES: Slice[] = [
   {
     id: "steer",
     title: "Open a subagent in its own chat with a message box, as native Grok does",
-    graph: "claude subagents bridge, subagent fullscreen view, composer route child messaging, SendMessage tool, follow up behavior steer queue",
+    code: [
+      `${PAGER}/app/agent_view/role.rs#for_spawn`,
+      `${PAGER}/app/agent_view/role.rs#ChildMessageRoute`,
+      `${PAGER}/app/agent_view/role.rs#ChildMessaging`,
+      `${PAGER}/app/agent_view/role.rs#composer_route`,
+      `${PAGER}/app/effects/subagent_message.rs#send`,
+      `${PAGER}/app/dispatch/subagent_message.rs#dispatch_send_subagent_message`,
+      `${PAGER}/app/agent_view/subagent_messages.rs#intercept_child_composer`,
+      `${PAGER}/app/agent_view/subagent_messages.rs#compose_child_message`,
+      `${PAGER}/app/agent_view/subagent_messages.rs#finish_child_message`,
+      `${PAGER}/app/agent_view/subagent_messages.rs#child_composer_hints`,
+      `${PAGER}/app/dispatch/prompt.rs#claude_child_steer_refused`,
+      `${PAGER}/app/dispatch/prompt.rs#try_dispatch_external_pi_child_steer`,
+    ],
     done: [
-      "In `gb claude`, `gb pi` and `gb fork`, a running subagent can be opened from the chat, its text and tool calls appear as they happen, and `Esc` on an empty box returns to the same place. The screen names the key that opens it.",
+      "In `gb claude`, `gb grok-pi` and `gb fork`, a running subagent can be opened from the chat, its text and tool calls appear as they happen, and `Esc` on an empty box returns to the same place. The screen names the key that opens it.",
       "The opened subagent has a message box like the main chat's, and shows whether a message is sending, delivered or refused.",
-      "In `gb claude` and in `gb pi`, a message typed there reaches the running subagent, or the screen says it cannot and points to the dashboard. Say which of the two each one does.",
+      "In `gb claude` and in `gb grok-pi`, a message typed there reaches the running subagent, or the screen says it cannot and points to the dashboard. Say which of the two each one does.",
       "In `gb fork`, a message steers a running subagent.",
     ],
     brief: [
       "Sab: native Grok's new subagents \"open with a new chat box finally\". Match it.",
-      "- Find out first whether it can work for Claude and for Pi: read how each adapter would carry a message to a running subagent, and report the answer for each. Build it where it can work. Where it cannot, the opened subagent says so and names the dashboard's key: the hub part covers that agent. Do not force it.",
       `- Native Grok's guide says how it behaves: ${REF}/native/16-subagents.md, from "When you open a subagent" on. A frame with the child's whole transcript and a composer. \`Enter\` queues or steers as \`follow_up_behavior\` says, the send-now chord steers, \`Space\` goes to the box, \`Esc\` on an empty draft goes back. A refused message keeps its draft and says why.`,
-      "- Claude's built-in subagents: the message goes through the main agent's SendMessage tool. `acp/claude_subagents.rs` says no message can reach a child: that is true only of a direct prompt, so correct it.",
-      "- `gb pi`: messaging and steering a subagent is written and was never tried. Read it through end to end and finish what is missing. `gb fork` worked for a reviewer; do not break it.",
+      "- Claude, preferred: a new `ChildMessageRoute` that sends `_session/steering` to the parent session (`acp/mod.rs` builds that request), telling the main agent to pass these exact words to this subagent with its SendMessage tool. The child's session id is the SDK's task id, which is what SendMessage takes. The subagent's view shows it as sent through the main agent, and as delivered once the SendMessage call for that subagent appears in the parent's stream. Today `for_spawn` refuses every Claude child, and the comment at the top of `acp/claude_subagents.rs` explains why a direct prompt cannot work.",
+      `- The Claude adapter's source is in ${CLAUDE_ADAPTER}: steering-priority.js, native-subagents.js and async-tasks.js.`,
+      "- Pi, preferred: `ChildMessageRoute::ChildSession`, a prompt to the child's own session, with `sendNow` to steer. It is written on both sides and was never tried: crates/codegen/pi-grok-adapter/src/pi_adapter/agent.rs and queue_bridge.rs are the receiving side. That adapter is `gb grok-pi`. `gb pi` runs the stock `pi-acp`, whose source has nothing about subagents.",
+      "- Fork: `ChildMessageRoute::Address` worked for a reviewer. Do not break it.",
+      "- Alternative, for any agent the preferred way cannot serve: the opened subagent stays readable, says in one line that it takes no messages, and names the key that opens the dashboard, where a full agent can be started and messaged.",
       "- Sab: \"right now I do not know if I can even watch subagents\". Down from an empty prompt already reaches a running subagent. While one runs, the chat names the key that opens it. The opened view updates live, in all three agents.",
       `- Start in ${PAGER}/acp/claude_subagents.rs and ${PAGER}/app/agent_view/role.rs.`,
     ],
@@ -121,7 +154,12 @@ const SLICES: Slice[] = [
   {
     id: "glass",
     title: "Glass background in a see-through Rex window",
-    graph: "glass setting apply_glass theme backgrounds, composer background, code block background, selected row background",
+    code: [
+      `${RENDER}/theme/glass.rs#Page`,
+      `${RENDER}/theme/glass.rs#scope`,
+      `${RENDER}/theme/glass.rs#apply`,
+      `${RENDER}/theme/glass.rs#canvas_of`,
+    ],
     done: [
       "With `/glass` on, the chat background is unpainted.",
       "With `/glass` on, the prompt box, user messages, code blocks and current-line bar are unpainted and still readable.",
@@ -139,7 +177,16 @@ const SLICES: Slice[] = [
   {
     id: "scroll",
     title: "Smooth line-by-line scrolling through a long chat, like Codex",
-    graph: "line mode cursor scroll viewport, scrollback nav, gg and G keys, trace view keys, smooth scroll animation",
+    code: [
+      `${PAGER}/scrollback/state/nav.rs#scroll_up`,
+      `${PAGER}/scrollback/state/nav.rs#scroll_down`,
+      `${PAGER}/scrollback/state/nav.rs#page_scroll_rows`,
+      `${PAGER}/scrollback/state/nav.rs#goto_top`,
+      `${PAGER}/scrollback/state/nav.rs#goto_bottom`,
+      `${PAGER}/scrollback/state/line_nav.rs#line_cursor_to_top`,
+      `${PAGER}/scrollback/state/line_nav.rs#reveal_line_cursor`,
+      `${PAGER}/scrollback/state/line_nav.rs#page_line_cursor`,
+    ],
     done: [
       "Up, Down, j and k move the cursor one row at a time, and with the cursor at the left edge `v` selects whole lines.",
       "Past the bottom or top edge of a long chat, one press moves the view one row, also through tables, code, folded tool groups and very long messages.",
@@ -159,7 +206,26 @@ const SLICES: Slice[] = [
   {
     id: "copy",
     title: "Move fast, then pick exact text: margin and character selection in the chat, with reply",
-    graph: "line mode cursor selection, mouse text selection hit test nearest in range, copy selection text, selection highlight, fold keys h l, next response jump",
+    code: [
+      `${PAGER}/app/agent_view/line_mode.rs#handle_line_mode_key`,
+      `${PAGER}/app/agent_view/line_mode.rs#handle_line_mode_esc`,
+      `${PAGER}/app/agent_view/line_mode.rs#paint_line_cursor`,
+      `${PAGER}/app/agent_view/line_mode.rs#line_mode_hints`,
+      `${PAGER}/scrollback/state/line_nav.rs#LinePos`,
+      `${PAGER}/scrollback/state/line_nav.rs#LineNav`,
+      `${PAGER}/scrollback/state/line_nav.rs#sync_line_cursor`,
+      `${PAGER}/scrollback/state/line_nav.rs#move_line_cursor`,
+      `${PAGER}/scrollback/state/line_nav.rs#line_cursor_to_response`,
+      `${PAGER}/scrollback/state/line_nav.rs#rows_text`,
+      `${PAGER}/scrollback/state/nav.rs#snap_to_response`,
+      `${PAGER}/scrollback/text_selection.rs#PersistentTextSelection`,
+      `${PAGER}/scrollback/text_selection.rs#SelectionEndpoint`,
+      `${PAGER}/scrollback/text_selection.rs#hit_test_nearest_in_range`,
+      `${PAGER}/scrollback/text_selection.rs#reconstruct_selection_text_with_boundaries`,
+      `${PAGER}/app/agent_view/selection.rs#update_active_text_drag`,
+      `${PAGER}/app/agent_view/viewer.rs#insert_quoted_reply`,
+      `${PAGER}/views/block_viewer/selection.rs#format_blockquote`,
+    ],
     done: [
       "`Tab` from the prompt puts the cursor back where it last was in the chat, same row, same character, same view, also after a message was sent and new text arrived. With no earlier place it starts at the end. `Tab` goes back to the prompt.",
       "h, l, j, k and the arrows move by one character or one displayed row, wrapped rows included. w, b, e, 0, ^ and $ move by word and to the ends of the row, as in vi. `h` on the first character goes to the margin.",
@@ -194,7 +260,20 @@ const SLICES: Slice[] = [
   {
     id: "sidebar",
     title: "Session sidebar: switch chats beside the one you are reading, and its two bugs",
-    graph: "session sidebar groups rows projects, session roster refresh, preview load timestamps, ctrl bracket as esc, dashboard overlay prev next session",
+    code: [
+      `${PAGER}/app/session_sidebar.rs#refresh_session_sidebar`,
+      `${PAGER}/app/session_sidebar.rs#session_sidebar_items`,
+      `${PAGER}/app/session_sidebar.rs#wake_session_sidebar`,
+      `${PAGER}/app/session_sidebar.rs#session_sidebar_key`,
+      `${PAGER}/app/dispatch/session_sidebar.rs#dispatch_toggle_session_sidebar`,
+      `${PAGER}/app/dispatch/session_sidebar.rs#show_selected`,
+      `${PAGER}/app/dispatch/session_sidebar.rs#switch`,
+      `${PAGER}/views/session_sidebar.rs#set_items`,
+      `${PAGER}/views/session_sidebar.rs#headers`,
+      `${PAGER}/views/session_sidebar.rs#load_persisted_open`,
+      `${PAGER}/app/event_loop.rs#ctrl_bracket_as_esc`,
+      `${PAGER}/app/dispatch/dashboard.rs#dispatch_dashboard_overlay_cycle`,
+    ],
     done: [
       "With two chats in one repository and a third in another, the sidebar groups them by repository, one row each with a title, status or age, and the chat beside it keeps most of the width. Give the sidebar's width in columns.",
       "With the list focused, j, k and the arrows move the highlight while the chat you were reading stays in view, and `Enter` opens the highlighted chat beside the list.",
@@ -223,7 +302,19 @@ const SLICES: Slice[] = [
   {
     id: "hub",
     title: "Workflow screen, grok acpx: timings, next agent, message a step",
-    graph: "acpx modal run view workflow_agent open agent transcript, traces timeline view, step.message client, footer hints",
+    code: [
+      `${PAGER}/views/workflow_agent.rs#replay`,
+      `${PAGER}/views/workflow_agent.rs#push_step`,
+      `${PAGER}/views/acpx_modal/run.rs#selected_agents`,
+      `${PAGER}/views/acpx_modal/run.rs#running_agent_node`,
+      `${PAGER}/views/acpx_modal/run.rs#live_conversation`,
+      `${PAGER}/views/acpx_modal/run.rs#shortcuts`,
+      `${PAGER}/views/acpx_modal.rs#StepMessageBar`,
+      `${PAGER}/piw/client.rs#send_step_message`,
+      `${PAGER}/app/dispatch/standalone_traces.rs#open_acpx`,
+      `${PAGER}/app/dispatch/standalone_traces.rs#open_live_in`,
+      `${PAGER}/app/dispatch/standalone_traces.rs#leave_view`,
+    ],
     done: [
       "In a transcript opened from `gb acpx`, `v` opens that agent's timings, and Esc goes back the way it came.",
       "`Tab` in that transcript moves to the step's next running agent, and wraps round.",
@@ -240,7 +331,16 @@ const SLICES: Slice[] = [
   {
     id: "chat",
     title: "Three chat bugs: double Worked for, /model in gb pi, lost message in gb fork",
-    graph: "turn completion worked for marker, woken subagent turn, model command set_model pi, prompt queue busy agent queue panel",
+    code: [
+      `${PAGER}/app/turn_completion.rs#push_turn_terminal_marker`,
+      `${PAGER}/app/turn_completion.rs#finalize_turn_from_terminal`,
+      `${PAGER}/app/turn_completion.rs#finalize_child_view_turn`,
+      `${PAGER}/app/turn_completion.rs#terminal_marker`,
+      `${PAGER}/slash/commands/model.rs#run`,
+      `${PAGER}/app/dispatch/prompt.rs#dispatch_send_prompt`,
+      `${PAGER}/app/dispatch/prompt.rs#dispatch_queue_follow_up`,
+      `${PAGER}/app/dispatch/prompt.rs#handle_prompt_response`,
+    ],
     done: [
       "In `gb fork`, waking a finished subagent with a message shows \"Worked for…\" once.",
       "`/model` in `gb pi` lets a person choose a model and see it change.",
@@ -248,7 +348,7 @@ const SLICES: Slice[] = [
     ],
     brief: [
       '- "Worked for…" appears twice after a finished subagent is woken. One turn gets one line.',
-      '- `/model` in `gb pi` fails with "Method not found". Find what Pi\'s adapter does support, use that, and let the person choose a model and see it change.',
+      '- `/model` in `gb pi` fails with "Method not found". `gb pi` runs the stock `pi-acp` (/opt/homebrew/lib/node_modules/pi-acp/dist/index.js), which offers both `unstable_setSessionModel` and `setSessionConfigOption`; `ModelSwitchWire` in acp/model_state.rs picks the request. Use the one that works, and let the person choose a model and see it change.',
       "- A message sent to a busy main agent in `gb fork` was seen nowhere. Trace a message from Enter to the agent: at every point it is on screen as waiting, sent or refused.",
       `- Start in ${PAGER}/app/turn_completion.rs and ${PAGER}/app/dispatch/prompt.rs.`,
     ],
@@ -374,21 +474,26 @@ function load<T>(ctx: Ctx, step: string, otherwise: T): T {
 
 const briefOf = (slice: Slice) => [...slice.brief, "", "What must work at the end:", ...slice.done.map((d) => `- ${d}`)];
 
-/** Gortex's leads for a part. If it has none, the repo is tracked again; if it still has none, the writer gets its own first. */
-function briefing(slice: Slice) {
-  const ask = () => runSync("gortex", ["--no-progress", "--loading-wait", "120s", "context", "-t", slice.graph, "--index", process.cwd(), "-n", "14", "--token-budget", "5000"]);
-  let r = ask();
-  if (!r.ok || !r.stdout.trim()) {
-    runSync("gortex", ["track", process.cwd()]);
-    r = ask();
-  }
-  return r.ok && r.stdout.trim() ? r.stdout.slice(0, 28_000) : `Gortex was not ready. Get this first, and again until it answers: gortex context -t "${slice.graph}" --index .`;
+/** One function or type of the checkout, with its comments, as `file:line` and text. */
+function excerpt(ref: string) {
+  const [file = "", name = ""] = ref.split("#");
+  const lines = fs.existsSync(at(file)) ? fs.readFileSync(at(file), "utf8").split("\n") : [];
+  const start = lines.findIndex((l) => new RegExp(`^\\s*(pub(\\([^)]*\\))? )?(async )?(const )?(fn|struct|enum) ${name}\\b`).test(l));
+  if (start < 0) return `## ${file}\n\`${name}\` is no longer there by that name. Find it: gortex context -t "${name}" --index .`;
+  let from = start;
+  while (from > 0 && /^\s*(\/\/\/|#\[)/.test(lines[from - 1] ?? "")) from -= 1;
+  const indent = /^\s*/.exec(lines[start] ?? "")?.[0] ?? "";
+  const close = lines.findIndex((l, i) => i > start && l.startsWith(`${indent}}`));
+  const end = close < 0 ? start : close;
+  const last = Math.min(end, from + EXCERPT_LINES - 1);
+  return [`## ${file}:${from + 1}-${end + 1}`, "```rust", ...lines.slice(from, last + 1), "```", ...(last < end ? [`Cut here. Read on from line ${last + 2}.`] : [])].join("\n");
 }
+const EXCERPT_LINES = 160;
 
 const BUILD_ENV = () => `env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")}`;
 const useBuild = (ctx: Ctx, session: string) => [
   "# The build",
-  `\`${BUILD_ENV()} ${GB} claude\`, and the same with \`pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
+  `\`${BUILD_ENV()} ${GB} claude\`, and the same with \`pi\`, \`grok-pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
   `- Workflow screen: open this run, ${ctx.state.runId}, in \`acpx\`. Do not start or stop workflow runs.`,
   "- Glass: `#f0f` as the picture's page colour shows every unpainted cell in pink.",
   "- Agents on this Mac: the list also shows Sab's own running agents. Message, open or stop only the ones you started.",
@@ -451,7 +556,7 @@ function agentPublisher(publish: Publish, slice: Slice, sessionId: string) {
 }
 
 /** One Opus agent writing one slice in this checkout. Its full log is <id>.jsonl and its report is <id>.md. */
-async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionContext, publish: Publish) {
+async function writeSlice(slice: Slice, ctx: WorkflowActionContext, publish: Publish) {
   const dir = sliceDir(ctx);
   const signal = ctx.signal;
   const report = path.join(dir, `${slice.id}.md`);
@@ -481,14 +586,18 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
     "Leave their work alone, and never undo a change you did not make. In a file you share with them, read the lines again just before you edit, and keep each edit small. Put your own code in new files where that fits.",
     "",
     "# How to work",
+    "- Everything you need is in this prompt. Start building, and look things up only as you need them.",
+    "- Where the brief gives a preferred way and an alternative, build the preferred one. Build the alternative only for what the preferred one turns out unable to do, and say in your report what stopped it.",
     "- Edit the files directly. Finish the whole part, wired in, with nothing left as a stub.",
     "- Do not compile, and do not write or repair tests: another agent compiles all the parts together after you. So check each name, type and import against the source as you write.",
     "- Do not run git commands that change anything.",
     '- `gortex` is running for this repo: `gortex context -t "..." --index .` finds code by task. `rg` finds text.',
     "- Never put a person's name in code or comments.",
     "",
-    "# Where to start, from Gortex",
-    briefing,
+    "# The code to change, as it was when this round started",
+    "Other agents may have moved lines since. These are the places to build on, not a limit.",
+    "",
+    ...slice.code.map((ref) => `${excerpt(ref)}\n`),
     "",
     "End with a report: what works now, which keys and settings you added, which files you changed that others share, and what you left out and why. Say plainly what is not finished: the integrator finishes it from your report.",
   ].join("\n");
@@ -510,7 +619,7 @@ async function writeSlice(slice: Slice, briefing: string, ctx: WorkflowActionCon
   const hub = agentPublisher(publish, slice, sessionId);
   const args = [
     "-p", "--model", "opus", "--session-id", sessionId, "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
-    "--add-dir", DATA, REF,
+    "--add-dir", DATA, REF, CLAUDE_ADAPTER,
     "--allowedTools", allowed.join(","),
     "--disallowedTools", denied.join(","),
   ];
@@ -621,13 +730,13 @@ export default defineWorkflow({
   source: import.meta.url,
   name: "fork-round-3",
   title: "Round 3 · finish the Grok Fork upgrade",
-  startAt: "prefetch",
+  startAt: "prepare",
   maxSteps: 60,
   nodes: {
-    prefetch: action({
-      effect: idempotentEffect("fork-round-3.prefetch"),
-      statusDetail: "Clean tree, latest main, Gortex briefings",
-      timeoutMs: 45 * 60_000,
+    prepare: action({
+      effect: idempotentEffect("fork-round-3.prepare"),
+      statusDetail: "Clean tree, latest main",
+      timeoutMs: 10 * 60_000,
       run: (ctx) => {
         const head = () => gitOk(["rev-parse", "HEAD"]);
         if (continued(ctx)) {
@@ -642,7 +751,7 @@ export default defineWorkflow({
         fs.mkdirSync(pictureDir(ctx), { recursive: true });
         fs.writeFileSync(SHOT_PATH, SHOT, { mode: 0o755 });
         if (!continued(ctx)) save(ctx, "base", { baseHead: head() });
-        return { briefings: Object.fromEntries(SLICES.map((s) => [s.id, briefing(s)])), baseHead: head() };
+        return { baseHead: head() };
       },
     }),
 
@@ -651,9 +760,8 @@ export default defineWorkflow({
       statusDetail: "One Opus agent per part, all at once",
       timeoutMs: 3 * 60 * 60_000,
       run: async (ctx) => {
-        const { briefings } = ctx.outputs.prefetch as { briefings: Record<string, string> };
         const updates = updateQueue(ctx);
-        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, briefings[s.id] ?? "", ctx, updates.publish)));
+        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, ctx, updates.publish)));
         await updates.drain();
         ctx.signal.throwIfAborted();
         return { parts };
@@ -905,7 +1013,7 @@ export default defineWorkflow({
     }),
   },
   edges: [
-    { from: "prefetch", to: "write" },
+    { from: "prepare", to: "write" },
     { from: "write", to: "join" },
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { join: "join", try: "try", look: "look", land: "land", gate: "gate" } } },
     // An agent that fails or runs out of time does not end the run: what is there still gets built, looked at and decided on.
