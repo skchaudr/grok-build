@@ -102,6 +102,7 @@ const SLICES: Slice[] = [
       "`/cd <folder>` in a new, empty chat moves it to that folder. A new chat starts in the folder of the one on screen.",
       "Agents in other Grok windows, and plain `claude` in a terminal, are in the same list. One in a Grok window opens beside the list and takes messages. A plain `claude` can only be read, and says so. One that quits leaves within a few seconds.",
       "An agent starts another one with a tool, messages it, reads its answer and stops it.",
+      "`/agent-limit 50`, `/agent-limit 50 2h` and `/agent-limit off` set how many messages agents may send each other. There is no limit until the user sets one.",
     ],
     brief: [
       'Sab: "within one gb process, one TUI, can navigate through multiple different ongoing live running sessions", and "the agents can literally message each other", as in native Grok: "Agents in one session can now message each other while they work ... Each message shows as a row in the transcript, and you can open a running subagent and send it a message yourself".',

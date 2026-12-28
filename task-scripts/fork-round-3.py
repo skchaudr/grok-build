@@ -708,7 +708,9 @@ AGENTS = {
     + src(f"{PAGER}/app/agent.rs", (978, 983))
     + src(f"{PAGER}/app/agent_view/mod.rs", (1634, 1642))
     + src(f"{PAGER}/app/mod.rs", (43, 52))
-    + src(f"{PAGER}/app/actions.rs", (1785, 1835), (1900, 1907), (3121, 3140))
+    + src(f"{PAGER}/slash/commands/mod.rs", (174, 180))
+    + src(f"{PAGER}/app/dispatch/router.rs", (2155, 2166))
+    + src(f"{PAGER}/app/actions.rs", (1166, 1176), (1785, 1835), (1900, 1907), (3121, 3140))
     + src(f"{PAGER}/app/app_view.rs", (926, 940), (1958, 1964), (2076, 2110), (2436, 2449))
     + src(f"{PAGER}/app/effects/mod.rs", (60, 100), (355, 415), (675, 700), (1100, 1106), (1166, 1188))
     + src(f"{PAGER}/app/event_loop.rs", (1208, 1215), (2459, 2468), (2509, 2516), (2778, 2791), (2963, 2976))
@@ -840,8 +842,16 @@ All of these are on `AppView`. Another packet calls `with_peers`, so keep its na
     `dispatch_new_session_inner_with_id`, then put the folder into the agent and its `CreateSession` effect, and give the user back the chat,
     pane and draft that were on screen. The answer has the new `id`. Remember who started it.
   - `Stop`: cancel the turn of an agent the caller started; any other is refused.
-  - Errors are one plain sentence. An agent cannot message itself. After 32 agent messages in a row without the user typing a prompt anywhere in this window,
-    refuse with "32 messages without a word from the user; ask the user first".
+  - Errors are one plain sentence. An agent cannot message itself.
+  - Limit: there is none until the user sets one with `/agent-limit`. Never invent a default.
+    - `/agent-limit 50`: agents may send 50 messages since the user last typed a prompt in this window.
+    - `/agent-limit 50 2h`: at most 50 in any two hours (`m`, `h`, `d`), whatever the user types.
+    - `/agent-limit off` removes it. `/agent-limit` alone shows the limit and how much is used. Anything else: a toast with these forms.
+    - It counts messages from agents, never the user's own. At the limit the message is refused with "The user's limit of 50 agent messages is
+      reached", and the user gets one toast that says so and names `/agent-limit`. Changing the limit takes effect at once.
+    - Kept in `grok_home()/agent-limit.json` (temporary file, then rename) and read at startup, so it survives a restart.
+    - A new `slash/commands/agent_limit.rs` is not needed: put `pub struct AgentLimitCommand` in `peer_hub.rs`, in the shape of `CdCommand`, register it beside
+      `cd::CdCommand`, and add `Action::SetAgentLimit {{ input: String }}`, routed to `AppView::set_agent_limit(&str)`. Parsing is a free function with tests.
 - A peer's chat. Enter on a peer's row in the session list opens it beside the list like any chat, never in the dashboard:
   `open_peer(&mut self, session_id: &str) -> Vec<Effect>`. It is an `AgentView` without a session: build it as `dispatch_new_session_inner_with_id` does
   but send no `CreateSession`; share that code in a helper in lifecycle.rs. Add `pub peer: Option<String>` to `AgentView` with the
