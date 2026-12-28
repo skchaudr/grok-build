@@ -1,4 +1,4 @@
-// Round 3: finish the Grok Fork upgrade. Parallel slices: packets built through `slices acp`, then at most two integrate and review loops, then it lands.
+// Round 3: finish the Grok Fork upgrade. Half the packets go to Neon, half to Opus 5.6. Integrate, review, integrate, one release build, live review, land.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -20,13 +20,16 @@ import {
 
 /**
  *   prepare         the build packets are there and fit the code, no local code changes, latest main
- *   write           `slices acp`: one call per packet, no tools, all at once. A packet that failed is sent once more
+ *   write           Neon's packets through `slices acp`: one call each, no tools, all at once. One that failed is sent once more
+ *   next_opus, opus, keep   Opus 5.6's packets (OPUS), one after another, no tools, as in build-slice. One that failed is sent once more
  *   place           puts the returned edits and new files into this checkout. What does not fit goes to the integrator
- *   integrate       one Opus agent: joins the parts, finishes what is missing, and in the second loop fixes what the review found
- *   build_and_fuzz  one release build, then Bombadil presses the keys on the chat and workflow screens
+ *   integrate       one Opus agent: joins the parts and finishes what is missing; the second time it fixes what review_code found
+ *   compile         `cargo check`. Errors go back to the integrator
+ *   review_code     a fresh Opus reads the whole change against what was asked, before anything is built
+ *   build_and_fuzz  the one release build, then Bombadil presses the keys on the chat and workflow screens
  *   review          a fresh Opus uses the build and says, for each core feature, whether it works
- *   decide          nothing to fix: land. First review with fixes: loop once more. Second review: land if every core feature works
- *   gate            only when a core feature still does not work after two loops, or something broke: a person decides
+ *   decide          every core feature works: land. Otherwise the gate
+ *   gate            a person decides: land, one more pass with a second release build, or stop
  *   land, install   push main, then the same binaries on both Macs
  *
  * The packets are PACKETS, a `slices` tasks file (REPOS, TASKS) plus BASE, the commit they were cut from:
@@ -46,6 +49,9 @@ const REF = path.join(homedir(), ".pi/agent/workflows/fork-upgrade");
 /** The build packets, and the one engine that sends them. */
 const PACKETS = "task-scripts/fork-round-3.py";
 const ENGINE = path.join(homedir(), "repos/pi-workflows/skills/parallel-slices/scripts/slices.py");
+/** These packets go to Opus. The rest go to Neon. */
+const OPUS = ["agents", "copy-cursor", "copy-keys", "scroll-glide", "sidebar-list", "sidebar-switch"];
+const OPUS_MODEL = "claude-opus-5-6";
 const BUILDER = ["--model", "gemini-4-neon", "--thought-level", "medium", "--timeout", "1500"];
 const SPEC = "tests/bombadil/grok-acpx.spec.ts";
 const CHAT_SPEC = "tests/bombadil/grok-chat.spec.ts";
@@ -60,7 +66,6 @@ const PATHS = ["crates", "tests/bombadil"];
 const STAGE = [...PATHS, ":(exclude,glob)**/*.snap.new"];
 const BINARIES = ["xai-grok-pager", "grok-pi-acp", "grok-acpx-acp", "grok-traces"];
 const COMPILE_REPAIRS = 2;
-const LOOPS = 2;
 
 const MODELS = [
   "# Models for test messages",
@@ -358,7 +363,8 @@ const SLICES: Slice[] = [
   },
 ];
 const gateChoices = defineHumanChoices({
-  land: choice({ label: "Land this build on main and install it on both Macs" }),
+  land: choice({ label: "Land it on main and install it on both Macs. If the code changed since the build, it is built again first" }),
+  again: choice({ label: "Fix what is listed, then build once more and review again" }),
   stop: choice({ label: "Stop. Keep the work in the checkout" }),
 });
 
@@ -406,6 +412,11 @@ async function waitCargoFree(signal: AbortSignal) {
   }
 }
 
+/** How often `node` ran since the last of `marks`. */
+const runsSince = (ctx: Ctx, node: string, ...marks: string[]) => {
+  const steps = visited(ctx);
+  return steps.slice(Math.max(...marks.map((m) => steps.lastIndexOf(m))) + 1).filter((id) => id === node).length;
+};
 const visited = (ctx: Ctx) => (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId);
 const lastOf = (ctx: Ctx, ...ids: string[]) => visited(ctx).filter((id) => ids.includes(id)).at(-1);
 
@@ -434,7 +445,7 @@ type Placed = { files: string[]; left: Left[] };
 type Packet = { id: string; context: string[]; outputs: string[]; asksForEdits: boolean };
 type Candidate = { tree: string; binaries: Record<string, string> };
 const builtFiles = (): Record<string, string> => Object.fromEntries(BINARIES.map((b) => [b, sha(at(`target/release/${b}`))]));
-const candidateOf = (ctx: Ctx) => (ctx.outputs.build_and_fuzz as { candidate?: Candidate }).candidate;
+const candidateOf = (ctx: Ctx) => (ctx.outputs.build_and_fuzz as { candidate?: Candidate } | undefined)?.candidate;
 /** Why the checkout is no longer the build that was looked at, or nothing. */
 function changedSince(c: Candidate) {
   if (codeTree() !== c.tree) return "the code changed after it was built";
@@ -502,6 +513,7 @@ function packetProblems({ base, tasks }: { base: string; tasks: Packet[] }) {
   return problems;
 }
 
+const isOpus = (t: Packet) => OPUS.includes(t.id);
 const buildDir = (ctx: Ctx) => path.join(sliceDir(ctx), "build");
 /** Where `slices` put one returned file. */
 const returnedFile = (ctx: Ctx, rel: string) => path.join(buildDir(ctx), path.basename(fs.realpathSync(process.cwd())), rel);
@@ -598,12 +610,18 @@ const useBuild = (ctx: Ctx, session: string) => [
   ...MODELS,
 ];
 
-/** The integrator is one agent in one session, in both loops. */
+/** The integrator is one agent in one session, every time. It never builds: there is one release build, after it. */
 const INTEGRATOR_TOOLS = [
   "Read", "Edit", "Write", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(sleep:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)",
-  "Bash(cargo check:*)", "Bash(cargo build:*)", "Bash(bombadil:*)", `Bash(bash ${CHAT_START}:*)`, "Bash(pbpaste)", "Bash(rex:*)",
+  "Bash(cargo check:*)", "Bash(bombadil:*)",
 ];
 const RELEASE = "cargo build --release --locked -p xai-grok-pager-bin -p xai-grok-traces";
+/** The compiler errors of the step that stopped the run, or nothing. */
+const stillBroken = (ctx: Ctx) => {
+  const last = lastOf(ctx, "compile", "build_and_fuzz");
+  const error = last ? String((ctx.outputs[last] as Dict | undefined)?.buildError ?? "") : "";
+  return error ? [error] : [];
+};
 const bombadilNotes = (ctx: Ctx) => ["# What Bombadil found", String((ctx.outputs.build_and_fuzz as Dict | undefined)?.bombadilNotes ?? "It has not run.")];
 
 const rexRules = (ctx: Ctx, session: string) => [
@@ -691,18 +709,86 @@ export default defineWorkflow({
 
     write: action({
       effect: idempotentEffect("fork-round-3.write"),
-      statusDetail: "slices acp: every packet at once",
+      statusDetail: "Neon: its packets, all at once",
       timeoutMs: 75 * 60_000,
       run: async (ctx) => {
-        const tasks = (ctx.outputs.prepare as { packets: Packet[] }).packets;
+        const all = (ctx.outputs.prepare as { packets: Packet[] }).packets;
+        const ids = all.filter(isOpus).map((t) => t.id);
+        if (ids.length) {
+          const made = runSync("python3", [ENGINE, "acp", at(PACKETS), "--only", ids.join(","), "--output", buildDir(ctx), "--dry-run"]);
+          if (!made.ok) fail(`the packets for Opus could not be written:\n${(made.stderr || made.stdout).slice(-3000)}`);
+        }
+        const tasks = all.filter((t) => !isOpus(t));
         const waiting = () => tasks.filter((t) => notReturned(ctx, t));
         for (let sends = 0; sends < 2 && waiting().length; sends += 1) {
           await sendPackets(waiting().map((t) => t.id), buildDir(ctx), ctx.signal);
           ctx.signal.throwIfAborted();
         }
         const missing = waiting().map((t) => ({ id: t.id, why: notReturned(ctx, t) }));
-        if (missing.length === tasks.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
+        if (tasks.length && missing.length === tasks.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
         return { returned: tasks.length - missing.length, missing };
+      },
+    }),
+
+    next_opus: compute({
+      run: (ctx) => {
+        const tries = { ...((ctx.outputs.next_opus as { tries?: Record<string, number> } | undefined)?.tries ?? {}) };
+        const next = (ctx.outputs.prepare as { packets: Packet[] }).packets.filter(isOpus)
+          .filter((t) => (tries[t.id] ?? 0) < 2 && notReturned(ctx, t))
+          .sort((a, b) => (tries[a.id] ?? 0) - (tries[b.id] ?? 0))[0];
+        if (!next) return { route: "place", tries };
+        tries[next.id] = (tries[next.id] ?? 0) + 1;
+        return { route: "opus", id: next.id, outputs: next.outputs.map(relOf), tries };
+      },
+    }),
+
+    opus: agent({
+      agent: "claude",
+      model: OPUS_MODEL,
+      allowedTools: [],
+      timeoutMs: 40 * 60_000,
+      prompt: (ctx) => {
+        const { id, outputs } = ctx.outputs.next_opus as { id: string; outputs: string[] };
+        return [
+          fs.readFileSync(path.join(buildDir(ctx), "_packets", `${id}.md`), "utf8"),
+          "",
+          "# How to hand it in",
+          "Use only the supplied context. Call only workflow submit. This replaces the FILE lines and the outer code fence above:",
+          "put each file in output.files with its path and its complete text, without a fence around the whole file. The paths:",
+          ...outputs.map((o) => `- ${o}`),
+        ].join("\n");
+      },
+      expectedOutput: '{ "files": [{ "path": "one of the paths above", "text": "the whole file" }] }',
+      validate: (o, ctx) => {
+        const { outputs } = ctx.outputs.next_opus as { outputs: string[] };
+        const files = isRecord(o) && Array.isArray(o.files) ? o.files.filter(isRecord) : [];
+        return {
+          files: outputs.map((rel) => {
+            const [f, twice] = files.filter((x) => x.path === rel);
+            if (!f || twice || !nonEmpty(f.text)) fail(`submit ${rel} exactly once, with its whole text`);
+            if (f.text.trimStart().startsWith("```")) fail(`${rel}: leave out the fence around the whole file`);
+            if (isEdits(rel) && !f.text.includes("## Edit")) fail(`${rel}: it needs the edit list format, with ## Edit sections`);
+            return { path: rel, text: f.text };
+          }),
+        };
+      },
+    }),
+
+    keep: action({
+      effect: idempotentEffect("fork-round-3.keep"),
+      statusDetail: "Save what Opus returned",
+      run: (ctx) => {
+        const { id } = ctx.outputs.next_opus as { id: string };
+        const { files } = ctx.outputs.opus as { files: { path: string; text: string }[] };
+        for (const f of files) {
+          const to = returnedFile(ctx, f.path);
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          fs.writeFileSync(to, f.text.endsWith("\n") ? f.text : `${f.text}\n`);
+        }
+        const usage = path.join(buildDir(ctx), "_returns", `${id}.usage.json`);
+        fs.mkdirSync(path.dirname(usage), { recursive: true });
+        fs.writeFileSync(usage, JSON.stringify({ slice: id, ok: true, error: null, requested: { model: OPUS_MODEL, agent: "claude" } }, null, 2));
+        return { id, files: files.map((f) => f.path) };
       },
     }),
 
@@ -721,34 +807,40 @@ export default defineWorkflow({
 
     integrate: agent({
       agent: "claude",
-      model: "opus",
+      model: OPUS_MODEL,
       session: "work",
       allowedTools: INTEGRATOR_TOOLS,
       timeoutMs: 3 * 60 * 60_000,
       prompt: (ctx) => {
         const check = "Verify with `cargo check -p xai-grok-pager -p xai-grok-pager-bin`. Fix everything you can see before each compile, so there are few. Do not compile, run or write the pager's own tests, and do not commit.";
-        const from = lastOf(ctx, "place", "build_and_fuzz", "decide");
-        if (from === "build_and_fuzz") {
-          return ["The release build failed. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs.build_and_fuzz as Dict).buildError ?? "")].join("\n");
+        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "review_code", "gate");
+        if (from === "compile" || from === "build_and_fuzz") {
+          return ["It does not compile. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs[from] as Dict).buildError ?? "")].join("\n");
         }
-        if (from === "decide") {
-          const seen = ctx.outputs.review as Review;
-          const text = new Map(core.map((c) => [c.id, c.text]));
+        if (from === "review_code") {
           return [
-            "A fresh reviewer used the build. Fix what is below. This is the last loop: after it, one more review decides whether this lands.",
-            "",
-            "# Core features that do not work yet, first",
-            ...seen.core.filter((c) => c.state !== "works").map((c) => `- ${text.get(c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
+            "A fresh reviewer read the whole change. Fix what is below. The release build comes after you, and there is only one, so read your own changes again before you submit.",
+            check,
             "",
             "# To fix",
-            ...seen.fixes.map((f) => `- ${f}`),
+            ...(ctx.outputs.review_code as { fixes: string[] }).fixes.map((f) => `- ${f}`),
+          ].join("\n");
+        }
+        if (from === "gate") {
+          const seen = ctx.outputs.review as Review | undefined;
+          const text = new Map(core.map((c) => [c.id, c.text]));
+          return [
+            "The build was used, and the owner wants one more pass. Fix what is below.",
+            check,
+            "",
+            "# Core features that do not work yet, first",
+            ...(seen?.core ?? []).filter((c) => c.state !== "works").map((c) => `- ${text.get(c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
+            "",
+            "# To fix",
+            ...(seen?.fixes ?? []).map((f) => `- ${f}`),
+            ...stillBroken(ctx),
             "",
             ...bombadilNotes(ctx),
-            "",
-            check,
-            `Then build with \`${RELEASE}\` and see each fix work on screen. Close your windows before you submit.`,
-            "",
-            ...useBuild(ctx, "round3-work"),
           ].join("\n");
         }
         const { left } = ctx.outputs.place as Placed;
@@ -759,7 +851,7 @@ export default defineWorkflow({
           "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
           "- Add nothing that was not asked for.",
           check,
-          "The release build comes after you, and then a fresh reviewer uses it.",
+          "A fresh reviewer reads it after you, and you get one pass to fix what they find. Then comes the only release build.",
           "",
           "# Bombadil: let it press the keys, so nobody has to",
           `- Write ${CHAT_SPEC}, in the style of ${SPEC}, and ${CHAT_START}. The script gets the folder with the built programs as its first argument and an empty throwaway HOME. It puts saved chats there, two in one project and one in another, and starts the Grok fork on them with no model and no network.`,
@@ -782,18 +874,58 @@ export default defineWorkflow({
       },
     }),
 
+    compile: action({
+      effect: idempotentEffect("fork-round-3.compile"),
+      statusDetail: "cargo check",
+      timeoutMs: 45 * 60_000,
+      run: async (ctx) => {
+        await waitCargoFree(ctx.signal);
+        const check = await runAsync("cargo", ["check", "--locked", "-p", "xai-grok-pager-bin", "-p", "xai-grok-traces"], ctx.signal);
+        if (check.ok) return { route: visited(ctx).includes("review_code") ? "build_and_fuzz" : "review_code", buildError: "" };
+        const failedBefore = runsSince(ctx, "compile", "place", "review_code", "build_and_fuzz", "gate");
+        return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(check.out) };
+      },
+    }),
+
+    review_code: agent({
+      agent: "claude",
+      model: OPUS_MODEL,
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)"],
+      timeoutMs: 90 * 60_000,
+      prompt: (ctx) =>
+        [
+          "Read the uncommitted change in this checkout with fresh eyes and say what does not do what was asked. It compiles. Do not edit files.",
+          "There is one release build after this, so what you miss now is found too late. Follow each feature from the key or command to what the screen shows.",
+          "- `git status` and `git diff` show the change. New files are untracked, so read them too.",
+          "- Look for features that nothing calls, keys that another view takes first, state that is never cleared, places where the interface waits, and parts that contradict each other.",
+          "",
+          "# What was asked for",
+          ...SLICES.flatMap((s) => [`## ${s.title}`, ...briefOf(s), `Must work before it lands: ${s.core.map((n) => s.done[n - 1]).join(" ")}`, ""]),
+          "# What the integrator says, which is not evidence",
+          JSON.stringify(ctx.outputs.integrate ?? "It left no report.", null, 1),
+          "",
+          "# Your answer",
+          "- `fixes`: what is wrong or missing, each with file and line and what happens because of it. Core features first. Leave style and small flaws in `notes`.",
+        ].join("\n"),
+      expectedOutput: '{ "fixes": ["file:line, what is wrong and what it causes"], "notes": [] }',
+      validate: (o) => {
+        if (!isRecord(o) || !Array.isArray(o.fixes)) fail("submit { fixes, notes }");
+        const fixes = strings(o.fixes);
+        return { route: fixes.length ? "integrate" : "build_and_fuzz", fixes, notes: strings(o.notes) };
+      },
+    }),
+
     build_and_fuzz: action({
       effect: idempotentEffect("fork-round-3.build-and-fuzz"),
-      statusDetail: "Release build, then Bombadil on the chat and workflow screens",
+      statusDetail: "The release build, then Bombadil on the chat and workflow screens",
       timeoutMs: 90 * 60_000,
       run: async (ctx) => {
         await waitCargoFree(ctx.signal);
-        const steps = visited(ctx);
-        const from = lastOf(ctx, "review", "land");
+        const from = lastOf(ctx, "integrate", "land");
         const tree = codeTree();
         const build = await runAsync("cargo", RELEASE.split(" ").slice(1), ctx.signal);
         if (!build.ok) {
-          const failedBefore = steps.slice(from ? steps.lastIndexOf(from) + 1 : 0).filter((id) => id === "build_and_fuzz").length;
+          const failedBefore = runsSince(ctx, "build_and_fuzz", "review_code", "review", "land", "gate");
           return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(build.out), bombadilNotes: "" };
         }
         if (codeTree() !== tree) fail("the code changed while it was being built, so nobody could say what the build contains");
@@ -804,7 +936,7 @@ export default defineWorkflow({
 
     review: agent({
       agent: "claude",
-      model: "opus",
+      model: OPUS_MODEL,
       allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)"],
       timeoutMs: 2 * 60 * 60_000,
       prompt: (ctx) =>
@@ -850,10 +982,7 @@ export default defineWorkflow({
       run: (ctx) => {
         const { core: checks, fixes } = ctx.outputs.review as Review;
         const coreWorks = checks.every((c) => c.state === "works");
-        const loops = visited(ctx).filter((id) => id === "review").length;
-        if (coreWorks && !fixes.length) return { route: "land", loops };
-        if (loops < LOOPS) return { route: "integrate", loops };
-        return { route: coreWorks ? "land" : "gate", loops };
+        return { route: coreWorks ? "land" : "gate", fixes: fixes.length };
       },
     }),
 
@@ -863,7 +992,7 @@ export default defineWorkflow({
       request: (ctx) => {
         // A reviewer that failed leaves the answer of the loop before it, which is about another build.
         const seen = lastOf(ctx, "review", "decide") === "decide" ? (ctx.outputs.review as Review) : undefined;
-        const buildError = String((ctx.outputs.build_and_fuzz as Dict | undefined)?.buildError ?? "");
+        const buildError = stillBroken(ctx).join("");
         const why = String((ctx.outputs.land as Dict | undefined)?.why ?? "");
         const list = (title: string, items: string[]) =>
           items.length ? [{ kind: "section" as const, title }, { kind: "bullets" as const, items: items.map((i) => i.slice(0, 400)) }] : [];
@@ -903,7 +1032,9 @@ export default defineWorkflow({
       run: async (ctx) => {
         const approved = candidateOf(ctx);
         const changed = approved ? changedSince(approved) : "it does not compile yet";
-        if (!approved || changed) return { route: "build_and_fuzz", next: "gate", why: changed };
+        // A second release build only happens when a person asked for it.
+        const asked = lastOf(ctx, "gate", "build_and_fuzz") === "gate";
+        if (!approved || changed) return asked ? { route: "build_and_fuzz", next: "land", why: changed } : { route: "gate", why: `${changed}. Landing needs a second release build` };
         gitOk(["add", "-A", "--", ...STAGE]);
         // After a rebuild the commit already exists, and only repairs, if any, are new.
         if (gitOk(["diff", "--cached", "--name-only", "--", ...PATHS])) gitOk([
@@ -924,8 +1055,8 @@ export default defineWorkflow({
             runSync("git", ["rebase", "--abort"]);
             fail(`main has changes that clash with this. Committed here, not pushed:\n${(rebase.stderr || rebase.stdout).slice(-3000)}`);
           }
-          // Build again with the other code in it, then push.
-          if (code) return { route: "build_and_fuzz", next: "land", why: `main brought other code: ${code.split("\n").slice(0, 20).join(", ")}` };
+          // The build does not have the other code in it. A person says whether to build again.
+          if (code) return { route: "gate", why: `main brought other code, so landing needs a second release build: ${code.split("\n").slice(0, 20).join(", ")}` };
         }
         gitOk(["push", "origin", "HEAD:main"]);
         return { route: "install", commit: gitOk(["rev-parse", "HEAD"]) };
@@ -951,14 +1082,19 @@ export default defineWorkflow({
   },
   edges: [
     { from: "prepare", to: "write" },
-    { from: "write", to: "place" },
+    { from: "write", to: "next_opus" },
+    { from: "next_opus", switch: { on: "$.route", cases: { opus: "opus", place: "place" } } },
+    { from: "opus", switch: { on: "$result.outcome", cases: { ok: "keep", failed: "next_opus", timed_out: "next_opus" } } },
+    { from: "keep", to: "next_opus" },
     { from: "place", to: "integrate" },
-    // An integrator that fails or runs out of time does not end the run: what is there still gets built and reviewed.
-    { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "build_and_fuzz", failed: "build_and_fuzz", timed_out: "build_and_fuzz" } } },
+    // An integrator that fails or runs out of time does not end the run: what is there still gets compiled and reviewed.
+    { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "compile", failed: "compile", timed_out: "compile" } } },
+    { from: "compile", switch: { on: "$.route", cases: { integrate: "integrate", review_code: "review_code", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
+    { from: "review_code", switch: { on: "$.route", cases: { integrate: "integrate", build_and_fuzz: "build_and_fuzz" } } },
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { integrate: "integrate", review: "review", land: "land", gate: "gate" } } },
     { from: "review", switch: { on: "$result.outcome", cases: { ok: "decide", failed: "gate", timed_out: "gate" } } },
-    { from: "decide", switch: { on: "$.route", cases: { integrate: "integrate", land: "land", gate: "gate" } } },
-    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", stop: "stopped" } }),
-    { from: "land", switch: { on: "$.route", cases: { install: "install", build_and_fuzz: "build_and_fuzz" } } },
+    { from: "decide", switch: { on: "$.route", cases: { land: "land", gate: "gate" } } },
+    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", again: "integrate", stop: "stopped" } }),
+    { from: "land", switch: { on: "$.route", cases: { install: "install", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
   ],
 });
