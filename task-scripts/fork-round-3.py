@@ -68,26 +68,32 @@ pub enum SelectKind { #[default] Lines, Chars }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectMotion { Left, Right, WordForward, WordBack, WordEnd, RowStart, FirstText, RowEnd }
 
-/// Where the reader left the chat: the row at the top of the view, and the selected block.
+/// Where the reader left the chat: the row at the top of the view, the selected block, and in copy mode the cursor's
+/// line and column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadingPlace { /* private fields */ }
 
 impl ScrollbackState {
-    /// Start selecting at the cursor. `from_block` first puts the cursor on the selected block's first text row
-    /// that is on screen. If already selecting, changes the kind and keeps both ends.
-    pub fn begin_select(&mut self, kind: SelectKind, from_block: bool);
-    /// Selecting characters: drop the start and begin again at the cursor.
-    pub fn restart_select(&mut self);
+    /// Copy mode: a text cursor in the chat, with nothing selected yet. `from_block` puts the cursor on the selected
+    /// block's first text row that is on screen; otherwise it stays on the line it is on.
+    pub fn enter_copy_mode(&mut self, from_block: bool);
+    /// Drops the selection and the cursor's column. Returns whether copy mode was on.
+    pub fn leave_copy_mode(&mut self) -> bool;
+    pub fn in_copy_mode(&self) -> bool;
+    /// In copy mode, start selecting at the cursor. If already selecting, change the kind and keep both ends.
+    pub fn begin_select(&mut self, kind: SelectKind);
     /// `None` when nothing is being selected.
     pub fn select_kind(&self) -> Option<SelectKind>;
-    /// Move the free end within the text. Turns a whole-line selection into characters, keeping the first line whole.
+    /// Move the cursor within the text. While selecting it is the free end, and a whole-line selection turns into
+    /// characters, keeping the first line whole.
     pub fn select_motion(&mut self, motion: SelectMotion);
-    /// Move the free end to the first text row of the next or previous block (message or tool call).
+    /// Move the cursor to the first text row of the next or previous block (message or tool call).
     pub fn line_cursor_to_block(&mut self, forward: bool) -> bool;
     /// The columns selected on a screen row counted from the top of the view, relative to where that row's selectable
     /// text starts. `None`: the row is not selected. `Some(None)`: the whole row.
     pub fn selected_cols_on_screen_row(&self, screen_row: u16) -> Option<Option<std::ops::Range<u16>>>;
-    /// Column of the free end, relative to where the row's selectable text starts. `None` when selecting lines.
+    /// Column of the cursor, relative to where the row's selectable text starts. `None` outside copy mode and while
+    /// selecting lines.
     pub fn select_cursor_col(&self) -> Option<u16>;
     pub fn reading_place(&self) -> Option<ReadingPlace>;
     pub fn restore_reading_place(&mut self, place: ReadingPlace);
@@ -95,7 +101,8 @@ impl ScrollbackState {
 ~~~
 Already there and unchanged in name: has_line_selection, clear_line_selection, swap_line_selection_ends,
 move_line_cursor, page_line_cursor, line_cursor_to_top, line_cursor_to_bottom, line_cursor_to_response,
-selected_lines_text (now honours the columns), whole_lines_text, line_nav_rows.
+selected_lines_text (now honours the columns), whole_lines_text (without a selection: the cursor's whole line),
+line_nav_rows. `clear_line_selection` drops the selection only and leaves copy mode on.
 """
 
 COPY_CURSOR = edits(
@@ -106,17 +113,19 @@ COPY_CURSOR = edits(
     + src(f"{PAGER}/scrollback/text_selection.rs", (905, 916), (1126, 1230)),
     f"""
 # Goal
-The chat's keyboard selection picks whole rows today. Give it a column, so it can start and stop in the middle of a
-line and run across messages and tool calls, as a mouse selection does. Another packet writes the keys against the
+Give the chat a copy mode like vi's: a cursor with a line and a column that moves freely, and a selection that starts only
+when asked for. Today the keyboard selection picks whole rows; with a column it can start and stop in the middle of a line
+and run across messages and tool calls, as a mouse selection does. Another packet writes the keys against the
 interface below, so its names and signatures are fixed.
 
 You own {PAGER}/scrollback/state/line_nav.rs and nothing else.
 {SELECT_API}
 # Behaviour
-- Add `col: u16` to `LinePos` and `kind: SelectKind` to `LineNav`. A column counts display cells from the start of the
+- Add `col: u16` to `LinePos`, and `kind: SelectKind` and `copying: bool` to `LineNav`. A column counts display cells from the start of the
   row's selectable text, and always sits on the first cell of a character. Everything that builds a `LinePos` sets it:
   0 for a new place, and a kept wish column for up and down (below).
-- Up, down, page, turn and block moves work as today and extend the selection. In `Chars`, moving up or down keeps the
+- Copy mode without a selection is `copying` with no anchor. Up, down, page, turn and block moves work as today, and extend
+  the selection when there is one. In copy mode, moving up or down keeps the
   column you started from, as vi does, even across a shorter row. Keep that wish column in `LineNav`; every
   `select_motion` resets it. A column past the end of a row means its last character.
 - `Left` and `Right` move one character and stop at the row's ends. `WordForward`, `WordBack` and `WordEnd` follow vi's
@@ -134,19 +143,23 @@ You own {PAGER}/scrollback/state/line_nav.rs and nothing else.
 - A row's painted text for columns and motions: its selectable spans' content, from `line.content` and
   `line.selectable`. Where `selection_text` overrides a row and differs from what is painted, copy the whole override
   as soon as any part of the row is selected.
-- `begin_select(_, true)` forgets the old cursor, syncs, then keeps it on screen before it sets the anchor, so a long
-  block whose top is above the view starts at the first row you can see.
+- `enter_copy_mode(true)` forgets the old cursor, syncs, then keeps it on screen, so a long block whose top is above the
+  view starts at the first row you can see. It calls `hold_position` and clears `tail`, so new text does not carry the cursor away.
+  While `copying`, `sync_line_cursor` and `keep_line_cursor_on_screen` never move a cursor whose entry still exists.
+- `reset` and `leave_copy_mode` turn `copying` off. `line_cursor_to_bottom` in copy mode goes to the last line without
+  following new text or leaving copy mode, as it does today with a selection.
 - `select_motion` on a `Lines` selection sets the kind to `Chars`. The start keeps its whole line: put the anchor's
   column at 0 when the cursor is at or below it, else at the end of its row.
 - `swap_line_selection_ends` swaps columns too. Re-wrapping at a new width keeps the row and clamps the column.
 - `line_cursor_to_block` finds the next or previous entry that is not hidden and is selectable, puts the cursor on its
   first text row, and reveals it with `reveal_line_cursor`. The view moves only when that row is off screen. It returns
   false at the ends.
-- `line_cursor_to_response` snaps the view to the answer today. While selecting, it must move the cursor to the
-  answer's first row and use `reveal_line_cursor` instead. Without a selection leave it as it is.
+- `line_cursor_to_response` snaps the view to the answer today. In copy mode it must move the cursor to the
+  answer's first row and use `reveal_line_cursor` instead. Outside copy mode leave it as it is.
 - `reading_place` uses `viewport_top_anchor_point` (which is `None` at the end of the chat, so the end stays the end)
-  plus the selected entry's id. `restore_reading_place` finds both entries by id, calls
-  `repin_viewport_top_to_entry`, stops following, sets `selected`, and does nothing when the entry is gone.
+  plus the selected entry's id, and in copy mode the cursor's `LinePos`. `restore_reading_place` finds both entries by id, calls
+  `repin_viewport_top_to_entry`, stops following and sets `selected`. A saved cursor puts copy mode back on, on the same line and
+  column, with nothing selected, and that line is on screen. Each step is skipped when its entry is gone.
 - Every public method that changes something calls `bump_generation`, like its neighbours.
 - A selection must survive text arriving below it. `sync_line_cursor` clears the anchor only while following, and
   starting a selection already stops following; keep it that way.
@@ -166,8 +179,9 @@ COPY_KEYS = edits(
     + src(f"{PAGER}/settings/defs.rs", (1937, 1955)),
     f"""
 # Goal
-In the chat, the keys move by whole block. The moment `v` or `V` is pressed, the same keys select text the way a mouse
-does, across messages. `Enter` always replies. `Tab` never opens the message viewer.
+In the chat, the keys move by whole block. `v` turns on a copy mode with vi's motions: a cursor on one line, moving freely.
+`Enter` quotes the line the cursor is on into the prompt, selected or not, and moves there to write the reply. `Tab` goes
+back to that same line, still in copy mode, for the next one. `Tab` never opens the message viewer.
 
 You own {PAGER}/app/agent_view/line_mode.rs, and the lines you need in panes.rs, viewer.rs, render.rs, ui_config.rs,
 cache.rs and settings/defs.rs. Another packet writes this interface; call it, do not define it:
@@ -179,38 +193,43 @@ Import `SelectKind`, `SelectMotion` and `ReadingPlace` from `crate::scrollback::
 Make `TranscriptNavigation::Blocks` the default in ui_config.rs, in the thread local in cache.rs, and in the setting's
 `default` and description. The `lines` choice stays and keeps working.
 Add `pub(super) fn line_cursor_shown(&self) -> bool` to `AgentView`: true when `lines_mode()` or when
-`self.scrollback.has_line_selection()`. Use it in place of `lines_mode()` in the two render.rs excerpts, in
-`line_selection_active` and in `first_link_from_line_cursor`, so a selection is painted, hinted and cleared by Esc in
-block navigation too. A click with the mouse still places the line cursor only in `lines_mode()`.
+`self.scrollback.in_copy_mode()`. Use it in place of `lines_mode()` in the two render.rs excerpts, in
+`first_link_from_line_cursor`, so the cursor is painted and hinted in block navigation too. `line_selection_active` becomes true
+in copy mode or with a selection, so Esc reaches it first. A click with the mouse still places the line cursor only in `lines_mode()`.
 
-# Keys while nothing is selected, in block navigation
-- `v`: `begin_select(SelectKind::Chars, true)`. `V` (arrives as `Char('V')`, with or without SHIFT):
-  `begin_select(SelectKind::Lines, true)`.
+# Keys outside copy mode
+- `v`: `enter_copy_mode(true)`. Nothing is selected yet. `V` (arrives as `Char('V')`, with or without SHIFT): the same, then
+  `begin_select(SelectKind::Lines)`.
 - `{{` and `}}`: `Action::SelectPrev` and `Action::SelectNext`, returned as `InputOutcome::Action`.
 - `Enter`: reply, below. Every other key falls through (`None`) to the block keys as they are today: j/k, J/K, gg/G,
   h/l and e to fold, E, y, Y, pages, links. In `lines_mode()` the same `v`, `V`, `{{`, `}}` and `Enter` apply, with
-  `begin_select(_, false)` so the selection starts at the line cursor, and `line_cursor_to_block` for the braces.
+  `enter_copy_mode(false)` so it starts at the line cursor, and `line_cursor_to_block` for the braces.
 
-# Keys while selecting, in either navigation
+# Keys in copy mode, in either navigation
+The motions move the cursor. While something is selected they move its free end.
 - `j` `k` Down Up: `move_line_cursor`. `h` `l` Left Right: `Left`, `Right`. `w` `b` `e`: `WordForward`, `WordBack`,
   `WordEnd`. `0` Home: `RowStart`. `^`: `FirstText`. `$` End: `RowEnd`.
 - `{{` `}}`: `line_cursor_to_block`. `J` `K`: `line_cursor_to_response`. Pages, half pages and top and bottom as the
   registry arm does today. The registry gives J/K/gg/G only through `lookup_with_mode`, so keep that arm.
-- `o` swaps ends. `v`: from `Lines` changes to `Chars`; from `Chars` calls `restart_select`, which is how the start is
-  put in the middle of a line. `V`: changes to `Lines`; pressed again in `Lines`, clears the selection.
-- `y` copies and clears, `Y` copies whole lines and clears, both as `copy_line_selection` does. `Esc` clears.
-- `Enter` replies with the selection and clears it. It no longer copies and no longer goes to the bottom.
+- `v` starts selecting characters at the cursor, `V` whole lines: `begin_select`. While selecting lines, `v` changes to characters,
+  and while selecting characters `V` changes to lines. The key of the kind already on clears the selection. `o` swaps ends.
+- `y` copies the selection, or the cursor's line when nothing is selected. `Y` copies whole lines. Both clear the selection and
+  stay in copy mode.
+- `Enter` replies with the selection, or with the cursor's whole line when nothing is selected. It no longer copies and no
+  longer goes to the bottom.
+- `Esc` clears the selection; pressed again it leaves copy mode, back to block navigation; the next one acts as today.
 - `Tab` falls through to the pane switch.
-- Shift with Up or Down still starts and extends a whole-line selection.
+- Shift with Up or Down still starts and extends a whole-line selection, turning copy mode on first.
 
 # Enter replies
 Write `fn reply_from_chat(&mut self) -> Option<InputOutcome>`:
-- The text is `selected_lines_text()` while selecting, else the selected block's copy text, found the way
+- The text is `selected_lines_text()` while selecting, in copy mode without a selection `whole_lines_text()`, else the selected
+  block's copy text, found the way
   `dispatch_copy_block_content` finds it. Blank text: `show_toast("No text to reply to")` and `Some(Changed)`.
 - Quote it with `crate::views::block_viewer::selection::format_blockquote`, clear the selection, move to the prompt
   with `self.set_active_pane(AgentPane::Prompt, false)`, and only if that returned true call `insert_quoted_reply`.
   The draft is kept and nothing is sent. A second reply adds a second quote below, which that function already does.
-- These keep Enter as it is today, so return `None` for them when nothing is selected: a highlighted link
+- Outside copy mode these keep Enter as it is today, so return `None` for them: a highlighted link
   (`highlighted_link_target`), a selected row that opens a subagent (`try_open_child_from_selected_row` handles it later
   in `handle_scrollback_key`), a selected group header (`is_selected_group_header`), and a view opened from Traces
   (`self.trace_return.is_some()`). Move the call so it runs after those checks in `handle_scrollback_key` rather than
@@ -224,16 +243,18 @@ Write `fn reply_from_chat(&mut self) -> Option<InputOutcome>`:
   "For the integrator" with the tests in viewer_tests.rs that expect the reopening (around lines 825 to 941).
 - Add a field `reading_place: Option<ReadingPlace>` to `AgentView` (its struct is outside the excerpts: name it for the
   integrator, starting as `None`). `leave_line_mode_for` saves `self.scrollback.reading_place()` when the active pane is
-  the chat and the target is another pane. `focus_scrollback` takes it and calls `restore_reading_place`. With nothing
+  the chat and the target is another pane, before it calls `leave_copy_mode`. `focus_scrollback` takes it and calls `restore_reading_place`. With nothing
   saved, the chat stays where it is, which is the end the first time.
 
 # Painting and footer
 - `paint_line_cursor` paints with `selected_cols_on_screen_row`: `Some(None)` is the whole row as today, `Some(Some(r))`
-  only cells `screen_x + selectable_cols.start + r.start` up to `r.end`, clipped to the row's selectable end. In `Chars`
-  also draw the free end as one cell in the theme's cursor look: `theme.selection_border_visible()` as background and
-  `theme.canvas()` as ink. The left bar and the row's hover band are drawn only for `Lines`.
+  only cells `screen_x + selectable_cols.start + r.start` up to `r.end`, clipped to the row's selectable end. In copy mode, unless selecting `Lines`,
+  also draw the cursor (`select_cursor_col`) as one cell in the theme's cursor look: `theme.selection_border_visible()` as background and
+  `theme.canvas()` as ink. The left bar and the row's hover band are not drawn while selecting `Chars`.
+- Footer in copy mode with nothing selected: "move" (Up/Down), "word" (w/b), "reply to line" (Enter), "select" (v), "copy line" (y),
+  "leave" (Esc).
 - Footer while selecting: "move" (Up/Down), "word" (w/b), "other end" (o), "reply" (Enter), "copy" (y),
-  "copy whole lines" (Y), "clear" (Esc). Not selecting: add "select text" (v), "select lines" (V) and "reply" (Enter) to
+  "copy whole lines" (Y), "clear" (Esc). Outside copy mode: add "copy mode" (v), "select lines" (V) and "reply" (Enter) to
   the chat's own hints, and drop its hint for opening the block on Enter. The hint row today calls `line_mode_hints`
   only in lines mode, so change that condition.
 """,
