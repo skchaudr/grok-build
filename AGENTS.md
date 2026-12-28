@@ -45,9 +45,11 @@ f '.meta.kind=="file-section" and (.summary|ascii_downcase|contains("leader"))' 
 
 ## Definitions
 
-`definitions.jsonl` at the repo root says what this project's words mean, one line per term and scope.
+`definitions.jsonl` at the repo root says what this project's words mean and how they relate, one line per term and scope.
 
 - Unsure what a word means here? Check first: `rg -i '"term":"ledger"' definitions.jsonl`. The line whose scope is the closest folder wins; `/` covers the whole repo.
+- `relations` holds how a term connects to others, as [verb, term, condition].
+- Use a defined word as it is. Do not repeat its definition in docs.
 - Not there, or it means something else in this folder? Add a line in the same format, then carry on. Define a word only when its meaning here would surprise a capable agent.
 - Meaning changed? Edit the line; git keeps the old one. Never add a second line for the same term and scope.
 - `draft` means Sab has not confirmed it. Only Sab's word makes it `current`.
