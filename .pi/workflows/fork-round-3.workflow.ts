@@ -94,7 +94,7 @@ const SLICES: Slice[] = [
       `${PAGER}/slash/commands/fork.rs#ForkToDashboardCommand`,
     ],
     done: [
-      "From one open Grok, the dashboard starts a Claude agent and a Pi agent in two different folders, and both work while you stay there.",
+      "From one open Grok, the dashboard starts a Claude agent and a Pi agent in the same folder, and both work while you stay there.",
       "It lists them with the agents already running elsewhere on this Mac, plain `claude` in a terminal included: name, agent, folder, and working, idle or waiting for an answer. One that quits leaves within a few seconds.",
       "From the dashboard, without leaving it, you read an agent's latest text and send it a message. It arrives while the agent works and while it is idle, and shows as waiting, delivered or refused. A plain `claude` in a terminal can only be read, and its row says so.",
       "Opening an agent gives its live conversation with a message box, and one key goes back to the dashboard. The chat you came from is untouched.",
@@ -112,7 +112,7 @@ const SLICES: Slice[] = [
       "- Every running Claude Code session, the ones inside `gb claude` included, has a file at ~/.claude/sessions/<pid>.json with sessionId, cwd, name and status.",
       "- `gb` stopped using one shared leader because an old one kept running an old build. One shared process also takes every agent down when it stops.",
       "# What to build",
-      "- First, one Grok that manages agents it starts itself: Claude and Pi side by side, each in its own folder, whichever agent `gb` was started with. `gb all` already runs several kinds in one pager.",
+      "- First, one Grok that manages agents it starts itself: Claude and Pi side by side, in the same folder, whichever agent `gb` was started with. `gb all` already runs several kinds in one pager.",
       "- Then the agents already running elsewhere on this Mac, in the same list. It works for a plain `gb claude` with nothing else set up, survives any one Grok stopping, and works between an old and a new build. The likely shape: each Grok announces its own sessions in a folder under ~/.grok and takes messages on its own socket there, and Claude sessions outside Grok come from their files above. If the code shows a better one, use it and say why.",
       "- The change stays in this repository. `gb` lives in another one, so do not depend on changing it.",
       "- A message goes to the process that owns the session, which handles it like a typed message: it steers a working agent and starts a turn in an idle one. Never load a session that is running elsewhere into a second process.",
