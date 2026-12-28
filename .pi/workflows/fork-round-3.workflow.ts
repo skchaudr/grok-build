@@ -1,4 +1,4 @@
-// Round 3: finish the Grok Fork upgrade. Half the packets go to Neon, half to Opus 5.6. Integrate, review, integrate, one release build, live review, land.
+// Round 3: finish the Grok Fork upgrade. Half the packets go to Neon, half to Opus 5.6. Integrate, debug build, live review, fix, one release build, live review, land.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -23,9 +23,9 @@ import {
  *   write           Neon's packets through `slices acp`: one call each, no tools, all at once. One that failed is sent once more
  *   next_opus, opus, keep   Opus 5.6's packets (OPUS), one after another, no tools, as in build-slice. One that failed is sent once more
  *   place           puts the returned edits and new files into this checkout. What does not fit goes to the integrator
- *   integrate       one Opus agent: joins the parts and finishes what is missing; the second time it fixes what review_code found
- *   compile         `cargo check`. Errors go back to the integrator
- *   review_code     a fresh Opus reads the whole change against what was asked, before anything is built
+ *   integrate       one Opus agent: joins the parts and finishes what is missing; the second time it fixes what first_review found
+ *   compile         a debug build, and the first time Bombadil on it. Errors go back to the integrator
+ *   first_review    a fresh Opus uses the debug build and reads the change, before the release build
  *   build_and_fuzz  the one release build, then Bombadil presses the keys on the chat and workflow screens
  *   review          a fresh Opus uses the build and says, for each core feature, whether it works
  *   decide          every core feature works: land. Otherwise the gate
@@ -37,6 +37,7 @@ import {
  *   - an output ending in `.edits.md` is an edit list (`## Edit N`, `Path:`, `OLD:`, `NEW:`, `~~~` fences).
  *     Any other output is a whole new file at that path.
  *
+ * Every compile goes through BUILD, which waits for any other cargo on this Mac and stops when the disk is nearly full.
  * The pager's test suite is never compiled or run here.
  */
 
@@ -66,6 +67,8 @@ const PATHS = ["crates", "tests/bombadil"];
 const STAGE = [...PATHS, ":(exclude,glob)**/*.snap.new"];
 const BINARIES = ["xai-grok-pager", "grok-pi-acp", "grok-acpx-acp", "grok-traces"];
 const COMPILE_REPAIRS = 2;
+/** Compiles, one cargo at a time on this Mac. Exit 75: not enough free disk. */
+const BUILD = "task-scripts/fork-round-3-build.sh";
 
 const MODELS = [
   "# Models for test messages",
@@ -405,6 +408,12 @@ function gitOk(args: string[], env = process.env) {
   return r.stdout.trim();
 }
 
+async function build(kind: "debug" | "release", signal: AbortSignal) {
+  const r = await runAsync("zsh", [at(BUILD), kind], signal);
+  if (r.code === 75) fail(`${r.out.trim()}. Free some space, then start again with { "continueRun": "<this run's id>" }`);
+  return r;
+}
+
 async function waitCargoFree(signal: AbortSignal) {
   while (spawnSync("pgrep", ["-x", "cargo"]).status === 0) {
     signal.throwIfAborted();
@@ -596,10 +605,11 @@ function placeReturns(ctx: Ctx, tasks: Packet[]): Placed {
   return { files: [...texts.keys()], left };
 }
 
-const BUILD_ENV = () => `env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")}`;
-const useBuild = (ctx: Ctx, session: string) => [
+type Built = "target/debug" | "target/release";
+const BUILD_ENV = (dir: Built = "target/release") => `env GB_PAGER=${at(`${dir}/xai-grok-pager`)} GB_GROK_ACPX_ACP=${at(`${dir}/grok-acpx-acp`)} GB_GROK_PI_ACP=${at(`${dir}/grok-pi-acp`)}`;
+const useBuild = (ctx: Ctx, session: string, dir: Built = "target/release") => [
   "# The build",
-  `\`${BUILD_ENV()} ${GB} claude\`, and the same with \`pi\`, \`grok-pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
+  `\`${BUILD_ENV(dir)} ${GB} claude\`, and the same with \`pi\`, \`grok-pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
   `- Workflow screen: open this run, ${ctx.state.runId}, in \`acpx\`. Do not start or stop workflow runs.`,
   "- Glass: in `rex capture --format=html`, a see-through cell has no background colour.",
   "- Agents on this Mac: the list also shows Sab's own running agents. Message, open or stop only the ones you started.",
@@ -610,19 +620,18 @@ const useBuild = (ctx: Ctx, session: string) => [
   ...MODELS,
 ];
 
-/** The integrator is one agent in one session, every time. It never builds: there is one release build, after it. */
+/** The integrator is one agent in one session, every time. It compiles through BUILD, debug only: there is one release build, after it. */
 const INTEGRATOR_TOOLS = [
   "Read", "Edit", "Write", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(sleep:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)",
-  "Bash(cargo check:*)", "Bash(bombadil:*)",
+  `Bash(${BUILD} debug)`, "Bash(bombadil:*)",
 ];
-const RELEASE = "cargo build --release --locked -p xai-grok-pager-bin -p xai-grok-traces";
 /** The compiler errors of the step that stopped the run, or nothing. */
 const stillBroken = (ctx: Ctx) => {
   const last = lastOf(ctx, "compile", "build_and_fuzz");
   const error = last ? String((ctx.outputs[last] as Dict | undefined)?.buildError ?? "") : "";
   return error ? [error] : [];
 };
-const bombadilNotes = (ctx: Ctx) => ["# What Bombadil found", String((ctx.outputs.build_and_fuzz as Dict | undefined)?.bombadilNotes ?? "It has not run.")];
+const bombadilNotes = (ctx: Ctx, step: "compile" | "build_and_fuzz" = "build_and_fuzz") => ["# What Bombadil found", String((ctx.outputs[step] as Dict | undefined)?.bombadilNotes || "It has not run.")];
 
 const rexRules = (ctx: Ctx, session: string) => [
   "# Windows",
@@ -662,16 +671,16 @@ async function bombadil(screen: string, spec: string, seconds: number, start: (r
   }
 }
 
-async function fuzz(signal: AbortSignal) {
+async function fuzz(signal: AbortSignal, dir: Built = "target/release") {
   const hub = bombadil("Workflow screen", SPEC, 25, (root) => {
     const demo = path.join(root, "repos/demo");
     fs.mkdirSync(path.join(demo, ".pi/workflows"), { recursive: true });
     fs.writeFileSync(path.join(demo, ".pi/workflows/alpha.workflow.ts"), DEMO_WORKFLOW);
-    return `cd ${demo} && exec env -u PAGER HOME=${root} ${at("target/release/xai-grok-pager")} --agent-cmd ${at("target/release/grok-acpx-acp")}`;
+    return `cd ${demo} && exec env -u PAGER HOME=${root} ${at(`${dir}/xai-grok-pager`)} --agent-cmd ${at(`${dir}/grok-acpx-acp`)}`;
   }, signal);
   const ready = [CHAT_SPEC, CHAT_START].every((f) => fs.existsSync(at(f)));
   const chat = ready
-    ? bombadil("Chat flows", CHAT_SPEC, 90, (root) => `exec env -u PAGER HOME=${root} bash ${at(CHAT_START)} ${at("target/release")}`, signal)
+    ? bombadil("Chat flows", CHAT_SPEC, 90, (root) => `exec env -u PAGER HOME=${root} bash ${at(CHAT_START)} ${at(dir)}`, signal)
     : `## Chat flows: not run, because ${CHAT_SPEC} or ${CHAT_START} is missing. Write them.`;
   return (await Promise.all([hub, chat])).join("\n\n");
 }
@@ -810,20 +819,22 @@ export default defineWorkflow({
       model: OPUS_MODEL,
       session: "work",
       allowedTools: INTEGRATOR_TOOLS,
-      timeoutMs: 3 * 60 * 60_000,
+      timeoutMs: 5 * 60 * 60_000,
       prompt: (ctx) => {
-        const check = "Verify with `cargo check -p xai-grok-pager -p xai-grok-pager-bin`. Fix everything you can see before each compile, so there are few. Do not compile, run or write the pager's own tests, and do not commit.";
-        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "review_code", "gate");
+        const check = `Compile only with \`${BUILD} debug\`, from the top of the checkout. It waits while another project builds. The first one starts from nothing and is long, so run it in the background; if it is cut off, run it again and it carries on. ` + "Fix everything you can see before each compile, so there are few. Do not compile, run or write the pager's own tests, and do not commit.";
+        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "first_review", "gate");
         if (from === "compile" || from === "build_and_fuzz") {
           return ["It does not compile. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs[from] as Dict).buildError ?? "")].join("\n");
         }
-        if (from === "review_code") {
+        if (from === "first_review") {
           return [
-            "A fresh reviewer read the whole change. Fix what is below. The release build comes after you, and there is only one, so read your own changes again before you submit.",
+            "A fresh reviewer used the debug build and read the change. Fix what is below. The release build comes after you, and there is only one, so read your own changes again before you submit.",
             check,
             "",
             "# To fix",
-            ...(ctx.outputs.review_code as { fixes: string[] }).fixes.map((f) => `- ${f}`),
+            ...(ctx.outputs.first_review as { fixes: string[] }).fixes.map((f) => `- ${f}`),
+            "",
+            ...bombadilNotes(ctx, "compile"),
           ].join("\n");
         }
         if (from === "gate") {
@@ -851,12 +862,12 @@ export default defineWorkflow({
           "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
           "- Add nothing that was not asked for.",
           check,
-          "A fresh reviewer reads it after you, and you get one pass to fix what they find. Then comes the only release build.",
+          "A fresh reviewer uses the debug build after you, and you get one pass to fix what they find. Then comes the only release build.",
           "",
           "# Bombadil: let it press the keys, so nobody has to",
           `- Write ${CHAT_SPEC}, in the style of ${SPEC}, and ${CHAT_START}. The script gets the folder with the built programs as its first argument and an empty throwaway HOME. It puts saved chats there, two in one project and one in another, and starts the Grok fork on them with no model and no network.`,
           "- The spec presses the keys of these flows and checks the screen after each: `Tab` into the chat, select, `Enter`, `Tab` back to the same place; the jump keys, `gg` and `G`; choosing chats in the sidebar with the list and with the switch keys, the marker following; collapsing the sidebar and bringing it back; a second Grok started in another folder appearing in the list, and leaving it when it quits.",
-          "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs after the release build.",
+          "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs on the debug build after you, and again on the release build.",
           "",
           ...SLICES.flatMap((s) => [
             `# ${s.title}`,
@@ -876,25 +887,28 @@ export default defineWorkflow({
 
     compile: action({
       effect: idempotentEffect("fork-round-3.compile"),
-      statusDetail: "cargo check",
-      timeoutMs: 45 * 60_000,
+      statusDetail: "Debug build, after any other build on this Mac",
+      timeoutMs: 6 * 60 * 60_000,
       run: async (ctx) => {
-        await waitCargoFree(ctx.signal);
-        const check = await runAsync("cargo", ["check", "--locked", "-p", "xai-grok-pager-bin", "-p", "xai-grok-traces"], ctx.signal);
-        if (check.ok) return { route: visited(ctx).includes("review_code") ? "build_and_fuzz" : "review_code", buildError: "" };
-        const failedBefore = runsSince(ctx, "compile", "place", "review_code", "build_and_fuzz", "gate");
+        const check = await build("debug", ctx.signal);
+        if (check.ok) {
+          if (visited(ctx).includes("first_review")) return { route: "build_and_fuzz", buildError: "" };
+          return { route: "first_review", buildError: "", bombadilNotes: await fuzz(ctx.signal, "target/debug") };
+        }
+        const failedBefore = runsSince(ctx, "compile", "place", "first_review", "build_and_fuzz", "gate");
         return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(check.out) };
       },
     }),
 
-    review_code: agent({
+    first_review: agent({
       agent: "claude",
       model: OPUS_MODEL,
-      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)"],
-      timeoutMs: 90 * 60_000,
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)"],
+      timeoutMs: 2 * 60 * 60_000,
       prompt: (ctx) =>
         [
-          "Read the uncommitted change in this checkout with fresh eyes and say what does not do what was asked. It compiles. Do not edit files.",
+          "Use this debug build of the Grok fork the way its owner would, with fresh eyes, read the uncommitted change behind it, and say what does not do what was asked. Do not edit files.",
+          "- Try every core feature in the running program first. Then read the code for what the screen did not show. It is a debug build, so slowness alone is not a finding.",
           "There is one release build after this, so what you miss now is found too late. Follow each feature from the key or command to what the screen shows.",
           "- `git status` and `git diff` show the change. New files are untracked, so read them too.",
           "- Look for features that nothing calls, keys that another view takes first, state that is never cleared, places where the interface waits, and parts that contradict each other.",
@@ -904,8 +918,12 @@ export default defineWorkflow({
           "# What the integrator says, which is not evidence",
           JSON.stringify(ctx.outputs.integrate ?? "It left no report.", null, 1),
           "",
+          ...bombadilNotes(ctx, "compile"),
+          "",
+          ...useBuild(ctx, "round3-first", "target/debug"),
+          "",
           "# Your answer",
-          "- `fixes`: what is wrong or missing, each with file and line and what happens because of it. Core features first. Leave style and small flaws in `notes`.",
+          "- `fixes`: what is wrong or missing, each with what you did and saw, or file and line and what it causes. Core features first. Leave style and small flaws in `notes`.",
         ].join("\n"),
       expectedOutput: '{ "fixes": ["file:line, what is wrong and what it causes"], "notes": [] }',
       validate: (o) => {
@@ -918,15 +936,14 @@ export default defineWorkflow({
     build_and_fuzz: action({
       effect: idempotentEffect("fork-round-3.build-and-fuzz"),
       statusDetail: "The release build, then Bombadil on the chat and workflow screens",
-      timeoutMs: 90 * 60_000,
+      timeoutMs: 6 * 60 * 60_000,
       run: async (ctx) => {
-        await waitCargoFree(ctx.signal);
         const from = lastOf(ctx, "integrate", "land");
         const tree = codeTree();
-        const build = await runAsync("cargo", RELEASE.split(" ").slice(1), ctx.signal);
-        if (!build.ok) {
-          const failedBefore = runsSince(ctx, "build_and_fuzz", "review_code", "review", "land", "gate");
-          return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(build.out), bombadilNotes: "" };
+        const built = await build("release", ctx.signal);
+        if (!built.ok) {
+          const failedBefore = runsSince(ctx, "build_and_fuzz", "first_review", "review", "land", "gate");
+          return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(built.out), bombadilNotes: "" };
         }
         if (codeTree() !== tree) fail("the code changed while it was being built, so nobody could say what the build contains");
         const candidate: Candidate = { tree, binaries: builtFiles() };
@@ -1089,8 +1106,8 @@ export default defineWorkflow({
     { from: "place", to: "integrate" },
     // An integrator that fails or runs out of time does not end the run: what is there still gets compiled and reviewed.
     { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "compile", failed: "compile", timed_out: "compile" } } },
-    { from: "compile", switch: { on: "$.route", cases: { integrate: "integrate", review_code: "review_code", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
-    { from: "review_code", switch: { on: "$.route", cases: { integrate: "integrate", build_and_fuzz: "build_and_fuzz" } } },
+    { from: "compile", switch: { on: "$.route", cases: { integrate: "integrate", first_review: "first_review", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
+    { from: "first_review", switch: { on: "$.route", cases: { integrate: "integrate", build_and_fuzz: "build_and_fuzz" } } },
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { integrate: "integrate", review: "review", land: "land", gate: "gate" } } },
     { from: "review", switch: { on: "$result.outcome", cases: { ok: "decide", failed: "gate", timed_out: "gate" } } },
     { from: "decide", switch: { on: "$.route", cases: { land: "land", gate: "gate" } } },

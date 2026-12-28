@@ -129,7 +129,7 @@ for (const id of ids) {
   assert.match(prompt, /register it/);
 });
 
-test("one code review, one release build, and it lands only when every core feature works", async () => {
+test("one review of a debug build, one release build, and it lands only when every core feature works", async () => {
   const ids = [...nodes.review.prompt(ctx()).matchAll(/^- (\w+\.\d+): /gm)].map((m) => m[1]);
   assert.deepEqual([...new Set(ids.map((i) => i.split(".")[0]))], PARTS);
   const answer = (fixes, bad) => nodes.review.validate({ core: ids.map((id) => ({ id, state: id === bad ? "not_tried" : "works", evidence: "seen" })), standing: "ok", fixes });
@@ -139,26 +139,45 @@ test("one code review, one release build, and it lands only when every core feat
   assert.equal(route(answer([], "copy.3")), "gate");
   assert.throws(() => nodes.review.validate({ core: [], standing: "ok" }), /agents\.1 exactly once/);
 
-  // The code review comes before the build, once.
-  assert.equal(nodes.review_code.validate({ fixes: [] }).route, "build_and_fuzz");
-  const review_code = nodes.review_code.validate({ fixes: ["fix this"] });
-  assert.equal(review_code.route, "integrate");
-  assert.match(nodes.integrate.prompt(ctx(["place", "integrate", "compile", "review_code"], { review_code })), /fix this/);
-  assert.match(nodes.review_code.prompt(ctx()), /one release build/);
+  // The first review uses the debug build and comes before the release build, once.
+  assert.equal(nodes.first_review.validate({ fixes: [] }).route, "build_and_fuzz");
+  const first_review = nodes.first_review.validate({ fixes: ["fix this"] });
+  assert.equal(first_review.route, "integrate");
+  assert.match(nodes.integrate.prompt(ctx(["place", "integrate", "compile", "first_review"], { first_review })), /fix this/);
+  assert.match(nodes.first_review.prompt(ctx()), /one release build/);
 
   // cargo stands in here: no exit code but 0 or 1 matters.
   const bin = path.join(root, "cargo-bin");
   fs.mkdirSync(bin);
-  const cargo = (code) => fs.writeFileSync(path.join(bin, "cargo"), `#!/bin/sh\necho "error: broken"\nexit ${code}\n`, { mode: 0o755 });
+  const script = "task-scripts/fork-round-3-build.sh";
+  fs.copyFileSync(path.join(here, script), script);
+  assert.match(nodes.first_review.prompt(ctx()), /target\/debug\/xai-grok-pager/);
+  assert.match(nodes.review.prompt(ctx()), /target\/release\/xai-grok-pager/);
+  assert.ok(nodes.integrate.allowedTools.includes(`Bash(${script} debug)`));
+  fs.writeFileSync(path.join(bin, "bombadil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cargo = (code) => fs.writeFileSync(path.join(bin, "cargo"), `#!/bin/sh\necho "$@" >> ${path.join(root, "cargo-calls")}\necho "error: broken"\nexit ${code}\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "pgrep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${oldPath}`;
   const compile = async (...steps) => (await nodes.compile.run(ctx(steps))).route;
+  process.env.ROUND3_MIN_FREE_GB = "0";
   cargo(0);
-  assert.equal(await compile("place", "integrate"), "review_code");
-  assert.equal(await compile("place", "integrate", "compile", "review_code", "integrate"), "build_and_fuzz");
+  assert.equal(await compile("place", "integrate"), "first_review");
+  assert.equal(await compile("place", "integrate", "compile", "first_review", "integrate"), "build_and_fuzz");
   cargo(1);
   assert.equal(await compile("place", "integrate"), "integrate");
   assert.equal(await compile("place", "integrate", "compile", "integrate", "compile", "integrate"), "gate");
+  assert.doesNotMatch(fs.readFileSync(path.join(root, "cargo-calls"), "utf8"), /--release/);
+  process.env.ROUND3_MIN_FREE_GB = "999999";
+  await assert.rejects(compile("place", "integrate"), /GB free/);
+  process.env.ROUND3_MIN_FREE_GB = "0";
+  // Another cargo is running for the first two looks: ours starts only after it.
+  fs.writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const looks = path.join(root, "looks");
+  fs.writeFileSync(path.join(bin, "pgrep"), `#!/bin/sh\necho x >> ${looks}\n[ $(wc -l < ${looks}) -lt 3 ]\n`, { mode: 0o755 });
+  cargo(0);
+  assert.equal(await compile("place", "integrate"), "first_review");
+  assert.equal(fs.readFileSync(looks, "utf8").trim().split("\n").length, 3);
+  delete process.env.ROUND3_MIN_FREE_GB;
   process.env.PATH = oldPath;
 
   // Without a person's word, a changed checkout goes to the gate and is not built again.
