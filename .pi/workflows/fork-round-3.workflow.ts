@@ -1,6 +1,6 @@
-// Round 3: finish the Grok Fork upgrade. Shape from acpx-polish: write, integrate, build with Bombadil, one live review, then a person decides.
+// Round 3: finish the Grok Fork upgrade. Parallel slices: packets built through `slices acp`, then at most two integrate and review loops, then it lands.
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -8,28 +8,31 @@ import {
   action,
   agent,
   choice,
+  compute,
   defineHumanChoices,
   defineWorkflow,
   humanDecision,
   humanDecisionEdge,
   idempotentEffect,
   manualEffect,
-  textInput,
-  type WorkflowActionContext,
   type WorkflowNodeContext,
 } from "@osolmaz/pi-workflows";
 
 /**
- *   prepare         no local code changes, latest main. No scouts: each part below carries its own code
- *                   (`code`), which is copied from the checkout into its writer's prompt
- *   write           one Opus agent per part, all editing this checkout at once; none of them compiles
- *   join            the integrator: finishes unfinished parts, makes everything compile and work together, writes Bombadil's chat flows
+ *   prepare         the build packets are there and fit the code, no local code changes, latest main
+ *   write           `slices acp`: one call per packet, no tools, all at once. A packet that failed is sent once more
+ *   place           puts the returned edits and new files into this checkout. What does not fit goes to the integrator
+ *   integrate       one Opus agent: joins the parts, finishes what is missing, and in the second loop fixes what the review found
  *   build_and_fuzz  one release build, then Bombadil presses the keys on the chat and workflow screens
- *   try             the integrator uses the build once, and fixes what is wrong and what Bombadil found
- *   look            a fresh Opus uses the fixed build once: what works, where things stand, and land or one more round
- *   gate            a person decides. No time limit
- *   round           one more round: the integrator fixes, checks on screen, and it lands
+ *   review          a fresh Opus uses the build and says, for each core feature, whether it works
+ *   decide          nothing to fix: land. First review with fixes: loop once more. Second review: land if every core feature works
+ *   gate            only when a core feature still does not work after two loops, or something broke: a person decides
  *   land, install   push main, then the same binaries on both Macs
+ *
+ * The packets are PACKETS, a `slices` tasks file (REPOS, TASKS) plus BASE, the commit they were cut from:
+ *   - custom_id is the part's id, or `<part>-<name>` where a part has several packets. Every part has at least one.
+ *   - an output ending in `.edits.md` is an edit list (`## Edit N`, `Path:`, `OLD:`, `NEW:`, `~~~` fences).
+ *     Any other output is a whole new file at that path.
  *
  * The pager's test suite is never compiled or run here.
  */
@@ -40,14 +43,16 @@ type Ctx = WorkflowNodeContext;
 const DATA = path.join(homedir(), ".pi/agent/workflows/fork-round-3");
 /** Native Grok's guide (native/), Codex's source (codex/) and Zed's theme files (zed/), gathered in round 1. */
 const REF = path.join(homedir(), ".pi/agent/workflows/fork-upgrade");
-/** What round 2's agents reported, and its comparison with native Grok and Codex. */
-const ROUND2 = path.join(REF, "runs/20261225T133608294Z-fork-upgrade-6cb57775");
+/** The build packets, and the one engine that sends them. */
+const PACKETS = "task-scripts/fork-round-3.py";
+const ENGINE = path.join(homedir(), "repos/pi-workflows/skills/parallel-slices/scripts/slices.py");
+const BUILDER = ["--model", "gemini-4-neon", "--thought-level", "medium", "--timeout", "1500"];
 const SPEC = "tests/bombadil/grok-acpx.spec.ts";
 const CHAT_SPEC = "tests/bombadil/grok-chat.spec.ts";
 const CHAT_START = "tests/bombadil/grok-chat.sh";
 const PAGER = "crates/codegen/xai-grok-pager/src";
 const RENDER = "crates/codegen/xai-grok-pager-render/src";
-/** The Claude adapter `gb claude` runs, for the writers to read. */
+/** The Claude adapter `gb claude` runs. */
 const CLAUDE_ADAPTER = "/opt/homebrew/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist";
 const GB = path.join(homedir(), ".grok-hub/scripts/hub/gb");
 /** Everything a slice may change, and all that lands. */
@@ -55,6 +60,7 @@ const PATHS = ["crates", "tests/bombadil"];
 const STAGE = [...PATHS, ":(exclude,glob)**/*.snap.new"];
 const BINARIES = ["xai-grok-pager", "grok-pi-acp", "grok-acpx-acp", "grok-traces"];
 const COMPILE_REPAIRS = 2;
+const LOOPS = 2;
 
 const MODELS = [
   "# Models for test messages",
@@ -64,12 +70,14 @@ const MODELS = [
 ];
 
 /** `done` is what a person can see working at the end. */
-/** `code` is what the writer needs in hand: "file#function", copied from the checkout into its prompt. */
-type Slice = { id: string; title: string; code: string[]; done: string[]; brief: string[] };
+/** `core` numbers the lines of `done`, from 1, that must work before this lands. */
+/** `code` is where the packets for this part start: "file#function". */
+type Slice = { id: string; title: string; core: number[]; code: string[]; done: string[]; brief: string[] };
 const SLICES: Slice[] = [
   {
     id: "agents",
     title: "The dashboard as a hub: one open Grok manages many agents, Claude and Pi, in any folder",
+    core: [1, 2, 3],
     code: [
       `${PAGER}/app/roster.rs#RosterEntry`,
       `${PAGER}/views/dashboard/row.rs#build_rows_with_roster`,
@@ -119,6 +127,7 @@ const SLICES: Slice[] = [
   {
     id: "steer",
     title: "Open a subagent in its own chat with a message box, as native Grok does",
+    core: [1, 2, 3],
     code: [
       `${PAGER}/app/agent_view/role.rs#for_spawn`,
       `${PAGER}/app/agent_view/role.rs#ChildMessageRoute`,
@@ -158,6 +167,7 @@ const SLICES: Slice[] = [
   {
     id: "glass",
     title: "Glass background in a see-through Rex window",
+    core: [1, 2],
     code: [
       `${RENDER}/theme/glass.rs#Page`,
       `${RENDER}/theme/glass.rs#scope`,
@@ -181,6 +191,7 @@ const SLICES: Slice[] = [
   {
     id: "scroll",
     title: "Smooth line-by-line scrolling through a long chat, like Codex",
+    core: [1, 2],
     code: [
       `${PAGER}/scrollback/state/nav.rs#scroll_up`,
       `${PAGER}/scrollback/state/nav.rs#scroll_down`,
@@ -210,6 +221,7 @@ const SLICES: Slice[] = [
   {
     id: "copy",
     title: "Move fast, then pick exact text: margin and character selection in the chat, with reply",
+    core: [1, 3, 6, 7, 8],
     code: [
       `${PAGER}/app/agent_view/line_mode.rs#handle_line_mode_key`,
       `${PAGER}/app/agent_view/line_mode.rs#handle_line_mode_esc`,
@@ -254,6 +266,7 @@ const SLICES: Slice[] = [
   {
     id: "sidebar",
     title: "Session sidebar: switch chats beside the one you are reading, and its two bugs",
+    core: [1, 2, 3, 5],
     code: [
       `${PAGER}/app/session_sidebar.rs#refresh_session_sidebar`,
       `${PAGER}/app/session_sidebar.rs#session_sidebar_items`,
@@ -296,6 +309,7 @@ const SLICES: Slice[] = [
   {
     id: "hub",
     title: "Workflow screen, grok acpx: timings, next agent, message a step",
+    core: [1, 2, 3],
     code: [
       `${PAGER}/views/workflow_agent.rs#replay`,
       `${PAGER}/views/workflow_agent.rs#push_step`,
@@ -325,6 +339,7 @@ const SLICES: Slice[] = [
   {
     id: "chat",
     title: "Three chat bugs: double Worked for, /model in gb pi, lost message in gb fork",
+    core: [1, 2, 3],
     code: [
       `${PAGER}/app/turn_completion.rs#push_turn_terminal_marker`,
       `${PAGER}/app/turn_completion.rs#finalize_turn_from_terminal`,
@@ -350,7 +365,6 @@ const SLICES: Slice[] = [
 ];
 const gateChoices = defineHumanChoices({
   land: choice({ label: "Land this build on main and install it on both Macs" }),
-  round: choice({ label: "One more round: the integrator fixes, checks on screen and lands it", input: textInput({ name: "instructions", prompt: "What to fix? Say \"as recommended\" for the reviewer's list.", minLength: 1, maxLength: 8_000 }) }),
   stop: choice({ label: "Stop. Keep the work in the checkout" }),
 });
 
@@ -419,7 +433,11 @@ function codeTree() {
   }
 }
 const sha = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-type Look = { recommend: "land" | "round"; done: string[]; standing: string; liveEvidence: string; fixes: string[]; notChecked: string[]; notes: string[] };
+type CoreCheck = { id: string; state: "works" | "broken" | "not_tried"; evidence: string };
+type Review = { core: CoreCheck[]; standing: string; fixes: string[]; notChecked: string[]; notes: string[] };
+type Left = { id: string; why: string; text: string };
+type Placed = { files: string[]; left: Left[] };
+type Packet = { id: string; context: string[]; outputs: string[]; asksForEdits: boolean };
 type Candidate = { tree: string; binaries: Record<string, string> };
 const builtFiles = (): Record<string, string> => Object.fromEntries(BINARIES.map((b) => [b, sha(at(`target/release/${b}`))]));
 const candidateOf = (ctx: Ctx) => (ctx.outputs.build_and_fuzz as { candidate?: Candidate }).candidate;
@@ -447,21 +465,130 @@ function load<T>(ctx: Ctx, step: string, otherwise: T): T {
 
 const briefOf = (slice: Slice) => [...slice.brief, "", "What must work at the end:", ...slice.done.map((d) => `- ${d}`)];
 
-/** One function or type of the checkout, with its comments, as `file:line` and text. */
-function excerpt(ref: string) {
-  const [file = "", name = ""] = ref.split("#");
-  const lines = fs.existsSync(at(file)) ? fs.readFileSync(at(file), "utf8").split("\n") : [];
-  const start = lines.findIndex((l) => new RegExp(`^\\s*(pub(\\([^)]*\\))? )?(async )?(const )?(fn|struct|enum) ${name}\\b`).test(l));
-  if (start < 0) return `## ${file}\n\`${name}\` is no longer there by that name. Find it: gortex context -t "${name}" --index .`;
-  let from = start;
-  while (from > 0 && /^\s*(\/\/\/|#\[)/.test(lines[from - 1] ?? "")) from -= 1;
-  const indent = /^\s*/.exec(lines[start] ?? "")?.[0] ?? "";
-  const close = lines.findIndex((l, i) => i > start && l.startsWith(`${indent}}`));
-  const end = close < 0 ? start : close;
-  const last = Math.min(end, from + EXCERPT_LINES - 1);
-  return [`## ${file}:${from + 1}-${end + 1}`, "```rust", ...lines.slice(from, last + 1), "```", ...(last < end ? [`Cut here. Read on from line ${last + 2}.`] : [])].join("\n");
+const core = SLICES.flatMap((s) => s.core.map((n) => ({ id: `${s.id}.${n}`, text: s.done[n - 1] ?? "" })));
+const partOf = (id: string) => SLICES.find((s) => id === s.id || id.startsWith(`${s.id}-`));
+const relOf = (entry: string) => entry.replace(/^[^:]+:/, "").replace(/#L\d+-\d+$/, "");
+const isEdits = (rel: string) => rel.endsWith(".edits.md");
+const inScope = (rel: string) => path.normalize(rel) === rel && PATHS.some((p) => rel.startsWith(`${p}/`));
+
+function packets(): { base: string; tasks: Packet[] } {
+  if (!fs.existsSync(at(PACKETS))) fail(`the build packets are not made yet: ${PACKETS} is missing. It needs at least one packet for each of ${SLICES.map((s) => s.id).join(", ")}`);
+  const dump = [
+    "import json, runpy, sys",
+    "m = runpy.run_path(sys.argv[1])",
+    "print(json.dumps({'base': m.get('BASE', ''), 'tasks': [{'id': t['custom_id'], 'context': t.get('context_files', []), 'outputs': t['output_files'], 'asksForEdits': '## Edit' in t['prompt']} for t in m['TASKS']]}))",
+  ].join("\n");
+  const r = runSync("python3", ["-c", dump, at(PACKETS)]);
+  if (!r.ok) fail(`${PACKETS} could not be read:\n${r.stderr.slice(-2000)}`);
+  return JSON.parse(r.stdout) as { base: string; tasks: Packet[] };
 }
-const EXCERPT_LINES = 160;
+
+/** What would waste a send, or make a return unusable. */
+function packetProblems({ base, tasks }: { base: string; tasks: Packet[] }) {
+  const problems: string[] = [];
+  const without = SLICES.filter((s) => !tasks.some((t) => partOf(t.id) === s)).map((s) => s.id);
+  if (without.length) problems.push(`no packet for: ${without.join(", ")}`);
+  for (const t of tasks) {
+    if (!partOf(t.id)) problems.push(`${t.id}: belongs to no part. Name it <part> or <part>-<name>`);
+    for (const rel of t.outputs.map(relOf)) {
+      if (isEdits(rel)) {
+        if (!t.asksForEdits) problems.push(`${t.id}: its prompt does not give the edit list format`);
+      } else if (!inScope(rel)) problems.push(`${t.id}: ${rel} is outside ${PATHS.join(" and ")}`);
+      else if (fs.existsSync(at(rel))) problems.push(`${t.id}: ${rel} already exists, so it needs an edit list`);
+    }
+  }
+  const quoted = [...new Set(tasks.flatMap((t) => t.context.map(relOf)))];
+  if (!base || !runSync("git", ["cat-file", "-e", `${base}^{commit}`]).ok) problems.push("BASE must be the commit the packets were cut from");
+  else if (quoted.length) {
+    const moved = gitOk(["diff", "--name-only", base, "HEAD", "--", ...quoted]);
+    if (moved) problems.push(`these files changed since the packets were cut, so their line ranges are stale:\n${moved}`);
+  }
+  const check = runSync("python3", [ENGINE, "check", at(PACKETS)]);
+  if (!check.ok) problems.push((check.stderr || check.stdout).trim().slice(-3000));
+  return problems;
+}
+
+const buildDir = (ctx: Ctx) => path.join(sliceDir(ctx), "build");
+/** Where `slices` put one returned file. */
+const returnedFile = (ctx: Ctx, rel: string) => path.join(buildDir(ctx), path.basename(fs.realpathSync(process.cwd())), rel);
+
+/** Why a packet has no usable return, or nothing. */
+function notReturned(ctx: Ctx, t: Packet) {
+  const usage = path.join(buildDir(ctx), "_returns", `${t.id}.usage.json`);
+  if (!fs.existsSync(usage)) return "nothing came back";
+  const { ok, error } = JSON.parse(fs.readFileSync(usage, "utf8")) as { ok: boolean; error?: string };
+  if (!ok) return error || "it failed";
+  return t.outputs.every((o) => fs.existsSync(returnedFile(ctx, relOf(o)))) ? "" : "a returned file is missing";
+}
+
+/** Runs the engine in its own process group, so stopping the run also stops the calls it started. */
+function sendPackets(ids: string[], out: string, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const log = fs.openSync(path.join(out, "slices.log"), "a");
+    const child = spawn("python3", [ENGINE, "acp", at(PACKETS), "--only", ids.join(","), "--output", out, ...BUILDER], { cwd: out, detached: true, stdio: ["ignore", log, log] });
+    fs.closeSync(log);
+    const stop = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    child.on("error", reject);
+    child.on("close", () => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    });
+  });
+}
+
+/** Works out every change in memory first, then writes them all. An edit goes in only where its old text is there exactly once. */
+function placeReturns(ctx: Ctx, tasks: Packet[]): Placed {
+  const texts = new Map<string, string>();
+  const left: Left[] = [];
+  const read = (rel: string) => texts.get(rel) ?? (inScope(rel) && fs.existsSync(at(rel)) ? fs.readFileSync(at(rel), "utf8") : undefined);
+  for (const t of tasks) {
+    const why = notReturned(ctx, t);
+    if (why) {
+      left.push({ id: t.id, why: `${why}. Write this part yourself`, text: "" });
+      continue;
+    }
+    for (const rel of t.outputs.map(relOf)) {
+      const text = fs.readFileSync(returnedFile(ctx, rel), "utf8");
+      if (!isEdits(rel)) {
+        if (read(rel) === undefined) texts.set(rel, text);
+        else left.push({ id: t.id, why: `another packet already made ${rel}`, text });
+        continue;
+      }
+      const sections = text.split(/^(?=## )/m).filter((x) => x.startsWith("## "));
+      if (!sections.some((x) => x.startsWith("## Edit"))) left.push({ id: t.id, why: "no edits could be read from what it returned", text });
+      for (const section of sections) {
+        if (!section.startsWith("## Edit")) {
+          left.push({ id: t.id, why: "its notes for you", text: section });
+          continue;
+        }
+        const file = /^Path:\s*`?([^`\n]+)`?/m.exec(section)?.[1]?.trim() ?? "";
+        const before = /^OLD:[ \t]*\n~~~[^\n]*\n([\s\S]*?)\n~~~/m.exec(section)?.[1];
+        const after = /^NEW:[ \t]*\n~~~[^\n]*\n(?:([\s\S]*?)\n)?~~~/m.exec(section);
+        const now = read(file);
+        const found = before && now !== undefined ? now.split(before).length - 1 : 0;
+        if (!before || !after || now === undefined || found !== 1) {
+          left.push({ id: t.id, why: now === undefined ? `there is no file ${file || "named"} to edit` : `its old text is in ${file} ${found} times`, text: section });
+          continue;
+        }
+        const i = now.indexOf(before);
+        texts.set(file, now.slice(0, i) + (after[1] ?? "") + now.slice(i + before.length));
+      }
+    }
+  }
+  for (const [rel, text] of texts) {
+    fs.mkdirSync(path.dirname(at(rel)), { recursive: true });
+    fs.writeFileSync(at(rel), text);
+  }
+  return { files: [...texts.keys()], left };
+}
 
 const BUILD_ENV = () => `env GB_PAGER=${at("target/release/xai-grok-pager")} GB_GROK_ACPX_ACP=${at("target/release/grok-acpx-acp")}`;
 const useBuild = (ctx: Ctx, session: string) => [
@@ -477,7 +604,7 @@ const useBuild = (ctx: Ctx, session: string) => [
   ...MODELS,
 ];
 
-/** The integrator is one agent in one session: it joins the parts, tries the build, and does the extra round. */
+/** The integrator is one agent in one session, in both loops. */
 const INTEGRATOR_TOOLS = [
   "Read", "Edit", "Write", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(sleep:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)",
   "Bash(cargo check:*)", "Bash(cargo build:*)", "Bash(bombadil:*)", `Bash(bash ${CHAT_START}:*)`, "Bash(pbpaste)", "Bash(rex:*)",
@@ -492,164 +619,6 @@ const rexRules = (ctx: Ctx, session: string) => [
   `- Drive them with \`rex send-key\`, \`rex send\` and \`rex capture\`, always with \`-s ${session} -b <block>\`: without \`-s\`, Rex only looks in the session you run in. Never use Ghostty or tmux.`,
   "- The mouse works through `rex send`, with columns and rows counted from 1: press `$'\\x1b[<0;COL;ROWM'`, then one `$'\\x1b[<32;COL;ROWM'` for each step of the drag, then release with `$'\\x1b[<0;COL;ROWm'` (small m).",
 ];
-
-type Publish = (update: Parameters<WorkflowActionContext["publishUpdate"]>[0]) => void;
-/** Sends updates one at a time. The step must await `drain` before it returns: an update still in flight when a step ends fails the whole run. */
-function updateQueue(ctx: WorkflowActionContext) {
-  let last: Promise<unknown> = Promise.resolve();
-  const publish: Publish = (update) => {
-    last = last.then(() => ctx.publishUpdate(update)).catch(() => undefined);
-  };
-  return { publish, drain: () => last };
-}
-
-/** Tells the hub about an agent this step started, so its transcript can be opened from there. */
-function agentPublisher(publish: Publish, slice: Slice, sessionId: string) {
-  const cwd = fs.realpathSync(process.cwd());
-  const transcript = path.join(homedir(), ".claude/projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), `${sessionId}.jsonl`);
-  let line = "starting";
-  let sentAt = 0;
-  const send = (status: "running" | "completed" | "failed") => {
-    sentAt = Date.now();
-    const data = { schema: "pi-workflows.agent-session.v1", label: slice.title, source: "claude", sessionId, cwd, transcript, status, line };
-    publish({ type: "agent-session", key: slice.id, data });
-  };
-  return {
-    start: () => send("running"),
-    say: (text: string) => {
-      line = text.trim().split("\n")[0]?.slice(0, 200) || line;
-      if (Date.now() - sentAt > 5000) send("running");
-    },
-    end: (ok: boolean) => send(ok ? "completed" : "failed"),
-  };
-}
-
-/** One Opus agent writing one slice in this checkout. Its full log is <id>.jsonl and its report is <id>.md. */
-async function writeSlice(slice: Slice, ctx: WorkflowActionContext, publish: Publish) {
-  const dir = sliceDir(ctx);
-  const signal = ctx.signal;
-  const report = path.join(dir, `${slice.id}.md`);
-  const sessionFile = path.join(dir, `${slice.id}.session`);
-  // A report only counts while the files it changed are still changed: the checkout may have been cleaned since.
-  const touchedFile = path.join(dir, `${slice.id}.files.json`);
-  const before = fs.existsSync(touchedFile) ? (JSON.parse(fs.readFileSync(touchedFile, "utf8")) as string[]) : [];
-  const still = changedFiles(ctx);
-  if (fs.existsSync(report) && before.length && before.every((f) => still.has(f))) {
-    const text = fs.readFileSync(report, "utf8");
-    if (fs.existsSync(sessionFile)) {
-      const done = agentPublisher(publish, slice, fs.readFileSync(sessionFile, "utf8").trim());
-      done.say(text);
-      done.end(true);
-    }
-    return { id: slice.id, ok: true, report: text };
-  }
-  const prompt = [
-    `Write one part of an upgrade to the Grok fork, a Rust ratatui program, in this checkout: ${slice.title}.`,
-    "",
-    ...briefOf(slice),
-    "",
-    `Rounds 1 and 2 already built much of this. ${ROUND2} has what round 2's agents built (feel.md, parity.md, hub.md) and how native Grok and Codex behave (compare.json). Keep what is there and write only what is missing.`,
-    "",
-    "# Other agents are writing in this same checkout right now",
-    ...SLICES.filter((s) => s.id !== slice.id).map((s) => `- ${s.title}`),
-    "Leave their work alone, and never undo a change you did not make. In a file you share with them, read the lines again just before you edit, and keep each edit small. Put your own code in new files where that fits.",
-    "",
-    "# How to work",
-    "- Everything you need is in this prompt. Start building, and look things up only as you need them.",
-    "- Where the brief gives a preferred way and an alternative, build the preferred one. Build the alternative only for what the preferred one turns out unable to do, and say in your report what stopped it.",
-    "- Edit the files directly. Finish the whole part, wired in, with nothing left as a stub.",
-    "- Do not compile, and do not write or repair tests: another agent compiles all the parts together after you. So check each name, type and import against the source as you write.",
-    "- Do not run git commands that change anything.",
-    '- `gortex` is running for this repo: `gortex context -t "..." --index .` finds code by task. `rg` finds text.',
-    "- Never put a person's name in code or comments.",
-    "",
-    "# The code to change, as it was when this round started",
-    "Other agents may have moved lines since. These are the places to build on, not a limit.",
-    "",
-    ...slice.code.map((ref) => `${excerpt(ref)}\n`),
-    "",
-    "End with a report: what works now, which keys and settings you added, which files you changed that others share, and what you left out and why. Say plainly what is not finished: the integrator finishes it from your report.",
-  ].join("\n");
-  fs.writeFileSync(path.join(dir, `${slice.id}.prompt.md`), prompt);
-  const env = { ...process.env };
-  delete env.CLAUDECODE;
-  const allowed = [
-    "Read", "Edit", "Write", "Grep", "Glob",
-    "Bash(rg:*)", "Bash(ls:*)", "Bash(which:*)", "Bash(gortex:*)",
-    "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)",
-  ];
-  const denied = [
-    "Agent", "Bash(cargo:*)", "Bash(rm:*)",
-    "Bash(git commit:*)", "Bash(git push:*)", "Bash(git stash:*)", "Bash(git checkout:*)",
-    "Bash(git restore:*)", "Bash(git reset:*)", "Bash(git clean:*)",
-  ];
-  const sessionId = randomUUID();
-  fs.writeFileSync(sessionFile, sessionId);
-  const hub = agentPublisher(publish, slice, sessionId);
-  const args = [
-    "-p", "--model", "opus", "--session-id", sessionId, "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
-    "--add-dir", DATA, REF, CLAUDE_ADAPTER,
-    "--allowedTools", allowed.join(","),
-    "--disallowedTools", denied.join(","),
-  ];
-  const log = fs.createWriteStream(path.join(dir, `${slice.id}.jsonl`), { flags: "a" });
-  return new Promise<{ id: string; ok: boolean; report: string }>((resolve) => {
-    const child = spawn("claude", args, { cwd: process.cwd(), env, signal, stdio: ["pipe", "pipe", "pipe"] });
-    hub.start();
-    let tail = "";
-    let errors = "";
-    let result: Dict | undefined;
-    const touched = new Set<string>();
-    const take = (line: string) => {
-      if (!line.includes('"type":"result"') && !line.includes('"type":"assistant"')) return;
-      try {
-        const event = JSON.parse(line) as Dict;
-        if (event.type === "result") result = event;
-        const content = isRecord(event.message) ? event.message.content : undefined;
-        if (event.type !== "assistant" || !Array.isArray(content)) return;
-        for (const part of content) {
-          if (!isRecord(part)) continue;
-          if (part.type === "text" && nonEmpty(part.text)) hub.say(part.text);
-          if (part.type === "tool_use" && (part.name === "Edit" || part.name === "Write") && isRecord(part.input)) {
-            touched.add(path.relative(process.cwd(), path.resolve(String(part.input.file_path ?? ""))));
-          }
-        }
-      } catch {
-        // Not a whole event.
-      }
-    };
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      log.write(chunk);
-      const lines = (tail + chunk).split("\n");
-      tail = lines.pop() ?? "";
-      lines.forEach(take);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      errors = (errors + chunk.toString()).slice(-4000);
-    });
-    child.on("error", (err) => {
-      hub.end(false);
-      resolve({ id: slice.id, ok: false, report: String(err) });
-    });
-    child.on("close", (code) => {
-      take(tail);
-      log.end();
-      const text = String(result?.result ?? "");
-      const changed = changedFiles(ctx);
-      const files = [...touched].filter((f) => changed.has(f));
-      const ok = code === 0 && result?.is_error !== true && text.trim() !== "" && files.length > 0;
-      if (ok) {
-        fs.writeFileSync(touchedFile, JSON.stringify(files, null, 1));
-        fs.writeFileSync(report, text);
-      }
-      hub.end(ok);
-      resolve({ id: slice.id, ok, report: ok ? text : `stopped early (exit ${code}, ${files.length} files changed). ${text || errors}` });
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(prompt);
-  });
-}
 
 /** The demo from acpx-polish, so the workflow screen has something to open. */
 const DEMO_WORKFLOW = `import { agent, defineWorkflow } from "@osolmaz/pi-workflows";
@@ -704,7 +673,7 @@ export default defineWorkflow({
   nodes: {
     prepare: action({
       effect: idempotentEffect("fork-round-3.prepare"),
-      statusDetail: "Clean tree, latest main",
+      statusDetail: "Build packets ready, clean tree, latest main",
       timeoutMs: 10 * 60_000,
       run: (ctx) => {
         const head = () => gitOk(["rev-parse", "HEAD"]);
@@ -717,54 +686,98 @@ export default defineWorkflow({
           if (dirty) fail(`the code must be unchanged before several agents write in it:\n${dirty}`);
           gitOk(["pull", "--ff-only", "origin", "main"]);
         }
-        fs.mkdirSync(sliceDir(ctx), { recursive: true });
+        const made = packets();
+        const problems = packetProblems(made);
+        if (problems.length) fail(`${PACKETS} is not ready to send:\n- ${problems.join("\n- ")}`);
+        fs.mkdirSync(buildDir(ctx), { recursive: true });
         if (!continued(ctx)) save(ctx, "base", { baseHead: head() });
-        return { baseHead: head() };
+        return { baseHead: head(), packets: made.tasks };
       },
     }),
 
     write: action({
       effect: idempotentEffect("fork-round-3.write"),
-      statusDetail: "One Opus agent per part, all at once",
-      timeoutMs: 3 * 60 * 60_000,
+      statusDetail: "slices acp: every packet at once",
+      timeoutMs: 75 * 60_000,
       run: async (ctx) => {
-        const updates = updateQueue(ctx);
-        const parts = await Promise.all(SLICES.map((s) => writeSlice(s, ctx, updates.publish)));
-        await updates.drain();
-        ctx.signal.throwIfAborted();
-        return { parts };
+        const tasks = (ctx.outputs.prepare as { packets: Packet[] }).packets;
+        const waiting = () => tasks.filter((t) => notReturned(ctx, t));
+        for (let sends = 0; sends < 2 && waiting().length; sends += 1) {
+          await sendPackets(waiting().map((t) => t.id), buildDir(ctx), ctx.signal);
+          ctx.signal.throwIfAborted();
+        }
+        const missing = waiting().map((t) => ({ id: t.id, why: notReturned(ctx, t) }));
+        if (missing.length === tasks.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
+        return { returned: tasks.length - missing.length, missing };
       },
     }),
 
-    join: agent({
+    place: action({
+      effect: idempotentEffect("fork-round-3.place"),
+      statusDetail: "Put the returned code into the checkout",
+      run: (ctx) => {
+        const before = load<Placed | undefined>(ctx, "placed", undefined);
+        if (before && before.files.some((f) => changedFiles(ctx).has(f))) return before;
+        const placed = placeReturns(ctx, (ctx.outputs.prepare as { packets: Packet[] }).packets);
+        if (!placed.files.length) fail("nothing that came back fits the code");
+        save(ctx, "placed", placed);
+        return placed;
+      },
+    }),
+
+    integrate: agent({
       agent: "claude",
       model: "opus",
       session: "work",
       allowedTools: INTEGRATOR_TOOLS,
       timeoutMs: 3 * 60 * 60_000,
       prompt: (ctx) => {
-        const check = "Verify with `cargo check -p xai-grok-pager -p xai-grok-pager-bin`. Fix everything you can see before each compile, so there are few. The release build comes after you. Do not compile, run or write the pager's own tests, and do not commit.";
-        if (visited(ctx).includes("build_and_fuzz")) {
+        const check = "Verify with `cargo check -p xai-grok-pager -p xai-grok-pager-bin`. Fix everything you can see before each compile, so there are few. Do not compile, run or write the pager's own tests, and do not commit.";
+        const from = lastOf(ctx, "place", "build_and_fuzz", "decide");
+        if (from === "build_and_fuzz") {
           return ["The release build failed. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs.build_and_fuzz as Dict).buildError ?? "")].join("\n");
         }
-        const { parts } = ctx.outputs.write as { parts: { id: string; ok: boolean; report: string }[] };
+        if (from === "decide") {
+          const seen = ctx.outputs.review as Review;
+          const text = new Map(core.map((c) => [c.id, c.text]));
+          return [
+            "A fresh reviewer used the build. Fix what is below. This is the last loop: after it, one more review decides whether this lands.",
+            "",
+            "# Core features that do not work yet, first",
+            ...seen.core.filter((c) => c.state !== "works").map((c) => `- ${text.get(c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
+            "",
+            "# To fix",
+            ...seen.fixes.map((f) => `- ${f}`),
+            "",
+            ...bombadilNotes(ctx),
+            "",
+            check,
+            `Then build with \`${RELEASE}\` and see each fix work on screen. Close your windows before you submit.`,
+            "",
+            ...useBuild(ctx, "round3-work"),
+          ].join("\n");
+        }
+        const { left } = ctx.outputs.place as Placed;
         return [
-          "You are the integrator. Several agents each wrote a part of an upgrade to the Grok fork in this checkout at the same time, and nothing has been compiled. Make it one working program.",
-          "- `git status` and `git diff` show everything they changed.",
-          "- Finish every part that is marked unfinished or whose report says something is missing. Leave no part out, and do not cut one down to make it compile.",
+          "You are the integrator. Code for eight parts of an upgrade to the Grok fork was written at the same time by workers without tools, who saw only excerpts, and has been put into this checkout. Nothing has been compiled. Make it one working program.",
+          "- `git status` and `git diff` show everything that changed.",
+          "- Connect every part: module registration, call sites, events, settings. Finish what is missing. Leave no part out, and do not cut one down to make it compile.",
           "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
           "- Add nothing that was not asked for.",
           check,
+          "The release build comes after you, and then a fresh reviewer uses it.",
           "",
           "# Bombadil: let it press the keys, so nobody has to",
           `- Write ${CHAT_SPEC}, in the style of ${SPEC}, and ${CHAT_START}. The script gets the folder with the built programs as its first argument and an empty throwaway HOME. It puts saved chats there, two in one project and one in another, and starts the Grok fork on them with no model and no network.`,
           "- The spec presses the keys of these flows and checks the screen after each: `Tab` into the chat, select, `Enter`, `Tab` back to the same place; the jump keys, `gg` and `G`; choosing chats in the sidebar with the list and with the switch keys, the marker following; collapsing the sidebar and bringing it back; a second Grok started in another folder appearing in the list, and leaving it when it quits.",
-          "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs after the release build, and you get what it finds.",
+          "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs after the release build.",
           "",
-          ...parts.flatMap((p) => {
-            const s = SLICES.find((x) => x.id === p.id);
-            return [`# ${s?.title}${p.ok ? "" : " (UNFINISHED: finish it)"}`, ...(s ? briefOf(s) : []), "", "What its agent reported:", p.report, ""];
-          }),
+          ...SLICES.flatMap((s) => [
+            `# ${s.title}`,
+            ...briefOf(s),
+            "",
+            ...left.filter((l) => partOf(l.id) === s).flatMap((l) => [`Not put in, from ${l.id}: ${l.why}`, l.text, ""]),
+          ]),
         ].join("\n");
       },
       expectedOutput: '{ "summary": "what works now", "keys": ["new key: what it does"], "gaps": ["what is missing and why"] }',
@@ -782,77 +795,71 @@ export default defineWorkflow({
       run: async (ctx) => {
         await waitCargoFree(ctx.signal);
         const steps = visited(ctx);
-        const from = lastOf(ctx, "try", "look", "round", "land");
+        const from = lastOf(ctx, "review", "land");
         const tree = codeTree();
         const build = await runAsync("cargo", RELEASE.split(" ").slice(1), ctx.signal);
         if (!build.ok) {
           const failedBefore = steps.slice(from ? steps.lastIndexOf(from) + 1 : 0).filter((id) => id === "build_and_fuzz").length;
-          return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "join", buildError: compileTrouble(build.out), bombadilNotes: "" };
+          return { route: failedBefore >= COMPILE_REPAIRS ? "gate" : "integrate", buildError: compileTrouble(build.out), bombadilNotes: "" };
         }
         if (codeTree() !== tree) fail("the code changed while it was being built, so nobody could say what the build contains");
         const candidate: Candidate = { tree, binaries: builtFiles() };
-        const next = () => {
-          if (from === "land") return String((ctx.outputs.land as Dict).next);
-          if (from === "round" && steps.includes("look")) return "land";
-          return steps.includes("try") || from === "round" ? "look" : "try";
-        };
-        return { route: next(), buildError: "", bombadilNotes: await fuzz(ctx.signal), candidate };
+        return { route: from === "land" ? String((ctx.outputs.land as Dict).next) : "review", buildError: "", bombadilNotes: await fuzz(ctx.signal), candidate };
       },
     }),
 
-    try: agent({
-      agent: "claude",
-      model: "opus",
-      session: "work",
-      allowedTools: INTEGRATOR_TOOLS,
-      timeoutMs: 3 * 60 * 60_000,
-      prompt: (ctx) =>
-        [
-          "It compiles. Now use the built program yourself, every part of it, and fix what is wrong as you find it. This is your one pass before a fresh reviewer uses it.",
-          "- Bombadil already pressed the keys of the flows below. Fix what it found, and spend your own time on what it cannot do: messaging running agents, looks, and how it feels to use.",
-          "- Send real messages while they work: between Groks open in different folders, to a plain `claude` in a terminal, and to a subagent, in `claude`, `pi` and `fork`.",
-          `- After fixing, rebuild with \`${RELEASE}\` and look again. Do not commit. Close your windows before you submit: the program is built once more after you.`,
-          "",
-          ...SLICES.flatMap((s) => [`# ${s.title}`, ...s.done.map((d) => `- ${d}`), ""]),
-          ...bombadilNotes(ctx),
-          "",
-          ...useBuild(ctx, "round3-try"),
-        ].join("\n"),
-      expectedOutput: '{ "summary": "what you saw working in the running program", "fixed": ["what was wrong and is fixed"], "gaps": ["what is still wrong or was not tried"] }',
-      validate: (o) => {
-        if (!isRecord(o) || !nonEmpty(o.summary)) fail("submit { summary, fixed, gaps }");
-        return { summary: o.summary, fixed: strings(o.fixed), gaps: strings(o.gaps) };
-      },
-    }),
-
-    look: agent({
+    review: agent({
       agent: "claude",
       model: "opus",
       allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)"],
       timeoutMs: 2 * 60 * 60_000,
       prompt: (ctx) =>
         [
-          "Use the built Grok fork the way its owner would, with fresh eyes, and say where it stands. You get one pass, then a person decides whether to land it. Do not edit files.",
+          "Use the built Grok fork the way its owner would, with fresh eyes, and say what works. Do not edit files.",
           "",
-          "# What was asked for",
+          "# Core features. Try every one of these first, in the running program",
+          ...core.map((c) => `- ${c.id}: ${c.text}`),
+          "",
+          "# Everything that was asked for",
           ...SLICES.flatMap((s) => [`## ${s.title}`, ...s.done.map((d) => `- ${d}`), ""]),
+          "- Send real messages while they work: between Groks open in different folders, to a plain `claude` in a terminal, and to a subagent, in `claude`, `grok-pi` and `fork`.",
+          "",
           "# What the integrator says, which is not evidence",
-          JSON.stringify(ctx.outputs.try ?? ctx.outputs.join ?? "It left no report.", null, 1),
+          JSON.stringify(ctx.outputs.integrate ?? "It left no report.", null, 1),
           "",
           ...bombadilNotes(ctx),
           "",
-          ...useBuild(ctx, "round3-look"),
+          ...useBuild(ctx, "round3-review"),
           "",
           "# Your answer",
-          "- `recommend`: `land` if the main things work, small flaws and all. `round` if something core is broken, with each thing in `fixes`. Do not chase zero bugs.",
-          "- `liveEvidence`: what you did and saw in the running program. `notChecked`: what you did not get to. That is fine, and it stops nothing.",
+          "- `core`: every id above once, with `works`, `broken` or `not_tried`, and in `evidence` what you did and what the screen showed.",
+          "- `fixes`: only what is worth another pass by the integrator, each one concrete. Everything broken in `core` is in it. Small flaws go in `notes`. Do not chase zero bugs.",
         ].join("\n"),
-      expectedOutput: '{ "recommend": "land | round", "done": ["what works now"], "standing": "where things stand, in a few plain sentences", "liveEvidence": "what you did and saw", "fixes": [], "notChecked": [], "notes": [] }',
+      expectedOutput: '{ "core": [{ "id": "agents.1", "state": "works | broken | not_tried", "evidence": "what you did and saw" }], "standing": "where things stand, in a few plain sentences", "fixes": [], "notChecked": [], "notes": [] }',
       validate: (o) => {
-        if (!isRecord(o) || (o.recommend !== "land" && o.recommend !== "round") || !nonEmpty(o.standing) || !nonEmpty(o.liveEvidence)) fail("submit { recommend, done, standing, liveEvidence, fixes, notChecked, notes }");
+        if (!isRecord(o) || !Array.isArray(o.core) || !nonEmpty(o.standing)) fail("submit { core, standing, fixes, notChecked, notes }");
+        const given = o.core.filter(isRecord);
+        const checks = core.map(({ id }): CoreCheck => {
+          const [c, twice] = given.filter((g) => g.id === id);
+          if (!c || twice) fail(`core needs ${id} exactly once`);
+          if (c.state !== "works" && c.state !== "broken" && c.state !== "not_tried") fail(`${id}: state is works, broken or not_tried`);
+          if (!nonEmpty(c.evidence)) fail(`${id}: say in evidence what you did and saw`);
+          return { id, state: c.state, evidence: c.evidence };
+        });
         const fixes = strings(o.fixes);
-        if (o.recommend === "round" && !fixes.length) fail("say in fixes what the extra round should fix");
-        return { recommend: o.recommend, done: strings(o.done), standing: o.standing, liveEvidence: o.liveEvidence, fixes, notChecked: strings(o.notChecked), notes: strings(o.notes) };
+        if (checks.some((c) => c.state === "broken") && !fixes.length) fail("say in fixes what to do about the broken core features");
+        return { core: checks, standing: o.standing, fixes, notChecked: strings(o.notChecked), notes: strings(o.notes) };
+      },
+    }),
+
+    decide: compute({
+      run: (ctx) => {
+        const { core: checks, fixes } = ctx.outputs.review as Review;
+        const coreWorks = checks.every((c) => c.state === "works");
+        const loops = visited(ctx).filter((id) => id === "review").length;
+        if (coreWorks && !fixes.length) return { route: "land", loops };
+        if (loops < LOOPS) return { route: "integrate", loops };
+        return { route: coreWorks ? "land" : "gate", loops };
       },
     }),
 
@@ -860,25 +867,24 @@ export default defineWorkflow({
       audience: "operator",
       choices: gateChoices,
       request: (ctx) => {
-        const seen = ctx.outputs.look as Look | undefined;
+        // A reviewer that failed leaves the answer of the loop before it, which is about another build.
+        const seen = lastOf(ctx, "review", "decide") === "decide" ? (ctx.outputs.review as Review) : undefined;
         const buildError = String((ctx.outputs.build_and_fuzz as Dict | undefined)?.buildError ?? "");
         const why = String((ctx.outputs.land as Dict | undefined)?.why ?? "");
         const list = (title: string, items: string[]) =>
           items.length ? [{ kind: "section" as const, title }, { kind: "bullets" as const, items: items.map((i) => i.slice(0, 400)) }] : [];
-        const advice = buildError
-          ? "It does not compile yet. Recommended: one more round."
-          : seen
-            ? `Recommended: ${seen.recommend === "land" ? "land it" : "one more round"}. ${seen.standing}`
-            : "The reviewer did not finish, so nobody fresh has used this build. Recommended: try it yourself, or one more round.";
+        const text = (c: CoreCheck) => `${core.find((x) => x.id === c.id)?.text} ${c.evidence}`;
+        const advice = buildError ? "It does not compile." : seen ? seen.standing : "The reviewer did not finish, so nobody fresh has used this build.";
         return {
-          title: "Round 3: land it, or one more round?",
-          subject: { look: seen ?? null, buildError },
+          title: "Round 3 stopped short: land it anyway?",
+          subject: { review: seen ?? null, buildError },
           presentation: {
             schema: "pi-workflows.decision-presentation.v1",
             summary: advice.slice(0, 1500),
             blocks: [
               ...list("Changed since the review", why ? [why] : []),
-              ...list("Works now", seen?.done ?? []),
+              ...list("Core, not working", (seen?.core ?? []).filter((c) => c.state !== "works").map(text)),
+              ...list("Core, works", (seen?.core ?? []).filter((c) => c.state === "works").map(text)),
               ...list("To fix", buildError ? [buildError] : (seen?.fixes ?? [])),
               ...list("Not checked", seen?.notChecked ?? []),
               ...list("Small notes", (seen?.notes ?? []).slice(0, 12)),
@@ -890,41 +896,10 @@ export default defineWorkflow({
       },
     }),
 
-    round: agent({
-      agent: "claude",
-      model: "opus",
-      session: "work",
-      allowedTools: INTEGRATOR_TOOLS,
-      timeoutMs: 3 * 60 * 60_000,
-      prompt: (ctx) => {
-        const seen = ctx.outputs.look as Look | undefined;
-        const { input } = ctx.outputs.gate as { input?: { instructions?: string } };
-        return [
-          "One more round, and then it lands. Fix these, and check each one yourself in the running program:",
-          String(input?.instructions ?? "as recommended"),
-          "",
-          "# What the reviewer listed",
-          ...(seen?.fixes ?? ["The reviewer did not finish."]).map((f) => `- ${f}`),
-          ...((ctx.outputs.build_and_fuzz as Dict | undefined)?.buildError ? ["", "# It does not compile", String((ctx.outputs.build_and_fuzz as Dict).buildError)] : []),
-          "",
-          ...bombadilNotes(ctx),
-          "",
-          `Rebuild with \`${RELEASE}\`, and submit when you have seen the fixes work on screen. Do not commit. Close your windows first.`,
-          "",
-          ...useBuild(ctx, "round3-round"),
-        ].join("\n");
-      },
-      expectedOutput: '{ "summary": "what you fixed and saw working", "gaps": [] }',
-      validate: (o) => {
-        if (!isRecord(o) || !nonEmpty(o.summary)) fail("submit { summary, gaps }");
-        return { summary: o.summary, gaps: strings(o.gaps) };
-      },
-    }),
-
     stopped: action({
       effect: idempotentEffect("fork-round-3.stopped"),
       statusDetail: "Stopped by a person. Nothing was pushed or installed",
-      run: (ctx) => ({ installed: false, look: ctx.outputs.look ?? null }),
+      run: (ctx) => ({ installed: false, review: ctx.outputs.review ?? null }),
     }),
 
     land: action({
@@ -942,7 +917,7 @@ export default defineWorkflow({
           "-m",
           "feat(pager): dashboard as a hub for many agents, subagent chat box, character cursor, full glass, smooth scrolling, left session sidebar and chat fixes",
           "-m",
-          "Written by the fork-round-3 workflow: one Opus agent per part at once, one integrator, Bombadil, a live review and a person's decision.",
+          "Built by the fork-round-3 workflow: parallel slices through acpx, one integrator, Bombadil and a live review.",
           "-m",
           "Co-authored-by: claude-code opus-5.6",
         ]);
@@ -976,20 +951,20 @@ export default defineWorkflow({
         const r = await runAsync("zsh", ["scripts/install-fork.sh", "--as-built"], ctx.signal);
         if (!r.ok) fail(`main was pushed, but install failed:\n${r.out.slice(-4000)}`);
         if (sha(path.join(homedir(), ".grok/bin/grok-fork")) !== binaries["xai-grok-pager"]) fail("the installed Grok is not the approved build");
-        return { installed: true, land: ctx.outputs.land, look: ctx.outputs.look ?? null, round: ctx.outputs.round ?? null };
+        return { installed: true, land: ctx.outputs.land, review: ctx.outputs.review ?? null };
       },
     }),
   },
   edges: [
     { from: "prepare", to: "write" },
-    { from: "write", to: "join" },
-    { from: "build_and_fuzz", switch: { on: "$.route", cases: { join: "join", try: "try", look: "look", land: "land", gate: "gate" } } },
-    // An agent that fails or runs out of time does not end the run: what is there still gets built, looked at and decided on.
-    { from: "join", switch: { on: "$result.outcome", cases: { ok: "build_and_fuzz", failed: "build_and_fuzz", timed_out: "build_and_fuzz" } } },
-    { from: "try", switch: { on: "$result.outcome", cases: { ok: "build_and_fuzz", failed: "build_and_fuzz", timed_out: "build_and_fuzz" } } },
-    { from: "look", switch: { on: "$result.outcome", cases: { ok: "gate", failed: "gate", timed_out: "gate" } } },
-    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", round: "round", stop: "stopped" } }),
-    { from: "round", switch: { on: "$result.outcome", cases: { ok: "build_and_fuzz", failed: "gate", timed_out: "gate" } } },
+    { from: "write", to: "place" },
+    { from: "place", to: "integrate" },
+    // An integrator that fails or runs out of time does not end the run: what is there still gets built and reviewed.
+    { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "build_and_fuzz", failed: "build_and_fuzz", timed_out: "build_and_fuzz" } } },
+    { from: "build_and_fuzz", switch: { on: "$.route", cases: { integrate: "integrate", review: "review", land: "land", gate: "gate" } } },
+    { from: "review", switch: { on: "$result.outcome", cases: { ok: "decide", failed: "gate", timed_out: "gate" } } },
+    { from: "decide", switch: { on: "$.route", cases: { integrate: "integrate", land: "land", gate: "gate" } } },
+    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", stop: "stopped" } }),
     { from: "land", switch: { on: "$.route", cases: { install: "install", build_and_fuzz: "build_and_fuzz" } } },
   ],
 });
