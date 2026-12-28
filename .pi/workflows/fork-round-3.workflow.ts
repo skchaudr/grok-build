@@ -355,26 +355,6 @@ const gateChoices = defineHumanChoices({
 });
 
 /** One fixed path, so an agent's permission can name it. */
-const SHOT_PATH = path.join(DATA, "shot.sh");
-/** Saves one Rex block as <name>.png and <name>.txt. Cells the program does not paint take the page colour, so glass shows as pink. */
-const SHOT = `#!/bin/bash
-# shot.sh <run id> <rex block> <picture name> [page colour] [saved picture to put below it]
-set -e
-unset REX_BLOCK # with it set, -b only finds blocks in the session this runs from
-dir="$(cd "$(dirname "$0")" && pwd)/runs/$(basename "$1")/pictures"; mkdir -p "$dir"; shift
-name="$(basename "$2")"; tmp="$(mktemp -d)"
-rex capture -b "$1" --trim > "$dir/$name.txt"
-rex capture -b "$1" --format=html > "$dir/$name.html"
-cat "$dir/$name.html" > "$tmp/body"
-if [ -n "$4" ]; then cat "$dir/$(basename "$4").html" >> "$tmp/body"; basename "$4" > "$dir/$name.beside"; fi
-# Quick Look draws a page about 1024 by 1024 and cuts off the rest, so shrink the screens to fit.
-zoom="$(perl -CSD -ne 's/<[^>]*>//g; s/&#?[A-Za-z0-9]+;/x/g; chomp; $c = length if length > $c; $r++; END { $z = 1; for ([$c * 7.85, 1000], [$r * 17 + 30, 1000]) { $f = $_->[1] / ($_->[0] || 1); $z = $f if $f < $z } printf "%.3f", $z }' "$tmp/body")"
-{ echo '<meta charset=utf-8><style>body{margin:0;zoom:'"$zoom"';background:'"\${3:-#777}"'}body>div{font:13px/17px Menlo!important;width:max-content;margin-bottom:12px}body>div div{display:inline-block!important;height:17px;vertical-align:top}</style>'; cat "$tmp/body"; } > "$tmp/$name.html"
-qlmanage -t -s 2000 -o "$tmp" "$tmp/$name.html" >/dev/null 2>&1
-mv "$tmp/$name.html.png" "$dir/$name.png"; rm -r "$tmp"
-echo "$dir/$name.png"
-`;
-
 const isRecord = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((s) => s.trim() !== "") : []);
@@ -426,7 +406,6 @@ const compileTrouble = (out: string) => {
   return (i >= 0 ? out.slice(i) : out.slice(-10_000)).slice(0, 24_000);
 };
 
-const pictureDir = (ctx: Ctx) => path.join(sliceDir(ctx), "pictures");
 /** The code as it stands in the checkout, as one git tree id. The real index is not touched. */
 function codeTree() {
   const dir = fs.mkdtempSync(path.join(tmpdir(), "round-3-index-"));
@@ -489,7 +468,7 @@ const useBuild = (ctx: Ctx, session: string) => [
   "# The build",
   `\`${BUILD_ENV()} ${GB} claude\`, and the same with \`pi\`, \`grok-pi\`, \`fork\` or \`acpx\` at the end. Start it with \`--interactive\` in \`rex window new\`.`,
   `- Workflow screen: open this run, ${ctx.state.runId}, in \`acpx\`. Do not start or stop workflow runs.`,
-  "- Glass: `#f0f` as the picture's page colour shows every unpainted cell in pink.",
+  "- Glass: in `rex capture --format=html`, a see-through cell has no background colour.",
   "- Agents on this Mac: the list also shows Sab's own running agents. Message, open or stop only the ones you started.",
   "- Copying: save the clipboard with `pbpaste` before you start and put it back at the end.",
   "",
@@ -501,7 +480,7 @@ const useBuild = (ctx: Ctx, session: string) => [
 /** The integrator is one agent in one session: it joins the parts, tries the build, and does the extra round. */
 const INTEGRATOR_TOOLS = [
   "Read", "Edit", "Write", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(sleep:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)",
-  "Bash(cargo check:*)", "Bash(cargo build:*)", "Bash(bombadil:*)", `Bash(bash ${CHAT_START}:*)`, "Bash(pbpaste)", "Bash(rex:*)", `Bash(${SHOT_PATH}:*)`,
+  "Bash(cargo check:*)", "Bash(cargo build:*)", "Bash(bombadil:*)", `Bash(bash ${CHAT_START}:*)`, "Bash(pbpaste)", "Bash(rex:*)",
 ];
 const RELEASE = "cargo build --release --locked -p xai-grok-pager-bin -p xai-grok-traces";
 const bombadilNotes = (ctx: Ctx) => ["# What Bombadil found", String((ctx.outputs.build_and_fuzz as Dict | undefined)?.bombadilNotes ?? "It has not run.")];
@@ -512,10 +491,6 @@ const rexRules = (ctx: Ctx, session: string) => [
   "- At most 4 windows at once, and close each when you are done with it. Reuse a window instead of opening another. At the end, `rex session kill " + session + "`, also when something failed.",
   `- Drive them with \`rex send-key\`, \`rex send\` and \`rex capture\`, always with \`-s ${session} -b <block>\`: without \`-s\`, Rex only looks in the session you run in. Never use Ghostty or tmux.`,
   "- The mouse works through `rex send`, with columns and rows counted from 1: press `$'\\x1b[<0;COL;ROWM'`, then one `$'\\x1b[<32;COL;ROWM'` for each step of the drag, then release with `$'\\x1b[<0;COL;ROWm'` (small m).",
-  "",
-  "# Pictures, for looks: glass, colours, layout",
-  `- \`${SHOT_PATH} ${path.basename(sliceDir(ctx))} <block> <name>\` saves a picture of a block as ${pictureDir(ctx)}/<name>.png. Open it with Read. For anything else, \`rex capture\` is enough.`,
-  "- Bars behind table borders, and thin lines between rows, come from the picture script, not from Grok.",
 ];
 
 type Publish = (update: Parameters<WorkflowActionContext["publishUpdate"]>[0]) => void;
@@ -742,8 +717,7 @@ export default defineWorkflow({
           if (dirty) fail(`the code must be unchanged before several agents write in it:\n${dirty}`);
           gitOk(["pull", "--ff-only", "origin", "main"]);
         }
-        fs.mkdirSync(pictureDir(ctx), { recursive: true });
-        fs.writeFileSync(SHOT_PATH, SHOT, { mode: 0o755 });
+        fs.mkdirSync(sliceDir(ctx), { recursive: true });
         if (!continued(ctx)) save(ctx, "base", { baseHead: head() });
         return { baseHead: head() };
       },
@@ -854,7 +828,7 @@ export default defineWorkflow({
     look: agent({
       agent: "claude",
       model: "opus",
-      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)", `Bash(${SHOT_PATH}:*)`],
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)"],
       timeoutMs: 2 * 60 * 60_000,
       prompt: (ctx) =>
         [
