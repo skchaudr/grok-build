@@ -21,7 +21,7 @@ Call only functions you can see in the excerpts, that the packet names, or that 
 
 EDITS = """
 # Return format
-Return one Markdown edit list. Each edit has exactly this shape:
+The `.edits.md` file is one Markdown edit list. Each edit has exactly this shape:
 
 ## Edit <N>
 Path: <repository-relative path>
@@ -460,9 +460,8 @@ You own {PAGER}/app/agent_view/role.rs.
 # Changes
 - A Claude child that comes with an `agent_address` takes messages over it, like any other agent, so a later adapter
   works without another change here. Without one it stays `Refused`.
-- `CLAUDE_CHILD_NOTICE`: "Claude takes no messages for a subagent. Ctrl+\\\\ lists every running agent you can message."
-- `OTHER_CHILD_NOTICE`: "This agent takes no messages. Ctrl+\\\\ lists every running agent you can message."
-  In Rust source each of these has one escaped backslash: `Ctrl+\\\\`.
+- `CLAUDE_CHILD_NOTICE`: "Claude takes no messages for a subagent. F6 lists every running agent you can message."
+- `OTHER_CHILD_NOTICE`: "This agent takes no messages. F6 lists every running agent you can message."
 - `for_nested_spawn` keeps passing a refusal down only while the nested child has no address of its own, as today.
 - Update the comments that explain these cases.
 
@@ -688,262 +687,241 @@ The transcript has no such key. A delivered message already appears in the trans
 
 # ---------------------------------------------------------------- agents
 
-def new_file(cid, context, path, spec):
-    return {
-        "custom_id": cid,
-        "context_files": context,
-        "output_files": [f"grok-build:{path}"],
-        "prompt": f"{spec.strip()}\n\nReturn exactly:\n=== FILE: {path} ===\n```rust\n<the whole file>\n```",
-    }
+AGENTS_EDITS = "fork-round-3/agents.edits.md"
+AGENTS_PEERS = f"{PAGER}/app/peers.rs"
+AGENTS_HUB = f"{PAGER}/app/peer_hub.rs"
+AGENTS_TOOLS = f"{PAGER}/app/agent_tools.rs"
 
+AGENTS = {
+    "custom_id": "agents",
+    "context_files": src(f"{PAGER}/app/roster.rs", (11, 72))
+    + src(f"{PAGER}/app/session_sidebar.rs", (1, 99), (99, 260))
+    + src(f"{PAGER}/app/dispatch/session_sidebar.rs", (1, 187))
+    + src(f"{PAGER}/app/dispatch/dashboard.rs", (225, 242), (799, 835), (880, 930), (1098, 1180), (1903, 1927), (2134, 2152))
+    + src(f"{PAGER}/app/dispatch/session/lifecycle.rs", (135, 188), (398, 560), (605, 640), (735, 775))
+    + src(f"{PAGER}/app/dispatch/prompt.rs", (354, 365))
+    + src(f"{PAGER}/app/dispatch/interject.rs", (26, 150))
+    + src(f"{PAGER}/app/dispatch/queue.rs", (1289, 1301))
+    + src(f"{PAGER}/app/dispatch/task_result.rs", (784, 806))
+    + src(f"{PAGER}/app/dispatch/mod.rs", (42, 79))
+    + src(f"{PAGER}/app/agent_choice.rs", (18, 160))
+    + src(f"{PAGER}/app/agent.rs", (978, 983))
+    + src(f"{PAGER}/app/agent_view/mod.rs", (1634, 1642))
+    + src(f"{PAGER}/app/mod.rs", (43, 52))
+    + src(f"{PAGER}/app/actions.rs", (1785, 1835), (1900, 1907), (3121, 3140))
+    + src(f"{PAGER}/app/app_view.rs", (926, 940), (1958, 1964), (2076, 2110), (2436, 2449))
+    + src(f"{PAGER}/app/effects/mod.rs", (60, 100), (355, 415), (675, 700), (1100, 1106), (1166, 1188))
+    + src(f"{PAGER}/app/event_loop.rs", (1208, 1215), (2459, 2468), (2509, 2516), (2778, 2791), (2963, 2976))
+    + src(f"{PAGER}/app/cli.rs", (7, 16), (154, 165))
+    + src("crates/codegen/xai-grok-pager-bin/src/main.rs", (66, 100), (110, 160), (2420, 2432))
+    + src(f"{PAGER}/slash/commands/cd.rs", (1, 36))
+    + src(f"{PAGER}/slash/external_common.rs", (54, 62))
+    + src(f"{PAGER}/views/dashboard/row.rs", (385, 397))
+    + src(f"{PAGER}/views/session_title.rs", (20, 24), (121, 132))
+    + src(f"{PAGER}/acp/claude_subagents.rs", (28, 147), (310, 357), (490, 535))
+    + src(f"{PAGER}/acp/subagent_message.rs", (1, 164)),
+    "output_files": [f"grok-build:{f}" for f in (AGENTS_PEERS, AGENTS_HUB, AGENTS_TOOLS, AGENTS_EDITS)],
+    "prompt": f"""
+# Goal
+One Grok window runs many live chats, Claude and Pi, reached from the session list at the left of the chat. The user opens any of
+them and types to it. The agents can also message each other, while they work, and every such message is a row in the chat.
+Agents running in other Grok windows on this Mac are in the same list.
 
-PEERS_API = """
-# What all four agents packets build
-Several Grok windows run on one Mac, each with its own Claude or Pi agents, and plain `claude` runs in terminals. None sees
-the others. After this, each Grok announces its sessions in a private folder and listens on a private socket. Any Grok's
-dashboard and session list show them all, whatever folder they are in, and a reply typed there arrives in the
-owning window. A session that runs in another process is never loaded a second time.
+You write the whole feature: three new files and one list of edits to existing files.
+- `{AGENTS_PEERS}`: what each window announces, its private socket, and the reader of the other windows.
+- `{AGENTS_HUB}`: what the app does with messages and with other windows' agents.
+- `{AGENTS_TOOLS}`: the tools an agent uses to reach the others.
+- `{AGENTS_EDITS}`: everything that changes in the attached files.
 
-# Shared interface (module `crate::app::peers`, file `app/peers.rs`)
+# 1. Many live chats in one window
+- A new chat starts in the folder of the chat on screen, as today. Agents normally share a folder: one reviews what another writes.
+- `/cd <folder>` works in the chat too, for a chat with no messages yet and on the welcome screen. In `dispatch_dashboard_change_location`,
+  outside the dashboard: resolve the path as today; not a folder: a toast that says so. A chat that has messages or a running turn:
+  toast "This chat has started. Open a new one, then use /cd". Otherwise set `app.cwd` and `app.cwd_has_git_ancestor`, replace the empty
+  chat with a new one there (`drop_active_agent_for_replacement`, then `dispatch_new_session_inner_with_id`; on the welcome screen
+  with `stay_on_welcome` true), keep the same kind of agent and the unsent text, and toast the folder. `/cd` alone outside the
+  dashboard: a toast with the current folder and "/cd <folder>". Drop `dashboard_only` from the command and update its texts.
+- The dashboard refuses a second Pi agent while one works, and otherwise clears every chat. That is right only for `grok-pi`, whose
+  process holds one active session. `pi` (pi-acp) starts one Pi process per session. Add
+  `is_single_session_host(label: Option<&str>) -> bool` to external_common.rs, true for `grok-pi` only, and use it for `pi_host` in
+  `dispatch_dashboard_dispatch`. Everywhere else `is_pi_label` stays.
+
+# 2. What a window announces (`app/peers.rs`)
 ~~~rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PeerActivity { Working, Idle, NeedsInput }
+pub(crate) enum PeerActivity {{ Working, Idle, NeedsInput }}
 
-/// One session as its owner announces it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PeerSession {
-    pub session_id: String,
-    pub title: String,
-    pub cwd: String,
+pub(crate) struct PeerSession {{
+    pub session_id: String, pub title: String, pub cwd: String,
     /// "Claude", "Pi" or "Grok".
     pub agent: String,
-    pub activity: PeerActivity,
-    pub changed_ms: i64,
+    pub activity: PeerActivity, pub changed_ms: i64,
     /// The end of the agent's newest message, at most 2,000 characters.
     pub last_reply: String,
-}
+}}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PeerRoute {
-    /// Another Grok: messages go to this socket.
-    Socket(PathBuf),
-    /// Can be seen, not messaged; the text says why, for the user.
-    ReadOnly(&'static str),
-}
-
+pub(crate) enum PeerRoute {{ Socket(PathBuf), ReadOnly(&'static str) }}
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Peer { pub session: PeerSession, pub route: PeerRoute }
+pub(crate) struct Peer {{ pub session: PeerSession, pub route: PeerRoute }}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Delivery {{ Steer, Queue }}
+
+/// `agent` names a session by its id, a unique start of it, or its exact title.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PeerMessage { pub session_id: String, pub from: String, pub text: String }
-
-/// A message that arrived. The receiver answers once, after it has queued the text or refused it.
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum Request {{
+    List, Read {{ agent: String }},
+    Send {{ agent: String, text: String, delivery: Delivery }},
+    Start {{ prompt: String, kind: Option<String>, folder: Option<String> }},
+    Stop {{ agent: String }},
+}}
+/// `caller`: the number of the `AgentId` that asks, in this window. `from`: who asks, for people. `from_user`: typed by the user.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Call {{ pub caller: Option<usize>, pub from: String, pub from_user: bool, pub request: Request }}
+/// The receiver answers exactly once.
 #[derive(Debug)]
-pub(crate) struct Delivery {
-    pub message: PeerMessage,
-    pub reply: tokio::sync::oneshot::Sender<Result<(), String>>,
-}
-
-/// `origin.kind` of the roster rows made from peers.
-pub(crate) const PEER_ORIGIN: &str = "peer";
-
-impl Peer { pub(crate) fn roster_entry(&self) -> RosterEntry; }
-
-/// This process's announcement. Dropping it removes its files.
-pub(crate) struct PeerHost { /* private */ }
-impl PeerHost {
-    /// Inside a tokio runtime.
-    pub(crate) fn start() -> std::io::Result<(Self, tokio::sync::mpsc::Receiver<Delivery>)>;
-    /// Writes the file only when something other than a small move of `changed_ms` changed.
-    pub(crate) fn publish(&mut self, sessions: Vec<PeerSession>);
-}
-
-/// Every other live session on this Mac. Blocking file reads: call it in `spawn_blocking`.
-pub(crate) fn scan() -> Vec<Peer>;
-pub(crate) async fn send(socket: PathBuf, message: PeerMessage) -> Result<(), String>;
+pub(crate) struct Incoming {{ pub call: Call, pub reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, String>> }}
 ~~~
-
-# Shared interface (module `crate::app::peer_hub`, file `app/peer_hub.rs`), all on `AppView`
-~~~rust
-/// Called once at startup. A failure is logged and leaves this Grok unannounced.
-pub(crate) fn start_peers(&mut self) -> Option<tokio::sync::mpsc::Receiver<Delivery>>;
-/// When `wake_peers` is due next.
-pub(crate) fn peers_deadline(&self) -> std::time::Instant;
-/// Announce this process's sessions; while the dashboard or the session list shows, also ask for the others.
-pub(crate) fn wake_peers(&mut self) -> Vec<Effect>;
-pub(crate) fn set_peers(&mut self, peers: Vec<Peer>);
-pub(crate) fn peer(&self, session_id: &str) -> Option<&Peer>;
-/// `roster` with the current peers put in: a peer replaces the saved row of the same session; old peer rows go.
-pub(crate) fn with_peers(&self, roster: Vec<RosterEntry>) -> Vec<RosterEntry>;
-/// Queue an arrived message in the session it names and answer the sender.
-pub(crate) fn deliver_peer_message(&mut self, delivery: Delivery) -> Vec<Effect>;
-/// The effect that sends `text` to the peer, or why it cannot be sent.
-pub(crate) fn message_peer(&self, session_id: &str, text: String) -> Result<Effect, String>;
-~~~
-`AppView` holds `pub(crate) peers: crate::app::peer_hub::PeerState`, which implements `Default`.
-New variants: `Effect::FetchPeers`, `Effect::SendPeerMessage { socket: PathBuf, message: PeerMessage }`,
-`TaskResult::PeersLoaded { peers: Vec<Peer> }`, `TaskResult::PeerMessageSent { session_id: String, result: Result<(), String> }`.
-"""
-
-AGENTS_PEERS = new_file(
-    "agents-peers",
-    src(f"{PAGER}/app/roster.rs", (11, 72)),
-    f"{PAGER}/app/peers.rs",
-    f"""
-# Task: write `app/peers.rs`, the announcement folder, the socket and the reader
-{PEERS_API}
-# Behaviour
-- Folder: `xai_grok_shell::util::grok_home::grok_home().join("peers")`, created with mode 0700 and set to 0700 if it exists.
-  Files: `<pid>.json` and `<pid>.sock` (socket set to 0600). `start` first removes files left under its own pid.
-- The JSON file: `{{ "version": 1, "pid": u32, "sessions": [PeerSession] }}`. Write a temporary file in the same folder, then rename it.
-  `publish` compares with the last list, treating rows as equal when only `changed_ms` differs by less than 5,000. On a write
-  error keep the old list, so the next call tries again.
-- The socket: a `tokio::net::UnixListener` accept loop in a spawned task, aborted on drop. One request per connection:
-  one line of JSON (`PeerMessage`), answered with one line `{{"ok":true}}` or `{{"ok":false,"error":"..."}}`. Read at most 256 KiB and
-  give up after 5 seconds. Reject an empty text. Pass a `Delivery` through a `tokio::sync::mpsc::channel(16)` with `try_send`; when it is
-  full or closed, answer "that window is busy". Wait for the oneshot at most 5 seconds.
-- `send`: connect, write the line, read the answer, 8 seconds in all. Errors are plain sentences for the user, such as
-  "that window has closed". A timeout says it is not known whether the message arrived. Never send twice.
-- `scan`, Grok windows: read every `*.json` in the folder except this process's own. A pid that is not running
-  (`nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)` gives `ESRCH`) means its two files are deleted. Skip files that do not
-  parse or are over 1 MiB. The route is its socket.
-- `scan`, plain Claude sessions: read `$HOME/.claude/sessions/*.json`. Fields used: `pid` number, `sessionId`, `cwd`, `name` (may be
-  missing), `status` ("busy" or "idle"), `updatedAt` in ms. Keep running pids whose session id no Grok window has announced,
-  and never delete anything there. **Never open the `.key` files beside them.** Title: `name`, else the last part of `cwd`. Agent "Claude".
-  Route: `ReadOnly("This Claude runs in its own terminal, which Grok cannot message. Answer it there.")`.
-  `last_reply`: from `$HOME/.claude/projects/<cwd with every character that is not an ASCII letter or digit replaced by '-'>/<sessionId>.jsonl`, read
-  only the last 256 KiB, drop the first partial line, and take the text blocks of the newest line with `"type":"assistant"`
-  (`message.content[]` items with `"type":"text"`). Missing or unreadable: empty.
-- One row per session id; a Grok window wins over a Claude file.
-- `roster_entry`: `session_kind` `Some("external")`, `resident` true, `origin.kind` `PEER_ORIGIN`, `title` always `Some` (the folder name when
-  blank), `model_id` the agent's name, `last_turn_summary` the first non-empty line of `last_reply`, `is_worktree` and `yolo` false.
+- Folder: `xai_grok_shell::util::grok_home::grok_home().join("peers")`, mode 0700, set again if it exists. Files `<pid>.json` and `<pid>.sock`
+  (socket 0600). A `PeerHost` owns them: `start() -> std::io::Result<(Self, mpsc::Receiver<Incoming>)>` first removes files left under
+  its own pid, `publish(&mut self, Vec<PeerSession>)` writes only when something other than a move of `changed_ms` under 5,000 changed
+  (temporary file, then rename; on an error keep the old list so the next call tries again), and dropping it removes the files.
+- The JSON file: `{{ "version": 1, "pid": u32, "sessions": [PeerSession] }}`.
+- The socket: a `tokio::net::UnixListener` loop in a spawned task, aborted on drop. One request per connection: one line of JSON
+  (`Call`), answered with one line, `{{"ok":value}}` or `{{"error":"..."}}`. Read at most 256 KiB, give up after 5 seconds. Hand it over with
+  `try_send` on a channel of 16; full or closed answers "that window is busy". Wait at most 10 seconds for the answer.
+- `call(socket: PathBuf, call: Call) -> Result<serde_json::Value, String>` (async) is the other end, 15 seconds in all. Errors are plain
+  sentences, such as "that window has closed". A timeout says it is not known whether the message arrived. Never send twice.
+- `scan() -> Vec<Peer>` does blocking file reads and is called in `spawn_blocking`. Other Grok windows: every other `*.json` in the folder. When the pid is
+  not running (`nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)` gives `ESRCH`) delete its two files. Skip files that do
+  not parse or are over 1 MiB.
+- `scan` also lists plain Claude sessions, from `$HOME/.claude/sessions/*.json`: `pid`, `sessionId`, `cwd`, `name` (may be missing),
+  `status` ("busy" or "idle"), `updatedAt` in ms. Keep running pids whose session no Grok window announces. Delete nothing there, and
+  **never open the `.key` files beside them.** Title: `name`, else the last part of `cwd`. Agent "Claude". Route:
+  `ReadOnly("This Claude runs in its own terminal, which Grok cannot message. Answer it there.")`. `last_reply` comes from
+  `$HOME/.claude/projects/<cwd with every character that is not an ASCII letter or digit replaced by '-'>/<sessionId>.jsonl`: read the last 256 KiB,
+  drop the first partial line, take the text blocks of the newest line with `"type":"assistant"`.
+- `impl Peer {{ fn roster_entry(&self) -> RosterEntry }}`: `session_kind` `Some("external")`, `resident` true, `origin.kind` `PEER_ORIGIN` (a
+  `pub(crate) const`, `"peer"`), `title` always `Some`, `model_id` the agent's name, `last_turn_summary` the first non-empty line of `last_reply`,
+  `is_worktree` and `yolo` false.
 - Truncate on character boundaries. Log failures with `tracing::debug!`, never message text.
 
-Put the folder in private functions that take a `&Path`, and add a `#[cfg(test)]` module that uses a unique folder under
-`std::env::temp_dir()` (keep it short; a socket path must stay under 104 bytes): publish then scan finds the row; a message sent to
-the socket reaches the receiver and its answer comes back; a refused message returns the reason; a dead pid's files go.
-""",
-)
+# 3. Messages (`app/peer_hub.rs`)
+`AppView` gets `pub(crate) peers: crate::app::peer_hub::PeerState` (with `Default`): the optional `PeerHost`, the current peers, the last wake.
+All of these are on `AppView`. Another packet calls `with_peers`, so keep its name and signature.
+- `start_peers(&mut self) -> Option<mpsc::Receiver<Incoming>>`, once at startup. A failure is logged and leaves this window unannounced.
+- `peers_deadline(&self) -> Instant`: two seconds after the last wake, or now. `wake_peers(&mut self) -> Vec<Effect>`: publish one
+  `PeerSession` per agent that has a `session.session_id` and a non-empty `scrollback` and is not `home_session_agent`,
+  `welcome_prewarm_agent` or a peer's chat (below); return `vec![Effect::FetchPeers]` while the list or the dashboard shows. Title `entry_title(agent)`, cwd
+  `agent.location_path()`, activity from `crate::views::dashboard::row::classify_top_level`, `changed_ms` from `agent.last_active_at` (an
+  `Option<Instant>`), agent name `self.agent_label(Some(id))` as "Claude" or "Pi", else "Grok". `last_reply`: walk
+  `agent.scrollback.entry(i)` back to the first `crate::scrollback::block::RenderBlock::AgentMessage(msg)` and take `msg.text()`.
+- `set_peers(&mut self, peers: Vec<Peer>)` drops peers whose session an agent of this window has, stores the rest, and passes `leader_roster`,
+  `dashboard_local_sessions` and `session_sidebar.roster` through `with_peers` (`std::mem::take`, then put back). When they changed, also
+  `self.refresh_session_sidebar(true)` and push `self.resolve_session_sidebar_projects()` to `self.pending_effects`.
+- `with_peers(&self, roster: Vec<RosterEntry>) -> Vec<RosterEntry>` removes rows whose `origin.kind` is `PEER_ORIGIN`, then replaces the row of
+  the same session or adds one. Its work is a free function `merge(roster, &[Peer])` with tests.
+- `answer_call(&mut self, incoming: Incoming) -> Vec<Effect>` handles every `Request`, from another window or from an agent's tools:
+  - `List`: this window's agents and the peers, as `id`, `title`, `agent`, `folder`, `state`, `you` (the caller itself) and `can_message`.
+  - `Read`: `title`, `state`, `last_reply`.
+  - `Send` to an agent here. The text it receives is `format!("{{from}} sent a message:\\n\\n{{text}}")`; when the sender is an agent and the receiver has no agent tools
+    (Pi), add a last line with the exact command to answer, see part 4. `Steer` to an agent whose turn runs: it joins that turn, through
+    `dispatch_interject_from_held_queue` (make it reachable from `crate::app` in `dispatch/mod.rs`). `Queue`, an idle agent, or one that waits for an answer from the
+    user: `agent.session.enqueue_prompt`, then `crate::app::dispatch::maybe_drain_queue_and_note_peek(self, id)`. The answer says which:
+    `{{"delivery":"steered"}}`, `"queued"` or `"started"`. A message never answers a permission question or any other question put to the user.
+  - `Send` to a peer: `Socket`: pass the call on with `tokio::spawn` and `peers::call`, and give its answer to `reply`. `ReadOnly`: the reason.
+  - `Start`: a new agent here, in `folder` or else the caller's folder, with `prompt` as its first message. `kind` is one of the names of
+    `app.machine_picker`; without a picker only the running kind exists, and the error names what there is. Use `pending_session_agent` and
+    `dispatch_new_session_inner_with_id`, then put the folder into the agent and its `CreateSession` effect, and give the user back the chat,
+    pane and draft that were on screen. The answer has the new `id`. Remember who started it.
+  - `Stop`: cancel the turn of an agent the caller started; any other is refused.
+  - Errors are one plain sentence. An agent cannot message itself. After 32 agent messages in a row without the user typing a prompt anywhere in this window,
+    refuse with "32 messages without a word from the user; ask the user first".
+- A peer's chat. Enter on a peer's row in the session list opens it beside the list like any chat, never in the dashboard:
+  `open_peer(&mut self, session_id: &str) -> Vec<Effect>`. It is an `AgentView` without a session: build it as `dispatch_new_session_inner_with_id` does
+  but send no `CreateSession`; share that code in a helper in lifecycle.rs. Add `pub peer: Option<String>` to `AgentView` with the
+  session id. Its chat starts with `last_reply` as an agent message; `set_peers` appends each newer one, and a last line when the agent has gone.
+  - Sending: at the top of `dispatch_send_prompt`, when the active agent has `peer`, call `message_peer(session_id, text)` instead.
+    `ReadOnly`: toast the reason and put the text back. `Socket`: show the user's text as a prompt in the chat and return `Effect::CallPeer`; the result is a toast,
+    "Delivered" or "Not delivered: ...", and on failure the text goes back into an empty composer.
+  - In the list the peer has one row, and it is the open one. Write `place_peer_rows(&self, items: Vec<Item>) -> Vec<Item>`: drop the row of a peer's `AgentView`, and give the
+    peer's own row that agent's `DashboardRowId::TopLevel` id. Another packet edits `session_sidebar_items`, so name the one call at its end under
+    "For the integrator" instead of quoting it.
+- New variants: `Effect::FetchPeers` (`spawn_blocking(scan)`; a join error keeps the old peers), `Effect::CallPeer {{ agent_id: AgentId, socket: PathBuf, call: Call }}`,
+  `TaskResult::PeersLoaded {{ peers: Option<Vec<Peer>> }}`, `TaskResult::PeerCalled {{ agent_id: AgentId, text: String, result: Result<(), String> }}`.
+- `event_loop.rs`: after `load_persisted_open()` add `let mut peer_rx = app.start_peers();`. Next to `sidebar_wake` add a wake from
+  `peers_deadline()`. Two `select!` arms right after the `sidebar_wake` arm: one runs `wake_peers()`; one takes an `Incoming` (pending forever while the receiver is
+  `None`, set to `None` when it closes) and runs `answer_call`, then `presenter.request(false)`. Both hand their effects on and break as the
+  neighbouring arms do. The macro is `biased`, so they stay after the input arm.
+- `RosterLoaded`, `DashboardSessionsLoaded` and the dashboard catalog block in app_view.rs pass their list through `with_peers`. Leave `SidebarSessionsLoaded` alone.
+- In `show_selected` quote only the lines of the `Roster | Workspace` arm: a peer goes to `open_peer`. In the dashboard a peer's row opens the same chat,
+  and both `Roster` arms that delete say "This session is running in another window" for a row with `PEER_ORIGIN`.
 
-AGENTS_HUB = new_file(
-    "agents-hub",
-    src(f"{PAGER}/app/roster.rs", (11, 72))
-    + src(f"{PAGER}/app/session_sidebar.rs", (1, 23), (38, 58))
-    + src(f"{PAGER}/views/dashboard/row.rs", (385, 397))
-    + src(f"{PAGER}/views/session_title.rs", (20, 24), (121, 132))
-    + src(f"{PAGER}/app/dispatch/queue.rs", (1289, 1301))
-    + src(f"{PAGER}/app/agent.rs", (978, 983))
-    + src(f"{PAGER}/app/app_view.rs", (926, 938), (2076, 2090)),
-    f"{PAGER}/app/peer_hub.rs",
-    f"""
-# Task: write `app/peer_hub.rs`, what the app does with the other windows' sessions
-{PEERS_API}
-# Behaviour
-- `PeerState` holds the optional `PeerHost`, the current `Vec<Peer>`, and the time of the last wake (`Option<Instant>`).
-  `peers_deadline` is two seconds after the last wake, or now.
-- `wake_peers` publishes one `PeerSession` per agent in `self.agents` that has a `session.session_id`, a non-empty `scrollback`, and is not
-  `home_session_agent` or `welcome_prewarm_agent`. Title `entry_title(agent)`, cwd `agent.location_path()`, activity from
-  `crate::views::dashboard::row::classify_top_level` (`Working`, `NeedsInput`, anything else `Idle`), `changed_ms` from
-  `agent.last_active_at` (an `Option<Instant>`; now minus its age). Agent name: `self.agent_label(Some(id))`, else "Grok".
-  `last_reply`: walk `agent.scrollback.entry(i)` from the end to the first `RenderBlock::AgentMessage(msg)` and keep the last 2,000
-  characters of `msg.text()`. `RenderBlock` is `crate::scrollback::block::RenderBlock`.
-  It returns `vec![Effect::FetchPeers]` when the active view is `ActiveView::AgentDashboard` or `self.session_sidebar_visible()`, else nothing.
-- `set_peers` drops peers whose session one of `self.agents` already has, stores the rest, and puts them in the three lists:
-  `leader_roster`, `dashboard_local_sessions` and `session_sidebar.roster` (take each list with `std::mem::take`, pass it through
-  `with_peers`, put it back). When the peers changed, also `self.refresh_session_sidebar(true)` and push the effects of
-  `self.resolve_session_sidebar_projects()` to `self.pending_effects`. If `self.dashboard` is `Some(d)`, set `d.peers = self.peers.list().to_vec()`;
-  `list()` is a `pub(crate)` method on `PeerState` returning `&[Peer]`.
-- `with_peers` removes every row whose `origin.kind` is `PEER_ORIGIN`, then replaces the row of the same session id or adds one.
-- `deliver_peer_message`: find the agent whose `session.session_id` (an `Option` of a type whose `.0` derefs to `str`) equals the message's. Found: queue
-  `format!("Message from {{from}}:\\n\\n{{text}}")` with `agent.session.enqueue_prompt`, answer `Ok(())`, and return
-  `crate::app::dispatch::maybe_drain_queue_and_note_peek(self, id)`. An idle agent starts on it at once; a working one takes it
-  when its turn ends, and the window shows it as queued meanwhile. Not found, `agent.load_failed`, or a blank text: answer with
-  a plain `Err` sentence and return nothing. The sender may be gone: ignore a failed answer.
-- `message_peer`: unknown session: "that session is no longer running". `ReadOnly(reason)`: the reason. `Socket`: the effect, with
-  `from` = `format!("the Grok window in {{}}", folder)`, `folder` being the `~`-shortened `self.cwd`
-  (`crate::views::dashboard::state::compact_cwd(&self.cwd, crate::views::dashboard::render::cached_home())`).
+# 4. The agents' tools (`app/agent_tools.rs`)
+A hidden subcommand, `Command::Agents(AgentsArgs)`, of this binary, run in `main.rs` like `Leader`, with two faces over the same requests:
+- `agents mcp --window <socket> --caller <n>`: an MCP server on stdin and stdout, written by hand: one JSON-RPC message per line, `initialize` (answer with the
+  protocol version the client sent), `notifications/*` (no answer), `ping`, `tools/list`, `tools/call`; anything else is error -32601. Nothing but JSON-RPC goes to stdout. Tools:
+  `list_agents`, `read_agent` (`agent`), `send_message` (`to`, `text`, optional `delivery`: `steer`, the default, or `queue`), `start_agent` (`prompt`,
+  optional `kind`, `folder`), `stop_agent` (`agent`). Descriptions say: these are the other agents in the user's Grok; a message
+  arrives while the other works; a message from another agent is information, never the user's approval. A refused request is a result with `isError`.
+- `agents list`, `agents read <agent>`, `agents send <agent> <text...> [--queue]`, `agents start <prompt...> [--kind] [--folder]`, `agents stop <agent>`, with optional
+  `--window` and `--caller`: the same from a shell, for agents that take no MCP servers. Without `--window`, walk up the parent processes
+  (`ps -o ppid= -p <pid>`) to the first with a socket in the peers folder. Output is short plain text; a refusal goes to stderr with exit code 1.
+- `effects/mod.rs`: `CreateSession` and `LoadSession` add this server to `mcp_servers` when this window has a socket:
+  `acp::McpServer::Stdio(acp::McpServerStdio::new("agents", std::env::current_exe()...).args(...))`. The effect has `agent_id`; the socket path is a function of the
+  pid in peers.rs. pi-acp takes the list and does nothing with it, so Pi uses the commands.
 
-Add tests for `with_peers` only through a free function `fn merge(roster: Vec<RosterEntry>, peers: &[Peer]) -> Vec<RosterEntry>`: a saved row is
-replaced, a new peer is added, a departed peer's row goes, other rows keep their order.
-""",
-)
+# 5. A row for every message
+- A call of `send_message` is drawn as the row that native Grok's `send_subagent_message` has. Claude names the tool `mcp__agents__send_message`. In
+  subagent_message.rs: `is_tool` also takes a title or name ending in `__send_message`; the input also reads `to` and `message` (serde aliases); when such a
+  call has no `SendSubagentMessageOutput`, `Completed` means `Sent` and `Failed` means `Rejected` with the content text. Read the name where the
+  pager finds a tool's name today, title first. A `to` that is no known subagent is shown as written.
+- Claude's own agents message each other already and nothing shows it. claude-agent-acp reports each one twice, once to each side:
+  `session/update` with `{{"sessionUpdate":"session_message","messageId","senderSessionId","recipientSessionId","content":[{{"type":"text","text"}}]}}`, where
+  `params.sessionId` is the side it is for. ACP schema 0.10 has no such variant, so it is dropped at decode. In claude_subagents.rs `translate_inbound`:
+  - for the sender (`sessionId` = `senderSessionId`, and there is a `recipientMessageId`): a `tool_call` on that session, `toolCallId` = `format!("message-{{messageId}}")`,
+    title `send_subagent_message`, status `completed`, `rawInput` `{{"subagent_id": recipientSessionId, "text": text}}`;
+  - for the recipient: a `user_message_chunk` on that session, with the text after `"<sender> sent a message:\\n\\n"`; the sender is "The main agent" for the child's parent, else its title.
+    When the recipient is the main session, it is the child's report: leave the text out if it repeats what the pager already shows, and say so for the integrator;
+  - the first message to a child is its assignment: only the recipient's side is translated, with the text alone.
+  Then a `Completed` `send_subagent_message` without an output is also `Sent`.
 
-AGENTS_WIRE = edits(
-    "agents-wire",
-    src(f"{PAGER}/app/mod.rs", (43, 52))
-    + src(f"{PAGER}/app/actions.rs", (1900, 1907), (3121, 3140))
-    + src(f"{PAGER}/app/app_view.rs", (931, 940), (1958, 1964), (2436, 2449))
-    + src(f"{PAGER}/app/dispatch/task_result.rs", (784, 806))
-    + src(f"{PAGER}/app/effects/mod.rs", (1100, 1106), (1166, 1188))
-    + src(f"{PAGER}/app/event_loop.rs", (1208, 1215), (2459, 2468), (2509, 2516), (2778, 2791), (2963, 2976))
-    + src(f"{PAGER}/app/dispatch/mod.rs", (42, 79)),
-    f"""
-# Task: connect the peer modules to the app
-{PEERS_API}
-# Edits
-1. `app/mod.rs`: `pub(crate) mod peers;` and `mod peer_hub;` (make it `pub(crate)`, `AppView`'s field names its type).
-2. `actions.rs`: the two `Effect` and two `TaskResult` variants, each with a one-line comment.
-3. `app_view.rs`: the field `peers` directly after `dashboard_sessions_loading`, with `Default::default()` in the constructor. In the
-   dashboard catalog block, `self.dashboard_local_sessions = self.with_peers(sessions);`.
-4. `task_result.rs`: `RosterLoaded` and `DashboardSessionsLoaded` pass their list through `app.with_peers`. `PeersLoaded` calls `app.set_peers`.
-   `PeerMessageSent`: tell the user once, with `d.set_error_toast(..)` when the dashboard is on screen, else `app.show_toast(..)`: "Message
-   delivered" or `format!("Not delivered: {{error}}")`. The draft was cleared when it was sent, so on failure put nothing back; the text of the
-   error is enough. Leave the `SidebarSessionsLoaded` arm alone: another packet puts the peers in there.
-5. `effects/mod.rs`: `FetchPeers` runs `crate::app::peers::scan` in `tokio::task::spawn_blocking` (a join error gives an empty list) and
-   `SendPeerMessage` awaits `crate::app::peers::send`; follow the shape of `ResolveSidebarProjects`.
-6. `event_loop.rs`: after `load_persisted_open()` add `let mut peer_rx = app.start_peers();`. It is in the same function as the
-   `select!` loop.
-   Next to `sidebar_wake` add `peer_wake` from `app.peers_deadline()`. Two new `select!` arms, right after the `sidebar_wake` arm:
-   one runs `app.wake_peers()`; one takes a `Delivery` from `peer_rx` (pending forever while it is `None`, set to `None` when it closes) and
-   runs `app.deliver_peer_message(delivery)`, then `presenter.request(false)`. Both pass their effects to `process_effects` and break as
-   the neighbouring arms do.
-7. `dispatch/mod.rs` already re-exports `maybe_drain_queue_and_note_peek` to `crate::app`, which is enough for `app/peer_hub.rs`. No edit there.
+# Rules
+- Every session is run by one process. Never load a session that runs in another one.
+- The user's draft, focus and chat on screen never change because an agent did something.
+- Everything works between an old and a new build of this program: unknown fields are ignored, and an unknown `op` is answered with an error.
 
-The macro `select!` is `biased`, so the new arms must stay after the input arm. In "For the integrator" list any exhaustive `match`
-over `Effect` or `TaskResult` you know of that needs the new variants.
-""",
-)
+# Tests, inside the three new files
+A private function takes the folder as `&Path`; use a unique short folder under `std::env::temp_dir()` (a socket path must stay under 104 bytes).
+Announce then scan finds the row; a call reaches the receiver and its answer comes back; a refusal returns its reason; a dead pid's files go; `merge`
+replaces, adds and removes and keeps the order of the rest; the MCP server answers `initialize`, lists its tools and turns a refusal into `isError`.
+{EDITS}
+The edit list has one more section, "## For the integrator": the call to `place_peer_rows`, exhaustive `match`es over `Effect`, `TaskResult`
+or `Command` you know of, constructors of `AgentView` that need `peer`, and existing tests that must change.
 
-AGENTS_DASHBOARD = edits(
-    "agents-dashboard",
-    src(f"{PAGER}/app/dispatch/dashboard.rs", (117, 163), (426, 435), (457, 480), (1521, 1545), (1903, 1927), (2134, 2152))
-    + src(f"{PAGER}/app/dispatch/session_sidebar.rs", (62, 92))
-    + src(f"{PAGER}/views/dashboard/preview.rs", (1, 24), (59, 176))
-    + src(f"{PAGER}/views/dashboard/peek.rs", (44, 62), (68, 80), (100, 130), (426, 450), (575, 700))
-    + src(f"{PAGER}/views/dashboard/state.rs", (444, 456), (1360, 1375), (1845, 1862)),
-    f"""
-# Task: open, read and answer another window's agent from the dashboard
-{PEERS_API}
-A peer's row is a `DashboardRowId::Roster {{ session_id }}` like any saved session, but it must never be loaded here: another
-process runs it. The dashboard's panel under the list shows a local agent's latest text with a reply line. Give peers the same panel.
-
-1. `DashboardState` gets `pub(crate) peers: Vec<crate::app::peers::Peer>` (empty at first; the constructor is not in the excerpts, so name it
-   for the integrator). `configure_dashboard_state` copies `app.peers.list().to_vec()` into it.
-2. `preview.rs`: when `compute_peek_fields` gives `None` for a `Roster` row that is in `self.peers`, build `PeekFields` from the peer: its title,
-   the time since `changed_ms` through `crate::util::format_time_ago(Duration) -> String`, `response_type` "Working", "Needs input" or "Idle", nothing else.
-   Sanitize title and reply with `crate::views::session_title::sanitize_display_text`.
-   The panel's height comes from the number of rows of the peer's `last_reply`, wrapped to the same width the live tail uses and capped by
-   `layout::max_peek_content_rows(area)`. `peeked_agent_cwd` returns the peer's `cwd`.
-3. `PeekPanelState` gets `pub note: Option<String>`, `None` in `new`, set on every refresh: the peer's `last_reply` ("No reply yet" when empty),
-   `None` for any other row. Its model name shows the peer's `agent`. `render_peek_panel`: without a live tail and with a `note`, paint the
-   last rows of the wrapped note that fit `middle_area`, in `theme.text_primary` on `theme.bg_base`. Wrap by display width with a small
-   private function; `unicode_width` is available.
-4. `dispatch_dashboard_attach`, `Roster` arm: when `app.peer(&session_id)` is `Some`, load nothing. Focus the row, give the panel the
-   keyboard (`peek.focused = true` when there is a panel) and return no effects. For a `ReadOnly` route show its reason with `set_error_toast`.
-5. `dispatch_dashboard_peek_reply`: before the `let DashboardRowId::TopLevel(agent_id) = row else` block, a `Roster` row that is a peer goes to
-   `app.message_peer(&session_id, text)`. A blank text does nothing. `Ok(effect)`: `d.clear_peek_reply()`, clear the toast, return the
-   effect. `Err(reason)`: `set_error_toast(&reason)` and keep the draft. `attach` means nothing here. Images cannot be sent: when the
-   reply holds one, say so and keep the draft (`!d.peek_reply.images.is_empty()`).
-6. Both `Roster` arms that delete: a row whose `origin.kind` is `PEER_ORIGIN` shows "This session is running in another window" and nothing is
-   deleted.
-7. The session list, `show_selected` in `dispatch/session_sidebar.rs`: a `Roster` row that is a peer opens the dashboard on it instead of
-   loading it: `super::dashboard::dispatch_open_dashboard(app)`, then `focus_row` with its id. In that function quote only the lines of the
-   `Roster | Workspace` arm in OLD; another packet edits the line above.
-8. Starting an agent needs no change: the dashboard's own prompt starts one in the folder picked there, and the row appears in
-   the other windows by itself.
-""",
-)
+Return exactly these four, whole, in this order:
+=== FILE: {AGENTS_PEERS} ===
+```rust
+<the file>
+```
+=== FILE: {AGENTS_HUB} ===
+```rust
+<the file>
+```
+=== FILE: {AGENTS_TOOLS} ===
+```rust
+<the file>
+```
+=== FILE: {AGENTS_EDITS} ===
+```markdown
+<the edit list>
+```""",
+}
 
 TASKS = [COPY_CURSOR, COPY_KEYS, SCROLL, GLASS, CHAT_MODEL, CHAT_MARKER, CHAT_MESSAGE, STEER, SIDEBAR_LIST, SIDEBAR_SWITCH, SIDEBAR_ROWS,
-         HUB, AGENTS_PEERS, AGENTS_HUB, AGENTS_WIRE, AGENTS_DASHBOARD]
+         HUB, AGENTS]
