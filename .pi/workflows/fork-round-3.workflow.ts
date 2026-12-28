@@ -28,7 +28,8 @@ import {
  *   build_and_fuzz  the release build, then Bombadil presses the keys on the chat and workflow screens
  *   review          a fresh Opus uses the build and says, for each core feature, whether it works. The second time only what did not
  *   decide          every core feature works: land. One is broken after the first build: integrate and build once more. Otherwise the gate
- *   gate            a person decides: land, one more pass with another release build, or stop
+ *   gate            a person decides: land, land without the broken features, one more pass with another release build, or stop
+ *   set_aside       land without them: keeps the code as it was, and the integrator takes the broken features out. Then build, review, land
  *   land, install   push main, then the same binaries on both Macs
  *
  * The packets are PACKETS, a `slices` tasks file (REPOS, TASKS) plus BASE, the commit they were cut from:
@@ -366,6 +367,7 @@ const SLICES: Slice[] = [
 ];
 const gateChoices = defineHumanChoices({
   land: choice({ label: "Land it on main and install it on both Macs. If the code changed since the build, it is built again first" }),
+  without: choice({ label: "Land without the broken ones. They are taken out, the old behaviour comes back, and it is built and checked once more" }),
   again: choice({ label: "Fix what is listed, then build once more and review again" }),
   stop: choice({ label: "Stop. Keep the work in the checkout" }),
 });
@@ -378,6 +380,8 @@ const at = (rel: string) => path.join(process.cwd(), rel);
 /** Input `{ "continueRun": "<run id>" }` carries on after a run that stopped: its findings and finished slices are reused. */
 const continued = (ctx: Ctx) => (isRecord(ctx.input) && nonEmpty(ctx.input.continueRun) ? path.basename(ctx.input.continueRun) : undefined);
 const sliceDir = (ctx: Ctx) => path.join(DATA, "runs", continued(ctx) ?? ctx.state.runId);
+/** What was taken out before landing, as a patch on what landed. */
+const takenOut = (ctx: Ctx) => path.join(sliceDir(ctx), "taken-out.patch");
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -452,6 +456,20 @@ type Review = { core: CoreCheck[]; standing: string; notChecked: string[]; notes
 type Decided = Review & { route: string };
 /** The core features the last review could not call working, for the next one to look at. */
 const recheck = (ctx: Ctx) => ((ctx.outputs.decide as Decided | undefined)?.core ?? []).filter((c) => c.state !== "works");
+/** What a person chose to land without. `ids` are out, `accepted` were not tried and stay in, `tree` is the code with everything in it. */
+type Aside = { route: string; ids: string[]; accepted: string[]; tree: string };
+const asideOf = (ctx: Ctx) => ctx.outputs.set_aside as Aside | undefined;
+const isOut = (ctx: Ctx, id: string) => (asideOf(ctx)?.ids ?? []).includes(id);
+/** The core features this review tries. Nothing: all of them. After something was taken out, that and the rest of its part. */
+const toTry = (ctx: Ctx): CoreCheck[] => {
+  if (lastOf(ctx, "decide", "set_aside") !== "set_aside") return recheck(ctx);
+  const parts = new Set((asideOf(ctx)?.ids ?? []).map((id) => id.split(".")[0]));
+  return ((ctx.outputs.decide as Decided | undefined)?.core ?? []).filter((c) => parts.has(c.id.split(".")[0]));
+};
+const lineOf = (ctx: Ctx, id: string) => {
+  const text = core.find((c) => c.id === id)?.text;
+  return isOut(ctx, id) ? `Taken out on purpose: "${text}" It works when this behaves as it did before round 3, and nothing of the new feature is left on screen.` : text;
+};
 /** The second release build starts by itself. Any later one needs a person at the gate. */
 const secondBuildLeft = (ctx: Ctx, builds: number) => builds < 2 && !visited(ctx).includes("gate");
 type Left = { id: string; why: string; text: string };
@@ -826,13 +844,27 @@ export default defineWorkflow({
       timeoutMs: 5 * 60 * 60_000,
       prompt: (ctx) => {
         const check = `Check it with \`${BUILD} check\`, from the top of the checkout. It finds compiler errors and makes no program. It waits while another project builds. The first one starts from nothing and is long, so run it in the background; if it is cut off, run it again and it carries on. Fix everything you can see before each check, so there are few. Do not make a build, do not compile, run or write the pager's own tests, and do not commit.`;
-        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "decide", "gate");
+        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "decide", "gate", "set_aside");
         if (from === "compile" || from === "build_and_fuzz") {
           return ["It does not compile. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs[from] as Dict).buildError ?? "")].join("\n");
         }
+        if (from === "set_aside") {
+          const { baseHead } = load(ctx, "base", { baseHead: "HEAD" });
+          const seen = ctx.outputs.decide as Decided;
+          return [
+            "The owner wants to land this without the core features below, because they are broken. Take them out and put back how those places worked before. Do not try to fix them.",
+            `- \`git diff ${baseHead} -- <file>\` shows the old code beside the new.`,
+            "- Take out all of each one: its keys, settings, commands, footer hints, help text and its steps in the Bombadil spec. A key it took over does again what it did before.",
+            "- Every other feature stays exactly as it is. Where one of them uses code of a feature you take out, keep that code.",
+            check,
+            "",
+            "# Take out",
+            ...asideOf(ctx)!.ids.map((id) => `- ${core.find((c) => c.id === id)?.text}\n  ${seen.core.find((c) => c.id === id)?.evidence ?? ""}`),
+            ...stillBroken(ctx),
+          ].join("\n");
+        }
         if (from === "decide" || from === "gate") {
           const seen = ctx.outputs.decide as Decided | undefined;
-          const text = new Map(core.map((c) => [c.id, c.text]));
           return [
             from === "decide"
               ? "A fresh reviewer used the build, and the core features below are broken. Fix those and nothing else. Another release build comes after you, and it is the last one, so read your own changes again before you submit."
@@ -840,7 +872,7 @@ export default defineWorkflow({
             check,
             "",
             "# Core features that do not work yet",
-            ...recheck(ctx).map((c) => `- ${text.get(c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
+            ...recheck(ctx).map((c) => `- ${lineOf(ctx, c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
             ...(from === "gate" ? ["", "# Also on the owner's list", ...(seen?.notes ?? []).map((n) => `- ${n}`), ...stillBroken(ctx)] : []),
             "",
             ...bombadilNotes(ctx),
@@ -903,6 +935,11 @@ export default defineWorkflow({
         }
         if (codeTree() !== tree) fail("the code changed while it was being built, so nobody could say what the build contains");
         const candidate: Candidate = { tree, binaries: builtFiles() };
+        const aside = asideOf(ctx);
+        if (aside?.ids.length) {
+          fs.mkdirSync(sliceDir(ctx), { recursive: true });
+          gitOk(["diff", "--binary", `--output=${takenOut(ctx)}`, tree, aside.tree, "--", ...PATHS]);
+        }
         return { route: from === "land" ? String((ctx.outputs.land as Dict).next) : "review", buildError: "", bombadilNotes: await fuzz(ctx.signal), candidate };
       },
     }),
@@ -916,14 +953,15 @@ export default defineWorkflow({
         [
           "Use the built Grok fork the way its owner would, with fresh eyes, and say what works. Do not edit files.",
           "",
-          ...(recheck(ctx).length
+          ...(toTry(ctx).length
             ? [
-                "# Core features that did not work in the build before this one. Try these, in the running program",
-                ...recheck(ctx).map((c) => `- ${c.id}: ${core.find((x) => x.id === c.id)?.text}\n  Before: ${c.evidence}`),
-                "The rest worked in that build. Do not go through it again. If you run into a core feature that the fix broke, add it.",
+                "# Core features to try, in the running program",
+                ...toTry(ctx).map((c) => `- ${c.id}: ${lineOf(ctx, c.id)}\n  In the build before this one: ${c.evidence}`),
+                "Do not go through the rest again. If you run into a core feature that the last change broke, add it.",
+                ...(asideOf(ctx) ? [`The installed program, \`${GB} claude\` without the variables below, is from before round 3. Compare with it.`] : []),
                 "",
                 "# The other core features, for their ids",
-                ...core.filter((c) => !recheck(ctx).some((r) => r.id === c.id)).map((c) => `- ${c.id}: ${c.text}`),
+                ...core.filter((c) => !toTry(ctx).some((r) => r.id === c.id)).map((c) => `- ${c.id}: ${lineOf(ctx, c.id)}`),
               ]
             : ["# Core features. Try every one of these first, in the running program", ...core.map((c) => `- ${c.id}: ${c.text}`)]),
           "",
@@ -945,7 +983,7 @@ export default defineWorkflow({
           ...useBuild(ctx, "round3-review"),
           "",
           "# Your answer",
-          `- \`core\`: ${recheck(ctx).length ? "every id under the first heading" : "every id above"} once, with \`works\`, \`broken\` or \`not_tried\`, and in \`evidence\` what you did and what the screen showed. For \`broken\` also \`cannot\`: what the owner cannot do, in one sentence.`,
+          `- \`core\`: ${toTry(ctx).length ? "every id under the first heading" : "every id above"} once, with \`works\`, \`broken\` or \`not_tried\`, and in \`evidence\` what you did and what the screen showed. For \`broken\` also \`cannot\`: what the owner cannot do, in one sentence.`,
           "- `notes`: everything else that is wrong, for the owner to read. Nothing here is fixed or built now.",
         ].join("\n"),
       expectedOutput: '{ "core": [{ "id": "agents.1", "state": "works | broken | not_tried", "evidence": "what you did and saw", "cannot": "only for broken: what the owner cannot do" }], "standing": "where things stand, in a few plain sentences", "notChecked": [], "notes": [] }',
@@ -953,7 +991,7 @@ export default defineWorkflow({
         if (!isRecord(o) || !Array.isArray(o.core) || !nonEmpty(o.standing)) fail("submit { core, standing, notChecked, notes }");
         const given = o.core.filter(isRecord);
         const before = ctx.outputs.decide as Decided | undefined;
-        const again = recheck(ctx);
+        const again = toTry(ctx);
         const checks = core.map(({ id }): CoreCheck => {
           const [c, twice] = given.filter((g) => g.id === id);
           const kept = again.length && !again.some((r) => r.id === id) ? before?.core.find((r) => r.id === id) : undefined;
@@ -974,7 +1012,8 @@ export default defineWorkflow({
         const seen = ctx.outputs.review as Review;
         const has = (state: CoreCheck["state"]) => seen.core.some((c) => c.state === state);
         const builds = visited(ctx).filter((id) => id === "build_and_fuzz").length;
-        if (!has("broken") && !has("not_tried")) return { ...seen, route: "land" };
+        const accepted = asideOf(ctx)?.accepted ?? [];
+        if (seen.core.every((c) => c.state === "works" || (c.state === "not_tried" && accepted.includes(c.id)))) return { ...seen, route: "land" };
         return { ...seen, route: has("broken") && secondBuildLeft(ctx, builds) ? "integrate" : "gate" };
       },
     }),
@@ -989,7 +1028,7 @@ export default defineWorkflow({
         const why = String((ctx.outputs.land as Dict | undefined)?.why ?? "");
         const list = (title: string, items: string[]) =>
           items.length ? [{ kind: "section" as const, title }, { kind: "bullets" as const, items: items.map((i) => i.slice(0, 400)) }] : [];
-        const text = (c: CoreCheck) => `${core.find((x) => x.id === c.id)?.text} ${c.evidence}`;
+        const text = (c: CoreCheck) => `${isOut(ctx, c.id) ? "Taken out: " : ""}${core.find((x) => x.id === c.id)?.text} ${c.evidence}`;
         const advice = buildError ? "It does not compile." : seen ? seen.standing : "The reviewer did not finish, so nobody fresh has used this build.";
         return {
           title: "Round 3 stopped short: land it anyway?",
@@ -1008,6 +1047,23 @@ export default defineWorkflow({
               { kind: "paragraph", text: `${BUILD_ENV()} ${GB} claude` },
             ],
           },
+        };
+      },
+    }),
+
+    set_aside: action({
+      effect: idempotentEffect("fork-round-3.set-aside"),
+      statusDetail: "Keeping the code as it is, before the broken features come out",
+      run: (ctx): Aside => {
+        const before = asideOf(ctx);
+        const left = recheck(ctx);
+        const broken = left.filter((c) => c.state === "broken").map((c) => c.id);
+        return {
+          // With nothing known to be broken there is nothing to take out: it lands as it is, unless it does not compile.
+          route: broken.length ? "integrate" : stillBroken(ctx).length ? "gate" : "land",
+          ids: [...new Set([...(before?.ids ?? []), ...broken])],
+          accepted: left.filter((c) => c.state === "not_tried").map((c) => c.id),
+          tree: before?.tree ?? codeTree(),
         };
       },
     }),
@@ -1033,9 +1089,10 @@ export default defineWorkflow({
         if (gitOk(["diff", "--cached", "--name-only", "--", ...PATHS])) gitOk([
           "commit",
           "-m",
-          "feat(pager): many live agents in one window that message each other, subagent chat box, character cursor, full glass, smooth scrolling, left session sidebar and chat fixes",
+          asideOf(ctx)?.ids.length ? "feat(pager): round 3 of the fork upgrade, without the features that did not work" : "feat(pager): many live agents in one window that message each other, subagent chat box, character cursor, full glass, smooth scrolling, left session sidebar and chat fixes",
           "-m",
           "Built by the fork-round-3 workflow: parallel slices through acpx, one integrator, Bombadil and a live review.",
+          ...(asideOf(ctx)?.ids.length ? ["-m", `Left out:\n${asideOf(ctx)!.ids.map((id) => `- ${core.find((c) => c.id === id)?.text}`).join("\n")}`] : []),
           "-m",
           "Co-authored-by: claude-code opus-5.6",
         ]);
@@ -1069,7 +1126,7 @@ export default defineWorkflow({
         const r = await runAsync("zsh", ["scripts/install-fork.sh", "--as-built"], ctx.signal);
         if (!r.ok) fail(`main was pushed, but install failed:\n${r.out.slice(-4000)}`);
         if (sha(path.join(homedir(), ".grok/bin/grok-fork")) !== binaries["xai-grok-pager"]) fail("the installed Grok is not the approved build");
-        return { installed: true, land: ctx.outputs.land, review: ctx.outputs.review ?? null };
+        return { installed: true, land: ctx.outputs.land, review: ctx.outputs.review ?? null, ...(asideOf(ctx)?.ids.length ? { leftOut: asideOf(ctx)!.ids, patch: takenOut(ctx) } : {}) };
       },
     }),
   },
@@ -1086,7 +1143,8 @@ export default defineWorkflow({
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { integrate: "integrate", review: "review", land: "land", gate: "gate" } } },
     { from: "review", switch: { on: "$result.outcome", cases: { ok: "decide", failed: "gate", timed_out: "gate" } } },
     { from: "decide", switch: { on: "$.route", cases: { land: "land", integrate: "integrate", gate: "gate" } } },
-    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", again: "integrate", stop: "stopped" } }),
+    humanDecisionEdge({ from: "gate", choices: gateChoices, cases: { land: "land", without: "set_aside", again: "integrate", stop: "stopped" } }),
+    { from: "set_aside", switch: { on: "$.route", cases: { integrate: "integrate", land: "land", gate: "gate" } } },
     { from: "land", switch: { on: "$.route", cases: { install: "install", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
   ],
 });

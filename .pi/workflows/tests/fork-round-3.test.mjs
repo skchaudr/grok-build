@@ -157,12 +157,35 @@ test("one build when core works, a second only for a broken core feature, a thir
 
   // The second review looks at what was broken, and the rest and the notes are kept.
   const later = ctx(second, { decide: decided });
-  assert.match(nodes.review.prompt(later), /did not work in the build before[^\n]*\n- copy\.3: /);
+  assert.match(nodes.review.prompt(later), /Core features to try[^\n]*\n- copy\.3: /);
   const rechecked = nodes.review.validate({ core: [check("copy.3")], standing: "ok", notes: ["new"] }, later);
   assert.equal(rechecked.core.length, ids.length);
   assert.deepEqual(rechecked.notes, ["a colour is off", "new"]);
   assert.equal(decide(second, rechecked).route, "land");
   assert.throws(() => nodes.review.validate({ core: [check("copy.1")], standing: "ok" }, later), /copy\.3 exactly once/);
+
+  // Landing without it: only the broken one comes out, and one that was not tried stays in.
+  const atGate = decide(second, answer({ "copy.3": "broken", "hub.1": "not_tried" }, { notes: ["a colour is off"] }));
+  fs.mkdirSync("tests/bombadil", { recursive: true });
+  fs.writeFileSync("tests/bombadil/x", "x");
+  const gated = [...second, "decide", "gate"];
+  const set_aside = nodes.set_aside.run(ctx(gated, { decide: atGate }));
+  assert.deepEqual([set_aside.route, set_aside.ids, set_aside.accepted], ["integrate", ["copy.3"], ["hub.1"]]);
+  const outputs = { decide: atGate, set_aside };
+  const takeOut = nodes.integrate.prompt(ctx([...gated, "set_aside"], outputs));
+  assert.match(takeOut, /# Take out\n- `Enter` always replies/);
+  assert.doesNotMatch(takeOut, /a colour is off/);
+  const third = ctx([...gated, "set_aside", "integrate", "compile", "build_and_fuzz", "review"], outputs);
+  assert.match(nodes.review.prompt(third), /- copy\.3: Taken out on purpose/);
+  const part = ids.filter((id) => id.startsWith("copy."));
+  assert.throws(() => nodes.review.validate({ core: [check("copy.3")], standing: "ok" }, third), /copy\.1 exactly once/);
+  const without = nodes.review.validate({ core: part.map((id) => check(id)), standing: "ok" }, third);
+  assert.equal(nodes.decide.run({ ...third, outputs: { ...outputs, review: without } }).route, "land");
+  const worse = nodes.review.validate({ core: part.map((id) => check(id, id === "copy.1" ? "broken" : "works")), standing: "ok" }, third);
+  assert.equal(nodes.decide.run({ ...third, outputs: { ...outputs, review: worse } }).route, "gate");
+  assert.match(nodes.integrate.prompt(ctx([...gated, "set_aside", "integrate", "compile", "build_and_fuzz", "review", "decide", "gate"], { set_aside, decide: atGate })), /not work yet\n- Taken out on purpose/);
+  // Nothing known to be broken: it lands as it is.
+  assert.equal(nodes.set_aside.run(ctx(gated, { decide: decide(first, answer({ "hub.1": "not_tried" })) })).route, "land");
 
   // cargo stands in here: no exit code but 0 or 1 matters.
   const bin = path.join(root, "cargo-bin");
@@ -183,12 +206,23 @@ test("one build when core works, a second only for a broken core feature, a thir
   assert.equal(await compile("place", "integrate", "compile", "integrate", "compile", "integrate"), "gate");
   assert.doesNotMatch(fs.readFileSync(calls, "utf8"), /^build/m);
   // A release build that fails counts as one too.
-  fs.mkdirSync("tests/bombadil", { recursive: true });
-  fs.writeFileSync("tests/bombadil/x", "x");
   const release = async (...steps) => (await nodes.build_and_fuzz.run(ctx(steps))).route;
   assert.equal(await release("place", "integrate", "compile"), "integrate");
   assert.equal(await release(...second.slice(0, -2)), "gate");
   assert.match(fs.readFileSync(calls, "utf8"), /^build --release/m);
+  // What was taken out is kept as a patch that puts it back.
+  cargo(0);
+  for (const b of ["xai-grok-pager", "grok-pi-acp", "grok-acpx-acp", "grok-traces"]) {
+    fs.mkdirSync("target/release", { recursive: true });
+    fs.writeFileSync(path.join("target/release", b), b);
+  }
+  fs.writeFileSync(path.join(bin, "bombadil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.rmSync("tests/bombadil/x");
+  fs.writeFileSync("tests/bombadil/y", "y");
+  await nodes.build_and_fuzz.run(ctx([...gated, "set_aside", "integrate", "compile"], outputs));
+  git("apply", path.join(runDir, "taken-out.patch"));
+  assert.equal(fs.readFileSync("tests/bombadil/x", "utf8"), "x");
+  cargo(1);
   process.env.ROUND3_MIN_FREE_GB = "999999";
   await assert.rejects(compile("place", "integrate"), /GB free/);
   process.env.ROUND3_MIN_FREE_GB = "0";
