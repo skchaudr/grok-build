@@ -129,44 +129,66 @@ for (const id of ids) {
   assert.match(prompt, /register it/);
 });
 
-test("one review of a debug build, one release build, and it lands only when every core feature works", async () => {
+test("one build when core works, a second only for a broken core feature, a third only through a person", async () => {
   const ids = [...nodes.review.prompt(ctx()).matchAll(/^- (\w+\.\d+): /gm)].map((m) => m[1]);
   assert.deepEqual([...new Set(ids.map((i) => i.split(".")[0]))], PARTS);
-  const answer = (fixes, bad) => nodes.review.validate({ core: ids.map((id) => ({ id, state: id === bad ? "not_tried" : "works", evidence: "seen" })), standing: "ok", fixes });
-  const route = (review) => nodes.decide.run(ctx(["review"], { review })).route;
-  assert.equal(route(answer([])), "land");
-  assert.equal(route(answer(["x"])), "land");
-  assert.equal(route(answer([], "copy.3")), "gate");
-  assert.throws(() => nodes.review.validate({ core: [], standing: "ok" }), /agents\.1 exactly once/);
+  const check = (id, state = "works") => ({ id, state, evidence: "seen", ...(state === "broken" ? { cannot: "Cannot do it." } : {}) });
+  const answer = (states = {}, over = {}) => nodes.review.validate({ core: ids.map((id) => check(id, states[id])), standing: "ok", ...over }, ctx());
+  const first = ["place", "integrate", "compile", "build_and_fuzz", "review"];
+  const second = [...first, "decide", "integrate", "compile", "build_and_fuzz", "review"];
+  const decide = (steps, review) => nodes.decide.run(ctx(steps, { review }));
 
-  // The first review uses the debug build and comes before the release build, once.
-  assert.equal(nodes.first_review.validate({ fixes: [] }).route, "build_and_fuzz");
-  const first_review = nodes.first_review.validate({ fixes: ["fix this"] });
-  assert.equal(first_review.route, "integrate");
-  assert.match(nodes.integrate.prompt(ctx(["place", "integrate", "compile", "first_review"], { first_review })), /fix this/);
-  assert.match(nodes.first_review.prompt(ctx()), /one release build/);
+  // Notes never start a build, and broken needs something the owner cannot do.
+  assert.equal(decide(first, answer({}, { notes: ["a colour is off"] })).route, "land");
+  assert.throws(() => answer({}, { core: ids.map((id) => ({ id, state: "broken", evidence: "seen" })) }), /cannot/);
+  assert.throws(() => nodes.review.validate({ core: [], standing: "ok" }, ctx()), /agents\.1 exactly once/);
+  const broken = answer({ "copy.3": "broken" }, { notes: ["a colour is off"] });
+  const decided = decide(first, broken);
+  assert.equal(decided.route, "integrate");
+  assert.equal(decide(second, broken).route, "gate");
+  assert.equal(decide([...first, "decide", "gate", "integrate", "compile", "build_and_fuzz", "review"], broken).route, "gate");
+  assert.equal(decide(first, answer({ "copy.3": "not_tried" })).route, "gate");
+
+  // The integrator gets the broken feature and not the notes, unless a person asked for more.
+  const fix = nodes.integrate.prompt(ctx([...first, "decide"], { decide: decided }));
+  assert.match(fix, /Broken: Cannot do it\. seen/);
+  assert.doesNotMatch(fix, /a colour is off/);
+  assert.match(nodes.integrate.prompt(ctx([...first, "decide", "gate"], { decide: decided })), /a colour is off/);
+
+  // The second review looks at what was broken, and the rest and the notes are kept.
+  const later = ctx(second, { decide: decided });
+  assert.match(nodes.review.prompt(later), /did not work in the build before[^\n]*\n- copy\.3: /);
+  const rechecked = nodes.review.validate({ core: [check("copy.3")], standing: "ok", notes: ["new"] }, later);
+  assert.equal(rechecked.core.length, ids.length);
+  assert.deepEqual(rechecked.notes, ["a colour is off", "new"]);
+  assert.equal(decide(second, rechecked).route, "land");
+  assert.throws(() => nodes.review.validate({ core: [check("copy.1")], standing: "ok" }, later), /copy\.3 exactly once/);
 
   // cargo stands in here: no exit code but 0 or 1 matters.
   const bin = path.join(root, "cargo-bin");
   fs.mkdirSync(bin);
   const script = "task-scripts/fork-round-3-build.sh";
   fs.copyFileSync(path.join(here, script), script);
-  assert.match(nodes.first_review.prompt(ctx()), /target\/debug\/xai-grok-pager/);
-  assert.match(nodes.review.prompt(ctx()), /target\/release\/xai-grok-pager/);
-  assert.ok(nodes.integrate.allowedTools.includes(`Bash(${script} debug)`));
-  fs.writeFileSync(path.join(bin, "bombadil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const cargo = (code) => fs.writeFileSync(path.join(bin, "cargo"), `#!/bin/sh\necho "$@" >> ${path.join(root, "cargo-calls")}\necho "error: broken"\nexit ${code}\n`, { mode: 0o755 });
+  assert.ok(nodes.integrate.allowedTools.includes(`Bash(${script} check)`));
+  const calls = path.join(root, "cargo-calls");
+  const cargo = (code) => fs.writeFileSync(path.join(bin, "cargo"), `#!/bin/sh\necho "$@" >> ${calls}\necho "error: broken"\nexit ${code}\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "pgrep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${oldPath}`;
-  const compile = async (...steps) => (await nodes.compile.run(ctx(steps))).route;
   process.env.ROUND3_MIN_FREE_GB = "0";
+  const compile = async (...steps) => (await nodes.compile.run(ctx(steps))).route;
   cargo(0);
-  assert.equal(await compile("place", "integrate"), "first_review");
-  assert.equal(await compile("place", "integrate", "compile", "first_review", "integrate"), "build_and_fuzz");
+  assert.equal(await compile("place", "integrate"), "build_and_fuzz");
   cargo(1);
   assert.equal(await compile("place", "integrate"), "integrate");
   assert.equal(await compile("place", "integrate", "compile", "integrate", "compile", "integrate"), "gate");
-  assert.doesNotMatch(fs.readFileSync(path.join(root, "cargo-calls"), "utf8"), /--release/);
+  assert.doesNotMatch(fs.readFileSync(calls, "utf8"), /^build/m);
+  // A release build that fails counts as one too.
+  fs.mkdirSync("tests/bombadil", { recursive: true });
+  fs.writeFileSync("tests/bombadil/x", "x");
+  const release = async (...steps) => (await nodes.build_and_fuzz.run(ctx(steps))).route;
+  assert.equal(await release("place", "integrate", "compile"), "integrate");
+  assert.equal(await release(...second.slice(0, -2)), "gate");
+  assert.match(fs.readFileSync(calls, "utf8"), /^build --release/m);
   process.env.ROUND3_MIN_FREE_GB = "999999";
   await assert.rejects(compile("place", "integrate"), /GB free/);
   process.env.ROUND3_MIN_FREE_GB = "0";
@@ -175,7 +197,7 @@ test("one review of a debug build, one release build, and it lands only when eve
   const looks = path.join(root, "looks");
   fs.writeFileSync(path.join(bin, "pgrep"), `#!/bin/sh\necho x >> ${looks}\n[ $(wc -l < ${looks}) -lt 3 ]\n`, { mode: 0o755 });
   cargo(0);
-  assert.equal(await compile("place", "integrate"), "first_review");
+  assert.equal(await compile("place", "integrate"), "build_and_fuzz");
   assert.equal(fs.readFileSync(looks, "utf8").trim().split("\n").length, 3);
   delete process.env.ROUND3_MIN_FREE_GB;
   process.env.PATH = oldPath;
@@ -183,10 +205,6 @@ test("one review of a debug build, one release build, and it lands only when eve
   // Without a person's word, a changed checkout goes to the gate and is not built again.
   assert.equal((await nodes.land.run(ctx(["build_and_fuzz", "review", "decide"], {}))).route, "gate");
   assert.equal((await nodes.land.run(ctx(["build_and_fuzz", "review", "decide", "gate"], {}))).route, "build_and_fuzz");
-
-  const again = nodes.integrate.prompt(ctx(["place", "build_and_fuzz", "review", "decide", "gate"], { review: answer(["fix that"], "copy.3") }));
-  assert.match(again, /fix that/);
-  assert.match(again, /Not tried: seen/);
-  const request = nodes.gate.humanDecision.request(ctx(["review", "decide"], { review: answer([], "copy.3") }));
+  const request = nodes.gate.humanDecision.request(ctx(["review", "decide"], { review: broken }));
   assert.ok(request.presentation.blocks.some((b) => b.title === "Core, not working"));
 });
