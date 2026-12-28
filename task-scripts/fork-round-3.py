@@ -451,4 +451,478 @@ Say that the main chat must name the key that opens a running subagent while one
 """,
 )
 
-TASKS = [COPY_CURSOR, COPY_KEYS, SCROLL, GLASS, CHAT_MODEL, CHAT_MARKER, CHAT_MESSAGE, STEER]
+# ---------------------------------------------------------------- sidebar
+
+SIDEBAR_LIST = edits(
+    "sidebar-list",
+    src(f"{PAGER}/views/session_sidebar.rs", (28, 50), (115, 124), (156, 166), (296, 300), (367, 382), (538, 571), (688, 703))
+    + src(f"{PAGER}/app/session_sidebar.rs", (18, 23), (38, 58), (258, 298), (376, 434))
+    + src(f"{PAGER}/app/dispatch/session_sidebar.rs", (1, 66), (124, 130))
+    + src(f"{PAGER}/app/dispatch/router.rs", (326, 340))
+    + src(f"{PAGER}/app/app_view.rs", (5464, 5482), (5969, 5976), (6225, 6229), (6574, 6590), (6752, 6764))
+    + src(f"{PAGER}/actions/defaults.rs", (980, 995)),
+    f"""
+# Task: the session list is open by default and is where resuming starts
+
+The pager has a slim session list at the left of the chat (`F6`). Today it is closed until you know the key, it loads
+every chat the cursor pauses on, and `/resume` ignores it. Make it work like the list in Codex and native Grok.
+
+1. **Open by default.** `load_persisted_open` returns `true` when the config file, the table or the key is missing, or
+   the file does not parse. A stored `sidebar = false` still means closed.
+2. **Moving only highlights.** Up, Down, `j`, `k`, paging and Home/End move the cursor and load nothing. Enter or a click
+   opens the chat. Remove the pause-then-load path completely: `LOAD_PAUSE`, the field `load_at` and every use of it,
+   `SidebarAction::Load`, its arm in `dispatch_session_sidebar`, the block in `wake_session_sidebar` that fires it, and
+   its place in `session_sidebar_deadline`. The excerpts show every use outside tests.
+3. **Resuming goes to the list.** In `dispatch/session_sidebar.rs` split the opening half of
+   `dispatch_toggle_session_sidebar` (everything after the branch that closes the list) into
+   `fn open_list(app: &mut AppView) -> Vec<Effect>`, and add
+   `pub(super) fn dispatch_resume_in_sidebar(app: &mut AppView) -> Option<Vec<Effect>>`: `None` when
+   `!app.session_sidebar_available()` or the active view is `ActiveView::AgentDashboard`, else `Some(open_list(app))`.
+   In the router, `Action::ShowSessionPicker` outside the dashboard uses it and falls back to
+   `dispatch_show_session_picker(app)`. The path from there is `super::session_sidebar::dispatch_resume_in_sidebar`.
+   The three places in `app_view.rs` that choose between `ShowSessionPicker` and `FetchSessionList` by
+   `external_agent` always send `Action::ShowSessionPicker`; without a chat it ends in the same fetch. If that leaves
+   the last one's `external_agent` parameter unused, say so for the integrator.
+4. **The full-screen picker is for searching.** Add `SidebarAction::Search`. `/` in the list sends it, and the dispatcher
+   runs `release(app)` and then `dispatch_show_session_picker(app)`
+   (`super::session::load::dispatch_show_session_picker`, returns `Vec<Effect>`). The list's footer names it: `/` "search older",
+   placed right after Esc. `key!('/')` makes the key.
+5. **The key is on screen while the list is closed.** Add to `SessionSidebar`:
+   `pub(crate) fn draw_closed_hint(row: Rect, buf: &mut Buffer, registry: &ActionRegistry)`. It draws one
+   `HintItem::new(toggle, "sessions")` with `ShortcutsBar` in the last 13 columns of `row`, only when `row` is at least 40 wide
+   and every one of those cells is still blank (`symbol() == " "`), so it never covers another hint. In `app_view.rs`
+   compute `let sidebar_closed = self.session_sidebar_available() && !self.session_sidebar.open;` beside
+   `sidebar_focused`, and call it in an `else if sidebar_closed` after both `if sidebar_focused` blocks: the
+   welcome screen's row and `agent.footer_area()`.
+6. `long_help` of `ToggleSessionSidebar`: ↑/↓ choose, Enter opens, `/` searches older sessions, Esc goes back.
+
+Do not change how the rows are built, sorted or drawn; other packets do that. They also edit these functions, so quote only the
+lines you change, with a neighbour to be unique, in: `show_selected` and `release` (only the `load_at` line), the `SessionSidebar` struct and its
+`Default` (only `load_at`), and `handle_input` code in `app_view.rs`.
+In "For the integrator", list the tests that must change: those that expect a closed list by default, a load after a
+pause, or `/resume` opening the picker while the list is available.
+""",
+)
+
+SIDEBAR_SWITCH = edits(
+    "sidebar-switch",
+    src(f"{PAGER}/app/event_loop.rs", (3636, 3663), (4634, 4680))
+    + src(f"{PAGER}/app/app_view.rs", (3720, 3750), (2449, 2464), (4130, 4147))
+    + src(f"{PAGER}/app/agent_view/input.rs", (145, 209))
+    + src(f"{PAGER}/app/agent_view/mod.rs", (30, 33))
+    + src(f"{PAGER}/app/session_sidebar.rs", (66, 99), (296, 320))
+    + src(f"{PAGER}/app/dispatch/session_sidebar.rs", (62, 92), (124, 163))
+    + src(f"{PAGER}/app/dispatch/dashboard.rs", (1001, 1015))
+    + src(f"{PAGER}/views/session_sidebar.rs", (80, 93), (338, 366), (646, 655))
+    + src(f"{PAGER}/actions/defaults.rs", (1246, 1273)),
+    f"""
+# Task: Ctrl-[ and Ctrl-] switch to the previous and next session in the list
+
+`Ctrl+]` and `Ctrl+PgUp`/`Ctrl+PgDn` already send `Action::DashboardOverlayPrev`/`Next`, but they walk only the chats this
+process has loaded, in the dashboard's order. `Ctrl+[` is turned into Esc before any view sees it. Make all of them walk
+the session list's rows, saved sessions included, whether the list is open or closed.
+
+1. **Order.** On `SessionSidebar` (`views/session_sidebar.rs`, directly after `select_agent`) add
+   `pub(crate) fn select_beside(&mut self, open: Option<AgentId>, delta: isize) -> bool`. It takes the `Line::Row` entries of
+   `self.lines()` in order, finds the one whose item is `DashboardRowId::TopLevel(open)`, moves by `delta` with wrap-around, sets the
+   cursor with `row_cursor(item)`, sets `follow = true` and `scrolled = false`, and returns true. With no open row, a
+   positive `delta` takes the first and a negative one the last. It returns false when there is no other row.
+2. **Rows while the list is closed.** In `app/session_sidebar.rs`, next to `fetch_session_sidebar_sessions`, add
+   `pub(super) fn prepare_session_switch(&mut self) -> Vec<Effect>`. Visible: `refresh_session_sidebar(true)` and no effects.
+   Hidden: `let items = self.session_sidebar_items(); self.session_sidebar.set_items(items);` and, if
+   `!self.session_sidebar.loaded`, return `fetch_session_sidebar_sessions()` so saved sessions are there for the next press.
+   In `app_view.rs` the catalog block must then also run when `for_sidebar` is true with the list closed.
+   `pub(super)` there is visible in `crate::app`, which includes `dispatch`.
+3. **Switch.** In `dispatch/session_sidebar.rs` add `pub(super) fn cycle(app: &mut AppView, delta: i32) -> Vec<Effect>`:
+   prepare, `select_beside(app.active_view.agent_id(), delta as isize)`, and if true `show_selected(app)`. If the list did not have
+   the keyboard, also `release(app)` and `focus_composer(app)`; if it did, it keeps it. The unsent draft stays with its chat.
+4. **Route.** At the top of `dispatch_dashboard_overlay_cycle`, after `current` is known and before the
+   `agents.len() <= 1` check: when `app.session_sidebar_available()`, not `app.workspace_dashboard_enabled`, and the chat was
+   not opened from the dashboard (`attached_agent` is not `Some(current)`), return `super::session_sidebar::cycle(app, delta)`.
+   Everything else keeps today's behaviour.
+5. **Ctrl-[.** In `agent_view/input.rs` move the body of `esc_would_cancel_turn` after its first `if` into
+   `pub(crate) fn esc_is_free(&self) -> bool` and call it from there. In `event_loop.rs` make `ctrl_bracket_as_esc`
+   `pub(super)` and take it out of `normalize_input_event`. In `AppView::handle_input_at_with_paste_provenance`, straight after
+   `rescue`, own the event with `let ev = (*normalized).clone()` if `normalized` is not already an owned `Event`, then:
+   (`rescue` returns a `std::borrow::Cow<Event>`.)
+   - a press or repeat of Ctrl+[ or Ctrl+] switches when `self.session_switch_ready()`: return
+     `InputOutcome::Action(Action::DashboardOverlayPrev)` or `...Next`;
+   - otherwise pass the event through `super::event_loop::ctrl_bracket_as_esc`, so Ctrl+[ closes or clears whatever is open.
+   `fn session_switch_ready(&self) -> bool`: `session_sidebar_available()`, no open `machine_picker`,
+   `external_ui.remote_tui_id` is `None`, not `esc_owned_before_agent()`, and either the list is visible and focused, or the active
+   agent has `active_subagent` and `pi_shortcut_manager` both `None` and `esc_is_free()`.
+   So Ctrl+[ never cancels a running turn: it closes something, or it switches. With Ctrl+[ on a chat that is the only
+   session, nothing happens.
+6. Update the comments and the test that say Ctrl+[ is Esc everywhere: `normalize_input_event` now leaves the chord
+   alone, and the test calls `ctrl_bracket_as_esc` directly. In `actions/defaults.rs` keep the default keys, replace
+   the "Not Ctrl+[" comment with where it is handled, and set the hints to `Ctrl+[` and `Ctrl+]`.
+
+A terminal without the Kitty keyboard protocol sends Ctrl+[ as a plain Esc; nothing can be done there, so leave
+`Ctrl+PgUp` working. Other packets edit `show_selected`, `release`, `wake_session_sidebar` and `set_session_sidebar_roster`: call them, do not
+quote them in OLD. Put new functions next to the neighbours named above.
+""",
+)
+
+SIDEBAR_ROWS = edits(
+    "sidebar-rows",
+    src(f"{PAGER}/app/session_sidebar.rs", (12, 23), (99, 258))
+    + src(f"{PAGER}/views/session_sidebar.rs", (52, 69), (110, 142), (148, 184), (656, 688))
+    + src(f"{PAGER}/acp/tracker.rs", (36, 53), (1471, 1484), (1964, 1994), (2080, 2094))
+    + src(f"{PAGER}/app/session_age.rs", (51, 71)),
+    f"""
+# Task: the open chat never loses its folder, and old chats show their real age
+
+Two faults in the session list at the left of the chat.
+
+**A. The folder of the open chat vanishes.** The user saw the project header of the chat on screen disappear. The cause is not
+proven. Close every way it can happen that these excerpts show:
+1. A row whose directory is empty gets the project `""`, so its header is drawn blank. In `session_sidebar_items`, when the
+   looked-up project or `compact_cwd` is blank: for `DashboardRowId::TopLevel(id)` use
+   `compact_cwd(agent.location_path(), home)`; if that is blank too, or for any other row, use `"No folder"`. Ignore a blank value
+   in `projects` as if it were missing.
+2. The rows are filtered before they arrive here. After building the list, if the active view is `ActiveView::Agent(id)`,
+   that agent exists and no item has `DashboardRowId::TopLevel(id)`, push one `Item` for it: name `NEW_SESSION_LABEL`,
+   `RowState::Idle`, changed now, age "now", its session id, project and cwd from the agent, the flags false.
+   Leave out the unused home session (`home_session_agent`).
+3. `set_session_sidebar_roster` starts with `let sessions = self.with_peers(sessions);` (another packet adds that method on `AppView`; it takes and
+   returns `Vec<RosterEntry>`), after the check below. It replaces a good answer with an empty one. Keep the old rows the first time an empty answer
+   follows a non-empty one, and believe the second in a row. Add `pub empty_answers: u8` to `SessionSidebar`, next to
+   `loaded` (quote only that line in the struct and in `Default`), and reset it on every non-empty answer.
+Move the project lookup into one small helper so both paths share it.
+
+**B. A resumed chat's messages all say they were written now.** `ScrollbackEntry::new` stamps `created_at` with the current time, and
+the tracker corrects it only when the replayed message carries a time. In a replay without one, the honest value is none;
+the renderers already leave the time out when `created_at` is `None`.
+1. `stamp_replayed_row`: when `meta.is_replay`, set `created_at` to the converted time or `None`.
+2. A new agent message: live keeps today's behaviour; in a replay without a time, `None`.
+3. The user prompt, at both places: the same rule, using `meta.turn_start_ms.or(meta.agent_timestamp_ms)`. In the echo
+   branch the loop must then also run for a replay without a time.
+4. `note_replayed_change` must skip messages without a time and use the last one that has one.
+
+Do not touch keys, loading or drawing; other packets do that.
+Add two short tests in "For the integrator" as described cases, not code: a replayed message without a time has
+`created_at == None`, and a live one still has a time.
+""",
+)
+
+# ---------------------------------------------------------------- hub (the workflow screen)
+
+HUB = edits(
+    "hub",
+    src(f"{PAGER}/app/agent_view/trace_view.rs", (1, 44), (80, 151))
+    + src(f"{PAGER}/app/dispatch/standalone_traces.rs", (422, 433))
+    + src(f"{PAGER}/app/dispatch/hub_live.rs", (16, 54))
+    + src(f"{PAGER}/views/traces_modal.rs", (260, 266), (602, 607), (1102, 1118))
+    + src(f"{PAGER}/app/modals.rs", (542, 562))
+    + src(f"{PAGER}/views/traces_modal/help.rs", (116, 130))
+    + src(f"{PAGER}/app/agent_view/render.rs", (842, 868))
+    + src(f"{PAGER}/views/acpx_modal.rs", (174, 187), (254, 262), (396, 416), (448, 456), (1115, 1192), (1431, 1447))
+    + src(f"{PAGER}/views/acpx_modal/run.rs", (284, 312), (554, 582)),
+    f"""
+# Task: timings and messages from a transcript opened in the workflow screen
+
+In `grok acpx` you open a run, select a step and press Enter to read an agent's live transcript. `Tab` already moves to
+the step's next running agent and `Esc` already returns to the same step. Two things are missing there.
+
+**A. `v` shows the agent's timings.** In a view opened from the traces list `v` opens the follow deck (calls, timings). From the
+workflow screen it does nothing. The parked workflow screen lives in `trace_return` and must stay there.
+1. `TracesModalState` gets `pub(crate) deck_only: bool` (false in `open_with_hosts`): this state exists only to show one
+   session's deck over a transcript.
+2. `trace_control_key` lets `v` through when `parked_hub()` is `Some` too.
+3. `open_deck` with a parked hub: do not call `leave_view`. Open the index as `hub_live::open` does. If
+   `index.session(&row.id)` finds nothing, call `set_status("no timings recorded for this agent yet")` on `trace_controls` and stop.
+   Otherwise build `TracesModalState::open_with_hosts(Some(index), Vec::new())`, set `deck_only`, call `open_follow_row(row)` and
+   put it in `active_modal` as `ActiveModal::Traces {{ state: Box::new(state) }}`. `index.session(id)` returns a `Result<Option<SessionRow>>`.
+4. In `app/modals.rs`, before `wants_esc` is asked: when `state.deck_only` and the state is on the deck itself, plain Esc, `q` and `v`
+   set `active_modal = None`, which uncovers the transcript. Add `pub(crate) fn on_deck(&self) -> bool` to
+   `TracesModalState` (`self.mode == Mode::Follow`) for that test. From a payload opened inside the deck, Esc goes back to the
+   deck as today.
+5. The footer and `?` must offer `v` in a hub view when the row's source is not `"acpx"`; a bare step has no deck.
+   In `hub_view_hints` keep the "deck" hint with the description "This agent's calls and timings (Esc: back here)".
+
+**B. `m` messages the step from the transcript.** On the run screen `m` opens a one-line bar that messages the running step.
+The transcript has no such key. A delivered message already appears in the transcript as a prompt, so nothing is needed for that.
+1. On `AcpxModalState` add, next to `step_message_key`:
+   - `pub(crate) fn begin_step_message(&mut self) -> Result<(), &'static str>`: opens the bar, or says why not. The reasons:
+     the step is not running any more; it is not an agent step; the run was not started through the workflow server.
+     Split `step_message_target` so each `None` has its reason.
+   - `pub(crate) fn step_message_open(&self) -> bool`.
+   - `pub(crate) fn step_message_input(&mut self, key: &KeyEvent) -> bool`: `step_message_key`, true when something changed.
+   - `pub(crate) fn step_message_line(&self) -> Option<String>`: `message <step> ❯ <text>▏  Enter send · Esc cancel` while typing, else for
+     8 seconds the last result. Keep the result in a new field `step_message_note: Option<(String, Instant)>`, set wherever
+     `step_message_key` and `poll_step_message` set `notice`.
+2. In `trace_control_key`, after the guards at the top: if the parked hub has the bar open, it takes the key
+   (also Ctrl chords, which it ignores). Later, plain `m` with a parked hub calls `begin_step_message`; on `Err` show the reason with
+   `set_status` on `trace_controls`. `hub_live::run_screen_mut` becomes `pub(crate)` for this.
+3. `trace_status_line` returns the hub's `step_message_line()` first.
+4. Footer in a hub view: `m` "message step". `?`: "Message the running step".
+5. On the run screen, `m` on a step that is an agent step running now but cannot take a message sets the reason as the
+   notice instead of silently toggling the graph. On any other step `m` stays the graph.
+6. `RunViewState::shortcuts`: add `"m message"` after `"r replay"` when `running_agent_node()` is `Some`.
+
+`Instant` is `std::time::Instant`. Name for the integrator any import you could not see in the excerpts.
+""",
+)
+
+
+# ---------------------------------------------------------------- agents
+
+def new_file(cid, context, path, spec):
+    return {
+        "custom_id": cid,
+        "context_files": context,
+        "output_files": [f"grok-build:{path}"],
+        "prompt": f"{spec.strip()}\n\nReturn exactly:\n=== FILE: {path} ===\n```rust\n<the whole file>\n```",
+    }
+
+
+PEERS_API = """
+# What all four agents packets build
+Several Grok windows run on one Mac, each with its own Claude or Pi agents, and plain `claude` runs in terminals. None sees
+the others. After this, each Grok announces its sessions in a private folder and listens on a private socket. Any Grok's
+dashboard and session list show them all, whatever folder they are in, and a reply typed there arrives in the
+owning window. A session that runs in another process is never loaded a second time.
+
+# Shared interface (module `crate::app::peers`, file `app/peers.rs`)
+~~~rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PeerActivity { Working, Idle, NeedsInput }
+
+/// One session as its owner announces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PeerSession {
+    pub session_id: String,
+    pub title: String,
+    pub cwd: String,
+    /// "Claude", "Pi" or "Grok".
+    pub agent: String,
+    pub activity: PeerActivity,
+    pub changed_ms: i64,
+    /// The end of the agent's newest message, at most 2,000 characters.
+    pub last_reply: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PeerRoute {
+    /// Another Grok: messages go to this socket.
+    Socket(PathBuf),
+    /// Can be seen, not messaged; the text says why, for the user.
+    ReadOnly(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Peer { pub session: PeerSession, pub route: PeerRoute }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PeerMessage { pub session_id: String, pub from: String, pub text: String }
+
+/// A message that arrived. The receiver answers once, after it has queued the text or refused it.
+#[derive(Debug)]
+pub(crate) struct Delivery {
+    pub message: PeerMessage,
+    pub reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// `origin.kind` of the roster rows made from peers.
+pub(crate) const PEER_ORIGIN: &str = "peer";
+
+impl Peer { pub(crate) fn roster_entry(&self) -> RosterEntry; }
+
+/// This process's announcement. Dropping it removes its files.
+pub(crate) struct PeerHost { /* private */ }
+impl PeerHost {
+    /// Inside a tokio runtime.
+    pub(crate) fn start() -> std::io::Result<(Self, tokio::sync::mpsc::Receiver<Delivery>)>;
+    /// Writes the file only when something other than a small move of `changed_ms` changed.
+    pub(crate) fn publish(&mut self, sessions: Vec<PeerSession>);
+}
+
+/// Every other live session on this Mac. Blocking file reads: call it in `spawn_blocking`.
+pub(crate) fn scan() -> Vec<Peer>;
+pub(crate) async fn send(socket: PathBuf, message: PeerMessage) -> Result<(), String>;
+~~~
+
+# Shared interface (module `crate::app::peer_hub`, file `app/peer_hub.rs`), all on `AppView`
+~~~rust
+/// Called once at startup. A failure is logged and leaves this Grok unannounced.
+pub(crate) fn start_peers(&mut self) -> Option<tokio::sync::mpsc::Receiver<Delivery>>;
+/// When `wake_peers` is due next.
+pub(crate) fn peers_deadline(&self) -> std::time::Instant;
+/// Announce this process's sessions; while the dashboard or the session list shows, also ask for the others.
+pub(crate) fn wake_peers(&mut self) -> Vec<Effect>;
+pub(crate) fn set_peers(&mut self, peers: Vec<Peer>);
+pub(crate) fn peer(&self, session_id: &str) -> Option<&Peer>;
+/// `roster` with the current peers put in: a peer replaces the saved row of the same session; old peer rows go.
+pub(crate) fn with_peers(&self, roster: Vec<RosterEntry>) -> Vec<RosterEntry>;
+/// Queue an arrived message in the session it names and answer the sender.
+pub(crate) fn deliver_peer_message(&mut self, delivery: Delivery) -> Vec<Effect>;
+/// The effect that sends `text` to the peer, or why it cannot be sent.
+pub(crate) fn message_peer(&self, session_id: &str, text: String) -> Result<Effect, String>;
+~~~
+`AppView` holds `pub(crate) peers: crate::app::peer_hub::PeerState`, which implements `Default`.
+New variants: `Effect::FetchPeers`, `Effect::SendPeerMessage { socket: PathBuf, message: PeerMessage }`,
+`TaskResult::PeersLoaded { peers: Vec<Peer> }`, `TaskResult::PeerMessageSent { session_id: String, result: Result<(), String> }`.
+"""
+
+AGENTS_PEERS = new_file(
+    "agents-peers",
+    src(f"{PAGER}/app/roster.rs", (11, 72)),
+    f"{PAGER}/app/peers.rs",
+    f"""
+# Task: write `app/peers.rs`, the announcement folder, the socket and the reader
+{PEERS_API}
+# Behaviour
+- Folder: `xai_grok_shell::util::grok_home::grok_home().join("peers")`, created with mode 0700 and set to 0700 if it exists.
+  Files: `<pid>.json` and `<pid>.sock` (socket set to 0600). `start` first removes files left under its own pid.
+- The JSON file: `{{ "version": 1, "pid": u32, "sessions": [PeerSession] }}`. Write a temporary file in the same folder, then rename it.
+  `publish` compares with the last list, treating rows as equal when only `changed_ms` differs by less than 5,000. On a write
+  error keep the old list, so the next call tries again.
+- The socket: a `tokio::net::UnixListener` accept loop in a spawned task, aborted on drop. One request per connection:
+  one line of JSON (`PeerMessage`), answered with one line `{{"ok":true}}` or `{{"ok":false,"error":"..."}}`. Read at most 256 KiB and
+  give up after 5 seconds. Reject an empty text. Pass a `Delivery` through a `tokio::sync::mpsc::channel(16)` with `try_send`; when it is
+  full or closed, answer "that window is busy". Wait for the oneshot at most 5 seconds.
+- `send`: connect, write the line, read the answer, 8 seconds in all. Errors are plain sentences for the user, such as
+  "that window has closed". A timeout says it is not known whether the message arrived. Never send twice.
+- `scan`, Grok windows: read every `*.json` in the folder except this process's own. A pid that is not running
+  (`nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)` gives `ESRCH`) means its two files are deleted. Skip files that do not
+  parse or are over 1 MiB. The route is its socket.
+- `scan`, plain Claude sessions: read `$HOME/.claude/sessions/*.json`. Fields used: `pid` number, `sessionId`, `cwd`, `name` (may be
+  missing), `status` ("busy" or "idle"), `updatedAt` in ms. Keep running pids whose session id no Grok window has announced,
+  and never delete anything there. **Never open the `.key` files beside them.** Title: `name`, else the last part of `cwd`. Agent "Claude".
+  Route: `ReadOnly("This Claude runs in its own terminal, which Grok cannot message. Answer it there.")`.
+  `last_reply`: from `$HOME/.claude/projects/<cwd with every character that is not an ASCII letter or digit replaced by '-'>/<sessionId>.jsonl`, read
+  only the last 256 KiB, drop the first partial line, and take the text blocks of the newest line with `"type":"assistant"`
+  (`message.content[]` items with `"type":"text"`). Missing or unreadable: empty.
+- One row per session id; a Grok window wins over a Claude file.
+- `roster_entry`: `session_kind` `Some("external")`, `resident` true, `origin.kind` `PEER_ORIGIN`, `title` always `Some` (the folder name when
+  blank), `model_id` the agent's name, `last_turn_summary` the first non-empty line of `last_reply`, `is_worktree` and `yolo` false.
+- Truncate on character boundaries. Log failures with `tracing::debug!`, never message text.
+
+Put the folder in private functions that take a `&Path`, and add a `#[cfg(test)]` module that uses a unique folder under
+`std::env::temp_dir()` (keep it short; a socket path must stay under 104 bytes): publish then scan finds the row; a message sent to
+the socket reaches the receiver and its answer comes back; a refused message returns the reason; a dead pid's files go.
+""",
+)
+
+AGENTS_HUB = new_file(
+    "agents-hub",
+    src(f"{PAGER}/app/roster.rs", (11, 72))
+    + src(f"{PAGER}/app/session_sidebar.rs", (1, 23), (38, 58))
+    + src(f"{PAGER}/views/dashboard/row.rs", (385, 397))
+    + src(f"{PAGER}/views/session_title.rs", (20, 24), (121, 132))
+    + src(f"{PAGER}/app/dispatch/queue.rs", (1289, 1301))
+    + src(f"{PAGER}/app/agent.rs", (978, 983))
+    + src(f"{PAGER}/app/app_view.rs", (926, 938), (2076, 2090)),
+    f"{PAGER}/app/peer_hub.rs",
+    f"""
+# Task: write `app/peer_hub.rs`, what the app does with the other windows' sessions
+{PEERS_API}
+# Behaviour
+- `PeerState` holds the optional `PeerHost`, the current `Vec<Peer>`, and the time of the last wake (`Option<Instant>`).
+  `peers_deadline` is two seconds after the last wake, or now.
+- `wake_peers` publishes one `PeerSession` per agent in `self.agents` that has a `session.session_id`, a non-empty `scrollback`, and is not
+  `home_session_agent` or `welcome_prewarm_agent`. Title `entry_title(agent)`, cwd `agent.location_path()`, activity from
+  `crate::views::dashboard::row::classify_top_level` (`Working`, `NeedsInput`, anything else `Idle`), `changed_ms` from
+  `agent.last_active_at` (an `Option<Instant>`; now minus its age). Agent name: `self.agent_label(Some(id))`, else "Grok".
+  `last_reply`: walk `agent.scrollback.entry(i)` from the end to the first `RenderBlock::AgentMessage(msg)` and keep the last 2,000
+  characters of `msg.text()`. `RenderBlock` is `crate::scrollback::block::RenderBlock`.
+  It returns `vec![Effect::FetchPeers]` when the active view is `ActiveView::AgentDashboard` or `self.session_sidebar_visible()`, else nothing.
+- `set_peers` drops peers whose session one of `self.agents` already has, stores the rest, and puts them in the three lists:
+  `leader_roster`, `dashboard_local_sessions` and `session_sidebar.roster` (take each list with `std::mem::take`, pass it through
+  `with_peers`, put it back). When the peers changed, also `self.refresh_session_sidebar(true)` and push the effects of
+  `self.resolve_session_sidebar_projects()` to `self.pending_effects`. If `self.dashboard` is `Some(d)`, set `d.peers = self.peers.list().to_vec()`;
+  `list()` is a `pub(crate)` method on `PeerState` returning `&[Peer]`.
+- `with_peers` removes every row whose `origin.kind` is `PEER_ORIGIN`, then replaces the row of the same session id or adds one.
+- `deliver_peer_message`: find the agent whose `session.session_id` (an `Option` of a type whose `.0` derefs to `str`) equals the message's. Found: queue
+  `format!("Message from {{from}}:\\n\\n{{text}}")` with `agent.session.enqueue_prompt`, answer `Ok(())`, and return
+  `crate::app::dispatch::maybe_drain_queue_and_note_peek(self, id)`. An idle agent starts on it at once; a working one takes it
+  when its turn ends, and the window shows it as queued meanwhile. Not found, `agent.load_failed`, or a blank text: answer with
+  a plain `Err` sentence and return nothing. The sender may be gone: ignore a failed answer.
+- `message_peer`: unknown session: "that session is no longer running". `ReadOnly(reason)`: the reason. `Socket`: the effect, with
+  `from` = `format!("the Grok window in {{}}", folder)`, `folder` being the `~`-shortened `self.cwd`
+  (`crate::views::dashboard::state::compact_cwd(&self.cwd, crate::views::dashboard::render::cached_home())`).
+
+Add tests for `with_peers` only through a free function `fn merge(roster: Vec<RosterEntry>, peers: &[Peer]) -> Vec<RosterEntry>`: a saved row is
+replaced, a new peer is added, a departed peer's row goes, other rows keep their order.
+""",
+)
+
+AGENTS_WIRE = edits(
+    "agents-wire",
+    src(f"{PAGER}/app/mod.rs", (43, 52))
+    + src(f"{PAGER}/app/actions.rs", (1900, 1907), (3121, 3140))
+    + src(f"{PAGER}/app/app_view.rs", (931, 940), (1958, 1964), (2436, 2449))
+    + src(f"{PAGER}/app/dispatch/task_result.rs", (784, 806))
+    + src(f"{PAGER}/app/effects/mod.rs", (1100, 1106), (1166, 1188))
+    + src(f"{PAGER}/app/event_loop.rs", (1208, 1215), (2459, 2468), (2509, 2516), (2778, 2791), (2963, 2976))
+    + src(f"{PAGER}/app/dispatch/mod.rs", (42, 79)),
+    f"""
+# Task: connect the peer modules to the app
+{PEERS_API}
+# Edits
+1. `app/mod.rs`: `pub(crate) mod peers;` and `mod peer_hub;` (make it `pub(crate)`, `AppView`'s field names its type).
+2. `actions.rs`: the two `Effect` and two `TaskResult` variants, each with a one-line comment.
+3. `app_view.rs`: the field `peers` directly after `dashboard_sessions_loading`, with `Default::default()` in the constructor. In the
+   dashboard catalog block, `self.dashboard_local_sessions = self.with_peers(sessions);`.
+4. `task_result.rs`: `RosterLoaded` and `DashboardSessionsLoaded` pass their list through `app.with_peers`. `PeersLoaded` calls `app.set_peers`.
+   `PeerMessageSent`: tell the user once, with `d.set_error_toast(..)` when the dashboard is on screen, else `app.show_toast(..)`: "Message
+   delivered" or `format!("Not delivered: {{error}}")`. The draft was cleared when it was sent, so on failure put nothing back; the text of the
+   error is enough. Leave the `SidebarSessionsLoaded` arm alone: another packet puts the peers in there.
+5. `effects/mod.rs`: `FetchPeers` runs `crate::app::peers::scan` in `tokio::task::spawn_blocking` (a join error gives an empty list) and
+   `SendPeerMessage` awaits `crate::app::peers::send`; follow the shape of `ResolveSidebarProjects`.
+6. `event_loop.rs`: after `load_persisted_open()` add `let mut peer_rx = app.start_peers();`. It is in the same function as the
+   `select!` loop.
+   Next to `sidebar_wake` add `peer_wake` from `app.peers_deadline()`. Two new `select!` arms, right after the `sidebar_wake` arm:
+   one runs `app.wake_peers()`; one takes a `Delivery` from `peer_rx` (pending forever while it is `None`, set to `None` when it closes) and
+   runs `app.deliver_peer_message(delivery)`, then `presenter.request(false)`. Both pass their effects to `process_effects` and break as
+   the neighbouring arms do.
+7. `dispatch/mod.rs` already re-exports `maybe_drain_queue_and_note_peek` to `crate::app`, which is enough for `app/peer_hub.rs`. No edit there.
+
+The macro `select!` is `biased`, so the new arms must stay after the input arm. In "For the integrator" list any exhaustive `match`
+over `Effect` or `TaskResult` you know of that needs the new variants.
+""",
+)
+
+AGENTS_DASHBOARD = edits(
+    "agents-dashboard",
+    src(f"{PAGER}/app/dispatch/dashboard.rs", (117, 163), (426, 435), (457, 480), (1521, 1545), (1903, 1927), (2134, 2152))
+    + src(f"{PAGER}/app/dispatch/session_sidebar.rs", (62, 92))
+    + src(f"{PAGER}/views/dashboard/preview.rs", (1, 24), (59, 176))
+    + src(f"{PAGER}/views/dashboard/peek.rs", (44, 62), (68, 80), (100, 130), (426, 450), (575, 700))
+    + src(f"{PAGER}/views/dashboard/state.rs", (444, 456), (1360, 1375), (1845, 1862)),
+    f"""
+# Task: open, read and answer another window's agent from the dashboard
+{PEERS_API}
+A peer's row is a `DashboardRowId::Roster {{ session_id }}` like any saved session, but it must never be loaded here: another
+process runs it. The dashboard's panel under the list shows a local agent's latest text with a reply line. Give peers the same panel.
+
+1. `DashboardState` gets `pub(crate) peers: Vec<crate::app::peers::Peer>` (empty at first; the constructor is not in the excerpts, so name it
+   for the integrator). `configure_dashboard_state` copies `app.peers.list().to_vec()` into it.
+2. `preview.rs`: when `compute_peek_fields` gives `None` for a `Roster` row that is in `self.peers`, build `PeekFields` from the peer: its title,
+   the time since `changed_ms` through `crate::util::format_time_ago(Duration) -> String`, `response_type` "Working", "Needs input" or "Idle", nothing else.
+   Sanitize title and reply with `crate::views::session_title::sanitize_display_text`.
+   The panel's height comes from the number of rows of the peer's `last_reply`, wrapped to the same width the live tail uses and capped by
+   `layout::max_peek_content_rows(area)`. `peeked_agent_cwd` returns the peer's `cwd`.
+3. `PeekPanelState` gets `pub note: Option<String>`, `None` in `new`, set on every refresh: the peer's `last_reply` ("No reply yet" when empty),
+   `None` for any other row. Its model name shows the peer's `agent`. `render_peek_panel`: without a live tail and with a `note`, paint the
+   last rows of the wrapped note that fit `middle_area`, in `theme.text_primary` on `theme.bg_base`. Wrap by display width with a small
+   private function; `unicode_width` is available.
+4. `dispatch_dashboard_attach`, `Roster` arm: when `app.peer(&session_id)` is `Some`, load nothing. Focus the row, give the panel the
+   keyboard (`peek.focused = true` when there is a panel) and return no effects. For a `ReadOnly` route show its reason with `set_error_toast`.
+5. `dispatch_dashboard_peek_reply`: before the `let DashboardRowId::TopLevel(agent_id) = row else` block, a `Roster` row that is a peer goes to
+   `app.message_peer(&session_id, text)`. A blank text does nothing. `Ok(effect)`: `d.clear_peek_reply()`, clear the toast, return the
+   effect. `Err(reason)`: `set_error_toast(&reason)` and keep the draft. `attach` means nothing here. Images cannot be sent: when the
+   reply holds one, say so and keep the draft (`!d.peek_reply.images.is_empty()`).
+6. Both `Roster` arms that delete: a row whose `origin.kind` is `PEER_ORIGIN` shows "This session is running in another window" and nothing is
+   deleted.
+7. The session list, `show_selected` in `dispatch/session_sidebar.rs`: a `Roster` row that is a peer opens the dashboard on it instead of
+   loading it: `super::dashboard::dispatch_open_dashboard(app)`, then `focus_row` with its id. In that function quote only the lines of the
+   `Roster | Workspace` arm in OLD; another packet edits the line above.
+8. Starting an agent needs no change: the dashboard's own prompt starts one in the folder picked there, and the row appears in
+   the other windows by itself.
+""",
+)
+
+TASKS = [COPY_CURSOR, COPY_KEYS, SCROLL, GLASS, CHAT_MODEL, CHAT_MARKER, CHAT_MESSAGE, STEER, SIDEBAR_LIST, SIDEBAR_SWITCH, SIDEBAR_ROWS,
+         HUB, AGENTS_PEERS, AGENTS_HUB, AGENTS_WIRE, AGENTS_DASHBOARD]
