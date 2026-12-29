@@ -55,6 +55,12 @@ const ENGINE = path.join(homedir(), "repos/pi-workflows/skills/parallel-slices/s
 /** These packets go to Opus. The rest go to Neon. */
 const OPUS = ["agents", "copy-cursor", "copy-keys", "scroll-glide", "sidebar-list", "sidebar-switch"];
 const OPUS_MODEL = "claude-opus-5-6";
+/**
+ * Claude steps run on this Mac's installed Claude Code. Without this the server uses the older one inside acpx's cached
+ * adapter, which refuses `claude-opus-5-6` ("Invalid value for config option model") and means Opus 5.5 by `opus`.
+ */
+const CLAUDE = path.join(homedir(), ".local/bin/claude");
+if (fs.existsSync(CLAUDE)) process.env.CLAUDE_CODE_EXECUTABLE = CLAUDE;
 const OPUS_PACKET = ".pi/workflows/round-3-packet.workflow.ts";
 const PIW = process.env.ROUND3_PIW ?? path.join(homedir(), "repos/pi-workflows/dist/viewer/cli.js");
 const BUILDER = ["--model", "gemini-4-neon", "--thought-level", "medium", "--timeout", "1500"];

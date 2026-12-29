@@ -10,6 +10,12 @@ import path from "node:path";
 import { action, agent, assistantMessage, defineWorkflow, idempotentEffect } from "@osolmaz/pi-workflows";
 
 type Input = { id: string; dir: string; repo: string; outputs: string[] };
+/**
+ * Claude steps run on this Mac's installed Claude Code. Without this the server uses the older one inside acpx's cached
+ * adapter, which refuses `claude-opus-5-6` ("Invalid value for config option model") and means Opus 5.5 by `opus`.
+ */
+const CLAUDE = path.join(homedir(), ".local/bin/claude");
+if (fs.existsSync(CLAUDE)) process.env.CLAUDE_CODE_EXECUTABLE = CLAUDE;
 const MODEL = "claude-opus-5-6";
 /** Its `split_files` reads every packet's return, so Opus and Neon are read the same way. */
 const ENGINE = path.join(homedir(), "repos/pi-workflows/skills/parallel-slices/scripts/slices.py");
