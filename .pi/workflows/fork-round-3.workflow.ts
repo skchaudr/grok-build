@@ -859,6 +859,8 @@ export default defineWorkflow({
         for (const r of sent) if (r.status === "rejected") throw r.reason;
         const missing = all.filter((t) => notReturned(ctx, t)).map((t) => ({ id: t.id, why: notReturned(ctx, t) }));
         if (missing.length === all.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
+        // Without any of Opus's packets the integrator would have to write the hardest parts itself.
+        if (opus.length && opus.every((t) => notReturned(ctx, t))) fail(`none of the Opus packets came back. ${notReturned(ctx, opus[0]!)}. Start again with { "continueRun": "${path.basename(sliceDir(ctx))}" } to keep the others`);
         return { returned: all.length - missing.length, missing };
       },
     }),
