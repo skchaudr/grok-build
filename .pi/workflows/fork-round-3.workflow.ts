@@ -1,9 +1,10 @@
 // Round 3: finish the Grok Fork upgrade. Half the packets go to Neon, half to Opus 5.6. Integrate, release build, live review, land. A second build only for a broken core feature, a third only when a person says so.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   action,
   agent,
@@ -20,8 +21,8 @@ import {
 
 /**
  *   prepare         the build packets are there and fit the code, no local code changes, latest main
- *   write           Neon's packets through `slices acp`: one call each, no tools, all at once. One that failed is sent once more
- *   next_opus, opus, keep   Opus 5.6's packets (OPUS), one after another, no tools, as in build-slice. One that failed is sent once more
+ *   write           every packet, no tools. Neon's go through `slices acp`, all at once. Each of Opus 5.6's (OPUS) is its own run of
+ *                   round-3-packet, side by side, so piw and `grok acpx` show each one. One that failed is sent once more
  *   place           puts the returned edits and new files into this checkout. What does not fit goes to the integrator
  *   integrate       one Opus agent: joins the parts and finishes what is missing. Later it fixes only the core features that are broken
  *   retry_integrate the integrator failed or ran out of time: once more, then the gate. Unfinished code is never compiled, built or landed
@@ -54,6 +55,8 @@ const ENGINE = path.join(homedir(), "repos/pi-workflows/skills/parallel-slices/s
 /** These packets go to Opus. The rest go to Neon. */
 const OPUS = ["agents", "copy-cursor", "copy-keys", "scroll-glide", "sidebar-list", "sidebar-switch"];
 const OPUS_MODEL = "claude-opus-5-6";
+const OPUS_PACKET = ".pi/workflows/round-3-packet.workflow.ts";
+const PIW = process.env.ROUND3_PIW ?? path.join(homedir(), "repos/pi-workflows/dist/viewer/cli.js");
 const BUILDER = ["--model", "gemini-4-neon", "--thought-level", "medium", "--timeout", "1500"];
 const SPEC = "tests/bombadil/grok-acpx.spec.ts";
 const CHAT_SPEC = "tests/bombadil/grok-chat.spec.ts";
@@ -603,6 +606,80 @@ function sendPackets(ids: string[], out: string, signal: AbortSignal) {
   });
 }
 
+/** One pi-workflows command, and the JSON it prints. */
+function piw(args: string[]) {
+  return new Promise<Dict>((resolve, reject) => {
+    execFile(process.execPath, [PIW, ...args, "--json"], { cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) return reject(new Error((stderr || stdout || error.message).trim().slice(-1000)));
+      try {
+        resolve(JSON.parse(stdout) as Dict);
+      } catch {
+        reject(new Error(`pi-workflows ${args[0]} printed no JSON`));
+      }
+    });
+  });
+}
+const ENDED = ["completed", "failed", "timed_out", "cancelled"];
+
+/** Waits for a run to end. The server queues what it has no room for. */
+async function endOf(runId: string, signal: AbortSignal) {
+  for (let misses = 0; ; ) {
+    signal.throwIfAborted();
+    try {
+      const status = String((await piw(["run", runId])).status);
+      if (ENDED.includes(status)) return status;
+      misses = 0;
+    } catch (error) {
+      misses += 1;
+      if (misses >= 10) throw error;
+    }
+    await sleep(Number(process.env.ROUND3_POLL_MS ?? 5000), undefined, { signal });
+  }
+}
+
+/** Each packet as its own run, all started together. One that failed is started once more, one that a person cancelled is not. */
+async function sendOpus(ctx: Ctx, tasks: Packet[]) {
+  const runs = load<Record<string, string>>(ctx, "opus-runs", {});
+  const live = new Set<string>();
+  const one = async (t: Packet) => {
+    // After a restart of this step, a run from before it is waited for and not started twice.
+    let runId = runs[t.id];
+    for (let sends = 0; notReturned(ctx, t); ) {
+      let why = "";
+      try {
+        if (!runId) {
+          if (sends >= 2) return;
+          sends += 1;
+          const input = { id: t.id, dir: buildDir(ctx), repo: path.basename(fs.realpathSync(process.cwd())), outputs: t.outputs.map(relOf) };
+          runId = String((await piw(["start", at(OPUS_PACKET), "--input", JSON.stringify(input), "--cwd", process.cwd()])).runId);
+          runs[t.id] = runId;
+          save(ctx, "opus-runs", runs);
+        }
+        live.add(runId);
+        const status = await endOf(runId, ctx.signal);
+        live.delete(runId);
+        why = status === "completed" ? "" : `its run ${runId} ${status === "timed_out" ? "ran out of time" : status}`;
+        if (status === "cancelled") sends = 2;
+      } catch (error) {
+        ctx.signal.throwIfAborted();
+        why = error instanceof Error ? error.message : String(error);
+      }
+      runId = undefined;
+      if (why && notReturned(ctx, t)) {
+        const usage = path.join(buildDir(ctx), "_returns", `${t.id}.usage.json`);
+        fs.mkdirSync(path.dirname(usage), { recursive: true });
+        fs.writeFileSync(usage, JSON.stringify({ slice: t.id, ok: false, error: why }, null, 2));
+      }
+    }
+  };
+  try {
+    await Promise.all(tasks.map(one));
+  } finally {
+    // Only when this step was stopped: its packets stop with it.
+    await Promise.allSettled([...live].map((id) => piw(["cancel", id])));
+  }
+}
+
 /** Works out every change in memory first, then writes them all. An edit goes in only where its old text is there exactly once. */
 function placeReturns(ctx: Ctx, tasks: Packet[]): Placed {
   const texts = new Map<string, string>();
@@ -761,86 +838,28 @@ export default defineWorkflow({
 
     write: action({
       effect: idempotentEffect("fork-round-3.write"),
-      statusDetail: "Neon: its packets, all at once",
-      timeoutMs: 75 * 60_000,
+      statusDetail: "All packets: Neon's here, each of Opus's as its own run",
+      timeoutMs: 6 * 60 * 60_000,
       run: async (ctx) => {
         const all = (ctx.outputs.prepare as { packets: Packet[] }).packets;
-        const ids = all.filter(isOpus).map((t) => t.id);
-        if (ids.length) {
-          const made = runSync("python3", [ENGINE, "acp", at(PACKETS), "--only", ids.join(","), "--output", buildDir(ctx), "--dry-run"]);
+        const opus = all.filter(isOpus);
+        if (opus.length) {
+          const made = runSync("python3", [ENGINE, "acp", at(PACKETS), "--only", opus.map((t) => t.id).join(","), "--output", buildDir(ctx), "--dry-run"]);
           if (!made.ok) fail(`the packets for Opus could not be written:\n${(made.stderr || made.stdout).slice(-3000)}`);
         }
-        const tasks = all.filter((t) => !isOpus(t));
-        const waiting = () => tasks.filter((t) => notReturned(ctx, t));
-        for (let sends = 0; sends < 2 && waiting().length; sends += 1) {
-          await sendPackets(waiting().map((t) => t.id), buildDir(ctx), ctx.signal);
-          ctx.signal.throwIfAborted();
-        }
-        const missing = waiting().map((t) => ({ id: t.id, why: notReturned(ctx, t) }));
-        if (tasks.length && missing.length === tasks.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
-        return { returned: tasks.length - missing.length, missing };
-      },
-    }),
-
-    next_opus: compute({
-      run: (ctx) => {
-        const tries = { ...((ctx.outputs.next_opus as { tries?: Record<string, number> } | undefined)?.tries ?? {}) };
-        const next = (ctx.outputs.prepare as { packets: Packet[] }).packets.filter(isOpus)
-          .filter((t) => (tries[t.id] ?? 0) < 2 && notReturned(ctx, t))
-          .sort((a, b) => (tries[a.id] ?? 0) - (tries[b.id] ?? 0))[0];
-        if (!next) return { route: "place", tries };
-        tries[next.id] = (tries[next.id] ?? 0) + 1;
-        return { route: "opus", id: next.id, outputs: next.outputs.map(relOf), tries };
-      },
-    }),
-
-    opus: agent({
-      agent: "claude",
-      model: OPUS_MODEL,
-      allowedTools: [],
-      timeoutMs: 40 * 60_000,
-      prompt: (ctx) => {
-        const { id, outputs } = ctx.outputs.next_opus as { id: string; outputs: string[] };
-        return [
-          fs.readFileSync(path.join(buildDir(ctx), "_packets", `${id}.md`), "utf8"),
-          "",
-          "# How to hand it in",
-          "Use only the supplied context. Call only workflow submit. This replaces the FILE lines and the outer code fence above:",
-          "put each file in output.files with its path and its complete text, without a fence around the whole file. The paths:",
-          ...outputs.map((o) => `- ${o}`),
-        ].join("\n");
-      },
-      expectedOutput: '{ "files": [{ "path": "one of the paths above", "text": "the whole file" }] }',
-      validate: (o, ctx) => {
-        const { outputs } = ctx.outputs.next_opus as { outputs: string[] };
-        const files = isRecord(o) && Array.isArray(o.files) ? o.files.filter(isRecord) : [];
-        return {
-          files: outputs.map((rel) => {
-            const [f, twice] = files.filter((x) => x.path === rel);
-            if (!f || twice || !nonEmpty(f.text)) fail(`submit ${rel} exactly once, with its whole text`);
-            if (f.text.trimStart().startsWith("```")) fail(`${rel}: leave out the fence around the whole file`);
-            if (isEdits(rel) && !f.text.includes("## Edit")) fail(`${rel}: it needs the edit list format, with ## Edit sections`);
-            return { path: rel, text: f.text };
-          }),
+        const neon = async () => {
+          const waiting = () => all.filter((t) => !isOpus(t) && notReturned(ctx, t));
+          for (let sends = 0; sends < 2 && waiting().length; sends += 1) {
+            await sendPackets(waiting().map((t) => t.id), buildDir(ctx), ctx.signal);
+            ctx.signal.throwIfAborted();
+          }
         };
-      },
-    }),
-
-    keep: action({
-      effect: idempotentEffect("fork-round-3.keep"),
-      statusDetail: "Save what Opus returned",
-      run: (ctx) => {
-        const { id } = ctx.outputs.next_opus as { id: string };
-        const { files } = ctx.outputs.opus as { files: { path: string; text: string }[] };
-        for (const f of files) {
-          const to = returnedFile(ctx, f.path);
-          fs.mkdirSync(path.dirname(to), { recursive: true });
-          fs.writeFileSync(to, f.text.endsWith("\n") ? f.text : `${f.text}\n`);
-        }
-        const usage = path.join(buildDir(ctx), "_returns", `${id}.usage.json`);
-        fs.mkdirSync(path.dirname(usage), { recursive: true });
-        fs.writeFileSync(usage, JSON.stringify({ slice: id, ok: true, error: null, requested: { model: OPUS_MODEL, agent: "claude" } }, null, 2));
-        return { id, files: files.map((f) => f.path) };
+        const sent = await Promise.allSettled([neon(), sendOpus(ctx, opus)]);
+        ctx.signal.throwIfAborted();
+        for (const r of sent) if (r.status === "rejected") throw r.reason;
+        const missing = all.filter((t) => notReturned(ctx, t)).map((t) => ({ id: t.id, why: notReturned(ctx, t) }));
+        if (missing.length === all.length) fail(`no packet came back. ${missing[0]?.why}. See ${path.join(buildDir(ctx), "slices.log")}`);
+        return { returned: all.length - missing.length, missing };
       },
     }),
 
@@ -1165,10 +1184,7 @@ export default defineWorkflow({
   },
   edges: [
     { from: "prepare", to: "write" },
-    { from: "write", to: "next_opus" },
-    { from: "next_opus", switch: { on: "$.route", cases: { opus: "opus", place: "place" } } },
-    { from: "opus", switch: { on: "$result.outcome", cases: { ok: "keep", failed: "next_opus", timed_out: "next_opus" } } },
-    { from: "keep", to: "next_opus" },
+    { from: "write", to: "place" },
     { from: "place", to: "integrate" },
     { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "compile", failed: "retry_integrate", timed_out: "retry_integrate" } } },
     { from: "retry_integrate", switch: { on: "$.route", cases: { integrate: "integrate", gate: "gate" } } },

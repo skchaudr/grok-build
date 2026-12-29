@@ -11,12 +11,14 @@ const { compileWorkflowDefinition } = await import(path.join(engine, "compositio
 
 const PARTS = ["agents", "steer", "glass", "scroll", "copy", "sidebar", "hub", "chat"];
 const here = process.cwd();
-const { definition } = await resolveWorkflowRef("fork-round-3", { cwd: here });
-const { nodes } = compileWorkflowDefinition(definition);
 
 // A small repository with an origin, so nothing here touches this checkout.
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "round-3-test-")));
 const repo = path.join(root, "grok-build");
+// Read when the workflow loads, so it is set first.
+process.env.ROUND3_PIW = path.join(root, "piw.cjs");
+const { definition } = await resolveWorkflowRef("fork-round-3", { cwd: here });
+const { nodes } = compileWorkflowDefinition(definition);
 const runId = `test-${process.pid}`;
 const runDir = path.join(homedir(), ".pi/agent/workflows/fork-round-3/runs", runId);
 const oldPath = process.env.PATH;
@@ -95,26 +97,33 @@ for (const id of ids) {
 }
 `, { mode: 0o755 });
   process.env.PATH = `${bin}:${oldPath}`;
+  process.env.ROUND3_POLL_MS = "1";
+  // Stands in for pi-workflows (ROUND3_PIW): the first run of `agents` fails, the second returns its file.
+  const piw = path.join(root, "piw.cjs");
+  const piwCalls = path.join(root, "piw-calls");
+  fs.writeFileSync(piw, `const fs = require("fs"), a = process.argv.slice(2), log = ${JSON.stringify(piwCalls)};
+fs.appendFileSync(log, a[0] + " " + (a[0] === "start" ? a[a.indexOf("--input") + 1] : a[1]) + "\\n");
+const starts = fs.readFileSync(log, "utf8").split("\\n").filter((l) => l.startsWith("start ")).length;
+if (a[0] === "start") console.log(JSON.stringify({ runId: "r" + starts }));
+if (a[0] === "run") {
+  if (a[1] === "r2") {
+    const i = JSON.parse(fs.readFileSync(log, "utf8").split("\\n")[0].slice(6)), p = require("path");
+    fs.mkdirSync(p.join(i.dir, i.repo, "r3"), { recursive: true });
+    fs.writeFileSync(p.join(i.dir, i.repo, i.outputs[0]), JSON.parse(fs.readFileSync(${JSON.stringify(path.join(root, "text.json"))})).agents);
+    fs.writeFileSync(p.join(i.dir, "_returns", "agents.usage.json"), JSON.stringify({ ok: true }));
+  }
+  console.log(JSON.stringify({ status: a[1] === "r1" ? "failed" : "completed" }));
+}
+`);
   const neon = tasks.map((t) => t.custom_id).filter((id) => id !== "agents");
   const written = await nodes.write.run(ctx(["prepare"], { prepare: prepared }));
   process.env.PATH = oldPath;
   assert.deepEqual(fs.readFileSync(path.join(root, "sends"), "utf8").trim().split("\n"), [neon.join(","), "hub,chat"]);
-  assert.deepEqual(written, { returned: 7, missing: [{ id: "hub", why: "cut off" }] });
+  assert.deepEqual(written, { returned: 8, missing: [{ id: "hub", why: "cut off" }] });
 
-  // Opus gets `agents`: a try that fails is sent once more, then its return is saved like the others.
-  const first = nodes.next_opus.run(ctx([], { prepare: prepared }));
-  assert.deepEqual([first.route, first.id], ["opus", "agents"]);
-  const retry = nodes.next_opus.run(ctx([], { prepare: prepared, next_opus: first }));
-  assert.equal(retry.id, "agents");
-  assert.equal(nodes.next_opus.run(ctx([], { prepare: prepared, next_opus: retry })).route, "place");
-  const given = ctx([], { next_opus: first });
-  assert.match(nodes.opus.prompt(given), /packet of agents/);
-  assert.match(nodes.opus.prompt(given), /- r3\/agents\.edits\.md/);
-  assert.throws(() => nodes.opus.validate({ files: [] }, given), /exactly once/);
-  assert.throws(() => nodes.opus.validate({ files: [{ path: "r3/agents.edits.md", text: "hello" }] }, given), /## Edit/);
-  const opus = nodes.opus.validate({ files: [{ path: "r3/agents.edits.md", text: text.agents }] }, given);
-  nodes.keep.run(ctx([], { next_opus: first, opus }));
-  assert.equal(nodes.next_opus.run(ctx([], { prepare: prepared, next_opus: first })).route, "place");
+  const calls = fs.readFileSync(piwCalls, "utf8").trim().split("\n");
+  assert.deepEqual(calls.map((l) => l.split(" ")[0]), ["start", "run", "start", "run"]);
+  assert.deepEqual(JSON.parse(calls[0].slice(6)).outputs, ["r3/agents.edits.md"]);
 
   const placed = nodes.place.run(ctx(["prepare", "write"], { prepare: prepared }));
   assert.equal(fs.readFileSync("crates/a.rs", "utf8"), "ONE $& 1\ntwo\ntwo\nTHREE\n");
@@ -265,4 +274,23 @@ test("one build when core works, a second only for a broken core feature, a thir
   assert.equal((await nodes.land.run(ctx(["build_and_fuzz", "review", "decide", "gate"], {}))).route, "build_and_fuzz");
   const request = nodes.gate.humanDecision.request(ctx(["review", "decide"], { review: broken }));
   assert.ok(request.presentation.blocks.some((b) => b.title === "Core, not working"));
+});
+
+test("one Opus packet replies in plain text and every file must be there", async () => {
+  process.chdir(here);
+  const one = compileWorkflowDefinition((await resolveWorkflowRef(".pi/workflows/round-3-packet.workflow.ts", { cwd: here })).definition).nodes;
+  const dir = path.join(root, "packet");
+  fs.mkdirSync(path.join(dir, "_packets"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "_packets/agents.md"), "the packet");
+  const input = { id: "agents", dir, repo: "grok-build", outputs: ["crates/new.rs", "r3/agents.edits.md"] };
+  assert.match(one.write.prompt({ input }), /^the packet[\s\S]*=== FILE: r3\/agents\.edits\.md ===$/);
+  assert.equal(one.write.validate, undefined);
+  assert.deepEqual(one.write.allowedTools, []);
+  const file = (rel, body) => `=== FILE: ${rel} ===\n\`\`\`rust\n${body}\n\`\`\`\n\n`;
+  const save = (write) => one.save.run({ input, outputs: { write } });
+  assert.throws(() => save(file("crates/new.rs", "fn a() {}")), /agents\.edits\.md/);
+  assert.ok(!fs.existsSync(path.join(dir, "_returns/agents.usage.json")), "a reply that lacks a file is not a return");
+  save(file("crates/new.rs", "fn a() {}") + file("r3/agents.edits.md", "## Edit 1: x\nOLD:\n~~~rust\na\n~~~"));
+  assert.equal(fs.readFileSync(path.join(dir, "grok-build/crates/new.rs"), "utf8"), "fn a() {}\n");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "_returns/agents.usage.json"), "utf8")).ok, true);
 });
