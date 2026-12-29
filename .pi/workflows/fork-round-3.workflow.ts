@@ -826,7 +826,9 @@ export default defineWorkflow({
         const head = () => gitOk(["rev-parse", "HEAD"]);
         if (continued(ctx)) {
           const { baseHead } = load(ctx, "base", { baseHead: "" });
-          if (baseHead !== head()) fail(`cannot continue: that run started on ${baseHead || "an unknown commit"}, and the checkout is on ${head()}`);
+          // A commit that leaves the code and the packets alone, such as a fix to this workflow, does not matter.
+          const same = baseHead !== "" && runSync("git", ["diff", "--quiet", baseHead, "HEAD", "--", ...PATHS, PACKETS]).ok;
+          if (!same) fail(`cannot continue: that run started on ${baseHead || "an unknown commit"}, and the checkout is on ${head()}`);
         } else {
           // Files outside the code, such as notes beside the workflows, neither block the run nor land with it.
           const dirty = [gitOk(["status", "--porcelain", "--untracked-files=no"]), gitOk(["ls-files", "--others", "--exclude-standard", "--", ...PATHS])].filter(Boolean).join("\n");
