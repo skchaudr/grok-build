@@ -24,6 +24,7 @@ import {
  *   next_opus, opus, keep   Opus 5.6's packets (OPUS), one after another, no tools, as in build-slice. One that failed is sent once more
  *   place           puts the returned edits and new files into this checkout. What does not fit goes to the integrator
  *   integrate       one Opus agent: joins the parts and finishes what is missing. Later it fixes only the core features that are broken
+ *   retry_integrate the integrator failed or ran out of time: once more, then the gate. Unfinished code is never compiled, built or landed
  *   compile         `cargo check`: compiler errors, no program. Errors go back to the integrator
  *   build_and_fuzz  the release build, then Bombadil presses the keys on the chat and workflow screens
  *   review          a fresh Opus uses the build and says, for each core feature, whether it works. The second time only what did not
@@ -432,6 +433,26 @@ const runsSince = (ctx: Ctx, node: string, ...marks: string[]) => {
 const visited = (ctx: Ctx) => (ctx.state.steps as { nodeId: string }[]).map((s) => s.nodeId);
 const lastOf = (ctx: Ctx, ...ids: string[]) => visited(ctx).filter((id) => ids.includes(id)).at(-1);
 
+/** Where the integrator stopped, if it has not finished since: the first retry after the last compile. */
+const stoppedAt = (ctx: Ctx) => visited(ctx).indexOf("retry_integrate", visited(ctx).lastIndexOf("compile") + 1);
+const unfinished = (ctx: Ctx) => stoppedAt(ctx) >= 0;
+/** The step the integrator works for. One that stopped gets the same work again, unless a person chose set_aside since. */
+const workFrom = (ctx: Ctx) => {
+  const steps = visited(ctx);
+  const stop = stoppedAt(ctx);
+  if (stop >= 0 && steps.lastIndexOf("set_aside") > stop) return "set_aside";
+  return (stop < 0 ? steps : steps.slice(0, stop)).filter((id) => ["place", "compile", "build_and_fuzz", "decide", "gate", "set_aside"].includes(id)).at(-1);
+};
+/** Every brief and every edit that did not fit, for an integrator that starts without memory of them. */
+const briefFile = (ctx: Ctx) => path.join(sliceDir(ctx), "integrator-brief.md");
+const briefsAndLeft = (left: Left[]) =>
+  SLICES.flatMap((s) => [
+    `# ${s.title}`,
+    ...briefOf(s),
+    "",
+    ...left.filter((l) => partOf(l.id) === s).flatMap((l) => [`Not put in, from ${l.id}: ${l.why}`, l.text, ""]),
+  ]).join("\n");
+
 const compileTrouble = (out: string) => {
   const i = out.search(/^error(\[E\d+\])?:/m);
   return (i >= 0 ? out.slice(i) : out.slice(-10_000)).slice(0, 24_000);
@@ -635,7 +656,7 @@ const useBuild = (ctx: Ctx, session: string) => [
   `- Workflow screen: open this run, ${ctx.state.runId}, in \`acpx\`. Do not start or stop workflow runs.`,
   "- Glass: in `rex capture --format=html`, a see-through cell has no background colour.",
   "- Agents on this Mac: the list also shows Sab's own running agents. Message, open or stop only the ones you started.",
-  "- Copying: save the clipboard with `pbpaste` before you start and put it back at the end.",
+  "- Copying: save the clipboard with `pbpaste` before you start and put it back with `pbcopy` at the end.",
   "",
   ...rexRules(ctx, session),
   "",
@@ -712,7 +733,7 @@ export default defineWorkflow({
   name: "fork-round-3",
   title: "Round 3 · finish the Grok Fork upgrade",
   startAt: "prepare",
-  maxSteps: 60,
+  maxSteps: 150,
   nodes: {
     prepare: action({
       effect: idempotentEffect("fork-round-3.prepare"),
@@ -828,11 +849,16 @@ export default defineWorkflow({
       statusDetail: "Put the returned code into the checkout",
       run: (ctx) => {
         const before = load<Placed | undefined>(ctx, "placed", undefined);
-        if (before && before.files.some((f) => changedFiles(ctx).has(f))) return before;
+        const keep = (placed: Placed) => {
+          fs.mkdirSync(sliceDir(ctx), { recursive: true });
+          fs.writeFileSync(briefFile(ctx), briefsAndLeft(placed.left));
+          return placed;
+        };
+        if (before && before.files.some((f) => changedFiles(ctx).has(f))) return keep(before);
         const placed = placeReturns(ctx, (ctx.outputs.prepare as { packets: Packet[] }).packets);
         if (!placed.files.length) fail("nothing that came back fits the code");
         save(ctx, "placed", placed);
-        return placed;
+        return keep(placed);
       },
     }),
 
@@ -843,62 +869,64 @@ export default defineWorkflow({
       allowedTools: INTEGRATOR_TOOLS,
       timeoutMs: 5 * 60 * 60_000,
       prompt: (ctx) => {
-        const check = `Check it with \`${BUILD} check\`, from the top of the checkout. It finds compiler errors and makes no program. It waits while another project builds. The first one starts from nothing and is long, so run it in the background; if it is cut off, run it again and it carries on. Fix everything you can see before each check, so there are few. Do not make a build, do not compile, run or write the pager's own tests, and do not commit.`;
-        const from = lastOf(ctx, "place", "compile", "build_and_fuzz", "decide", "gate", "set_aside");
-        if (from === "compile" || from === "build_and_fuzz") {
-          return ["It does not compile. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs[from] as Dict).buildError ?? "")].join("\n");
-        }
-        if (from === "set_aside") {
-          const { baseHead } = load(ctx, "base", { baseHead: "HEAD" });
-          const seen = ctx.outputs.decide as Decided;
+        const work = () => {
+          const check = `Check it with \`${BUILD} check\`, from the top of the checkout. It finds compiler errors and makes no program. It waits while another project builds. The first one starts from nothing and is long, so run it in the background; if it is cut off, run it again and it carries on. Fix everything you can see before each check, so there are few. Do not make a build, do not compile, run or write the pager's own tests, and do not commit.`;
+          const from = workFrom(ctx);
+          if (from === "compile" || from === "build_and_fuzz") {
+            return ["It does not compile. Fix every compiler error.", check, "", "# Compiler errors", String((ctx.outputs[from] as Dict).buildError ?? "")].join("\n");
+          }
+          if (from === "set_aside") {
+            const { baseHead } = load(ctx, "base", { baseHead: "HEAD" });
+            const seen = ctx.outputs.decide as Decided;
+            return [
+              "The owner wants to land this without the core features below, because they are broken. Take them out and put back how those places worked before. Do not try to fix them.",
+              `- \`git diff ${baseHead} -- <file>\` shows the old code beside the new.`,
+              "- Take out all of each one: its keys, settings, commands, footer hints, help text and its steps in the Bombadil spec. A key it took over does again what it did before.",
+              "- Every other feature stays exactly as it is. Where one of them uses code of a feature you take out, keep that code.",
+              check,
+              "",
+              "# Take out",
+              ...asideOf(ctx)!.ids.map((id) => `- ${core.find((c) => c.id === id)?.text}\n  ${seen.core.find((c) => c.id === id)?.evidence ?? ""}`),
+              ...stillBroken(ctx),
+            ].join("\n");
+          }
+          if (from === "decide" || from === "gate") {
+            const seen = ctx.outputs.decide as Decided | undefined;
+            return [
+              from === "decide"
+                ? "A fresh reviewer used the build, and the core features below are broken. Fix those and nothing else. Another release build comes after you, and it is the last one, so read your own changes again before you submit."
+                : "The build was used, and the owner wants one more pass. Fix what is below.",
+              check,
+              "",
+              "# Core features that do not work yet",
+              ...recheck(ctx).map((c) => `- ${lineOf(ctx, c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
+              ...(from === "gate" ? ["", "# Also on the owner's list", ...(seen?.notes ?? []).map((n) => `- ${n}`), ...stillBroken(ctx)] : []),
+              "",
+              ...bombadilNotes(ctx),
+            ].join("\n");
+          }
+          const { left } = ctx.outputs.place as Placed;
           return [
-            "The owner wants to land this without the core features below, because they are broken. Take them out and put back how those places worked before. Do not try to fix them.",
-            `- \`git diff ${baseHead} -- <file>\` shows the old code beside the new.`,
-            "- Take out all of each one: its keys, settings, commands, footer hints, help text and its steps in the Bombadil spec. A key it took over does again what it did before.",
-            "- Every other feature stays exactly as it is. Where one of them uses code of a feature you take out, keep that code.",
+            "You are the integrator. Code for eight parts of an upgrade to the Grok fork was written at the same time by workers without tools, who saw only excerpts, and has been put into this checkout. Nothing has been compiled. Make it one working program.",
+            "- `git status` and `git diff` show everything that changed.",
+            "- Connect every part: module registration, call sites, events, settings. Finish what is missing. Leave no part out, and do not cut one down to make it compile.",
+            "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
+            "- Add nothing that was not asked for.",
             check,
+            "A release build comes after you, and a fresh reviewer uses it. You get one pass to fix core features that are broken in it.",
             "",
-            "# Take out",
-            ...asideOf(ctx)!.ids.map((id) => `- ${core.find((c) => c.id === id)?.text}\n  ${seen.core.find((c) => c.id === id)?.evidence ?? ""}`),
-            ...stillBroken(ctx),
+            "# Bombadil: let it press the keys, so nobody has to",
+            `- Write ${CHAT_SPEC}, in the style of ${SPEC}, and ${CHAT_START}. The script gets the folder with the built programs as its first argument and an empty throwaway HOME. It puts saved chats there, two in one project and one in another, and starts the Grok fork on them with no model and no network.`,
+            "- The spec presses the keys of these flows and checks the screen after each: `Tab` into the chat, select, `Enter`, `Tab` back to the same place; the jump keys, `gg` and `G`; choosing chats in the sidebar with the list and with the switch keys, the marker following; collapsing the sidebar and bringing it back; a second Grok started in another folder appearing in the list, and leaving it when it quits.",
+            "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs on the release build after you.",
+            "",
+            briefsAndLeft(left),
           ].join("\n");
-        }
-        if (from === "decide" || from === "gate") {
-          const seen = ctx.outputs.decide as Decided | undefined;
-          return [
-            from === "decide"
-              ? "A fresh reviewer used the build, and the core features below are broken. Fix those and nothing else. Another release build comes after you, and it is the last one, so read your own changes again before you submit."
-              : "The build was used, and the owner wants one more pass. Fix what is below.",
-            check,
-            "",
-            "# Core features that do not work yet",
-            ...recheck(ctx).map((c) => `- ${lineOf(ctx, c.id)}\n  ${c.state === "broken" ? "Broken" : "Not tried"}: ${c.evidence}`),
-            ...(from === "gate" ? ["", "# Also on the owner's list", ...(seen?.notes ?? []).map((n) => `- ${n}`), ...stillBroken(ctx)] : []),
-            "",
-            ...bombadilNotes(ctx),
-          ].join("\n");
-        }
-        const { left } = ctx.outputs.place as Placed;
+        };
         return [
-          "You are the integrator. Code for eight parts of an upgrade to the Grok fork was written at the same time by workers without tools, who saw only excerpts, and has been put into this checkout. Nothing has been compiled. Make it one working program.",
-          "- `git status` and `git diff` show everything that changed.",
-          "- Connect every part: module registration, call sites, events, settings. Finish what is missing. Leave no part out, and do not cut one down to make it compile.",
-          "- Look for keys used twice, two parts changing the same function, settings missing from the settings window, and footers that show the wrong keys.",
-          "- Add nothing that was not asked for.",
-          check,
-          "A release build comes after you, and a fresh reviewer uses it. You get one pass to fix core features that are broken in it.",
-          "",
-          "# Bombadil: let it press the keys, so nobody has to",
-          `- Write ${CHAT_SPEC}, in the style of ${SPEC}, and ${CHAT_START}. The script gets the folder with the built programs as its first argument and an empty throwaway HOME. It puts saved chats there, two in one project and one in another, and starts the Grok fork on them with no model and no network.`,
-          "- The spec presses the keys of these flows and checks the screen after each: `Tab` into the chat, select, `Enter`, `Tab` back to the same place; the jump keys, `gg` and `G`; choosing chats in the sidebar with the list and with the switch keys, the marker following; collapsing the sidebar and bringing it back; a second Grok started in another folder appearing in the list, and leaving it when it quits.",
-          "- `bombadil skill show` and `bombadil terminal fuzz --help` explain it. It runs on the release build after you.",
-          "",
-          ...SLICES.flatMap((s) => [
-            `# ${s.title}`,
-            ...briefOf(s),
-            "",
-            ...left.filter((l) => partOf(l.id) === s).flatMap((l) => [`Not put in, from ${l.id}: ${l.why}`, l.text, ""]),
-          ]),
+          ...(unfinished(ctx) ? ["The last attempt at this stopped partway. Look at `git diff` first, keep what is right, and finish the rest.", ""] : []),
+          work(),
+          ...(workFrom(ctx) === "place" ? [] : ["", `Every brief and every edit that did not fit is in ${briefFile(ctx)}. Read it first if you do not remember it.`]),
         ].join("\n");
       },
       expectedOutput: '{ "summary": "what works now", "keys": ["new key: what it does"], "gaps": ["what is missing and why"] }',
@@ -907,6 +935,10 @@ export default defineWorkflow({
         if (!gitOk(["status", "--porcelain", "--", "crates"])) fail("there are no changes under crates/");
         return { summary: o.summary, keys: strings(o.keys), gaps: strings(o.gaps) };
       },
+    }),
+
+    retry_integrate: compute({
+      run: (ctx) => ({ route: runsSince(ctx, "retry_integrate", "compile", "gate") ? "gate" : "integrate" }),
     }),
 
     compile: action({
@@ -947,7 +979,7 @@ export default defineWorkflow({
     review: agent({
       agent: "claude",
       model: OPUS_MODEL,
-      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(rex:*)"],
+      allowedTools: ["Read", "Grep", "Glob", "Bash(rg:*)", "Bash(ls:*)", "Bash(gortex:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(pbpaste)", "Bash(pbcopy:*)", "Bash(rex:*)"],
       timeoutMs: 2 * 60 * 60_000,
       prompt: (ctx) =>
         [
@@ -973,7 +1005,7 @@ export default defineWorkflow({
           "",
           "# Everything that was asked for",
           ...SLICES.flatMap((s) => [`## ${s.title}`, ...s.done.map((d) => `- ${d}`), ""]),
-          "- Send real messages while they work: between a Claude and a Pi agent in one Grok, both ways, to an agent in a second Grok window, and to a subagent, in `grok-pi` and `fork`. In `claude`, a subagent cannot be messaged: check that its screen says so and names the key for the other agents. A plain `claude` in a terminal can only be read: check that it is listed and says so.",
+          "- Send real messages while they work: between a Claude and a Pi agent in one Grok, both ways, to an agent in a second Grok window, and to a subagent, in `grok-pi` and `fork`. The goal is what native Grok does: open a running subagent and message it directly. Where that is not possible, agents message each other another way. Try both in `claude` too. A plain `claude` in a terminal can only be read: check that it is listed and says so.",
           "",
           "# What the integrator says, which is not evidence",
           JSON.stringify(ctx.outputs.integrate ?? "It left no report.", null, 1),
@@ -1029,7 +1061,7 @@ export default defineWorkflow({
         const list = (title: string, items: string[]) =>
           items.length ? [{ kind: "section" as const, title }, { kind: "bullets" as const, items: items.map((i) => i.slice(0, 400)) }] : [];
         const text = (c: CoreCheck) => `${isOut(ctx, c.id) ? "Taken out: " : ""}${core.find((x) => x.id === c.id)?.text} ${c.evidence}`;
-        const advice = buildError ? "It does not compile." : seen ? seen.standing : "The reviewer did not finish, so nobody fresh has used this build.";
+        const advice = unfinished(ctx) ? "The integrator stopped twice. The code is unfinished and has not been built since, so it cannot land yet: choose one more pass, or stop." : buildError ? "It does not compile." : seen ? seen.standing : "The reviewer did not finish, so nobody fresh has used this build.";
         return {
           title: "Round 3 stopped short: land it anyway?",
           subject: { review: seen ?? null, buildError },
@@ -1079,6 +1111,7 @@ export default defineWorkflow({
       statusDetail: "Commit and push main",
       timeoutMs: 30 * 60_000,
       run: async (ctx) => {
+        if (unfinished(ctx)) return { route: "gate", why: "the integrator did not finish, so there is nothing to land" };
         const approved = candidateOf(ctx);
         const changed = approved ? changedSince(approved) : "it does not compile yet";
         // Landing never starts a build unless a person asked for it.
@@ -1137,8 +1170,8 @@ export default defineWorkflow({
     { from: "opus", switch: { on: "$result.outcome", cases: { ok: "keep", failed: "next_opus", timed_out: "next_opus" } } },
     { from: "keep", to: "next_opus" },
     { from: "place", to: "integrate" },
-    // An integrator that fails or runs out of time does not end the run: what is there still gets compiled and reviewed.
-    { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "compile", failed: "compile", timed_out: "compile" } } },
+    { from: "integrate", switch: { on: "$result.outcome", cases: { ok: "compile", failed: "retry_integrate", timed_out: "retry_integrate" } } },
+    { from: "retry_integrate", switch: { on: "$.route", cases: { integrate: "integrate", gate: "gate" } } },
     { from: "compile", switch: { on: "$.route", cases: { integrate: "integrate", build_and_fuzz: "build_and_fuzz", gate: "gate" } } },
     { from: "build_and_fuzz", switch: { on: "$.route", cases: { integrate: "integrate", review: "review", land: "land", gate: "gate" } } },
     { from: "review", switch: { on: "$result.outcome", cases: { ok: "decide", failed: "gate", timed_out: "gate" } } },

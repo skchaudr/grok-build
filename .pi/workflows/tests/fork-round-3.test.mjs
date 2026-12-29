@@ -127,6 +127,30 @@ for (const id of ids) {
   const prompt = nodes.integrate.prompt(ctx(["place"], { place: placed }));
   assert.match(prompt, /Not put in, from hub: cut off/);
   assert.match(prompt, /register it/);
+
+  // An integrator that crashes or runs out of time starts again with everything, and never goes to compile.
+  const route = definition.edges.find((e) => e.from === "integrate").switch.cases;
+  assert.deepEqual(route, { ok: "compile", failed: "retry_integrate", timed_out: "retry_integrate" });
+  const afterStop = (...steps) => nodes.retry_integrate.run(ctx(steps)).route;
+  const stopped = ["place", "integrate", "retry_integrate", "integrate"];
+  assert.equal(afterStop("place", "integrate"), "integrate");
+  assert.equal(afterStop(...stopped), "gate");
+  assert.equal(afterStop("place", "integrate", "retry_integrate", "integrate", "compile", "integrate"), "integrate");
+  for (const steps of [stopped.slice(0, 3), [...stopped, "retry_integrate", "gate"]]) {
+    const again = nodes.integrate.prompt(ctx(steps, { place: placed }));
+    assert.match(again, /stopped partway/);
+    assert.match(again, /register it/);
+  }
+  const land = await nodes.land.run(ctx([...stopped, "retry_integrate", "gate"], { place: placed }));
+  assert.equal(land.route, "gate");
+  const asked = nodes.gate.humanDecision.request(ctx([...stopped, "retry_integrate"], { place: placed }));
+  assert.match(asked.presentation.summary, /stopped twice/);
+  const repair = nodes.integrate.prompt(ctx(["place", "integrate", "compile", "integrate", "retry_integrate"], { place: placed, compile: { buildError: "error: here" } }));
+  assert.match(repair, /error: here/);
+  assert.match(repair, /stopped partway/);
+  const brief = /is in (\S+integrator-brief\.md)/.exec(repair)[1];
+  assert.match(fs.readFileSync(brief, "utf8"), /register it/);
+  assert.ok(nodes.review.allowedTools.includes("Bash(pbcopy:*)"));
 });
 
 test("one build when core works, a second only for a broken core feature, a third only through a person", async () => {
