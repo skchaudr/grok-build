@@ -63,55 +63,59 @@ pub(super) fn status_word(item: &Item) -> &'static str {
     }
 }
 
-/// The right end of a line that has no Status column: the age, unless the state says more.
-pub(super) fn short_status(item: &Item) -> String {
-    match item.state {
-        RowState::NeedsInput => "needs you".to_owned(),
-        _ if item.background => format!("bg {}", item.age),
-        _ => item.age.clone(),
+/// Second line of a 2-row session card: `Ready · 7m`, `Working · now`, `Inactive · 3h`.
+pub(super) fn subtitle(item: &Item) -> String {
+    let word = status_word(item);
+    if item.age.is_empty() {
+        word.to_owned()
+    } else {
+        format!("{word} · {}", item.age)
     }
 }
 
-/// ` Needs you 0  Working 2  Ready 5  Inactive 40`, as far as it fits.
+/// Compact top counts (`All 15  Needs you 0  Working 2`) with right padding so text never touches the divider.
 pub(super) fn draw_counts(buf: &mut Buffer, row: Rect, theme: &Theme, items: &[Item]) {
     let count =
         |wanted: fn(RowState) -> bool| items.iter().filter(|item| wanted(item.state)).count();
-    let counts = [
-        (
-            "Needs you",
-            count(|state| state == RowState::NeedsInput),
-            theme.warning,
-        ),
-        (
-            "Working",
-            count(|state| state == RowState::Working),
-            theme.accent_running,
-        ),
-        (
-            "Ready",
-            count(|state| matches!(state, RowState::Idle | RowState::Completed)),
-            theme.text_primary,
-        ),
-        (
-            "Inactive",
-            count(|state| state == RowState::Inactive),
-            theme.text_secondary,
-        ),
-    ];
+    let total = items.len();
+    let needs = count(|state| state == RowState::NeedsInput);
+    let working = count(|state| state == RowState::Working);
+
+    let max_x = row.right().saturating_sub(1);
     let mut x = row.x + 1;
-    for (label, count, color) in counts {
-        let number = count.to_string();
+
+    let all_label = format!(" All {total} ");
+    let all_w = all_label.width() as u16;
+    if x + all_w <= max_x {
+        buf.set_string(
+            x,
+            row.y,
+            &all_label,
+            Style::new()
+                .fg(theme.text_primary)
+                .bg(theme.bg_highlight)
+                .add_modifier(Modifier::BOLD),
+        );
+        x += all_w + 2;
+    }
+
+    let mut pairs: Vec<(&str, usize, ratatui::style::Color)> = vec![("Needs you", needs, theme.warning)];
+    if working > 0 {
+        pairs.push(("Working", working, theme.accent_running));
+    }
+    for (label, value, color) in pairs {
+        let number = value.to_string();
         let width = (label.width() + 1 + number.width()) as u16;
-        if x + width > row.right() {
+        if x + width > max_x {
             break;
         }
         buf.set_string(x, row.y, label, theme.dim());
-        let mut style = theme.dim();
-        if count > 0 {
-            style = Style::new().fg(color).add_modifier(Modifier::BOLD);
-        }
+        let style = if value > 0 {
+            Style::new().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            theme.dim()
+        };
         buf.set_string(x + label.width() as u16 + 1, row.y, &number, style);
-        // Beside the chat there is room for one column between counts only.
-        x += width + if row.width < MIN_TABLE { 1 } else { 2 };
+        x += width + 2;
     }
 }

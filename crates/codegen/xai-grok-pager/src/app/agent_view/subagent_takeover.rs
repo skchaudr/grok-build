@@ -103,21 +103,22 @@ impl AgentView {
     /// caller keeps its routing, on a group header, an unlinked row, or a child this view does not own (a row
     /// replayed inside a child transcript).
     pub(crate) fn try_open_child_from_selected_row(&mut self) -> bool {
-        if self.scrollback.is_selected_group_header() {
-            return false;
-        }
-        let Some(child_sid) = self
-            .scrollback
-            .selected()
-            .and_then(|idx| self.scrollback.entry(idx))
-            .and_then(|entry| entry.block.child_session_id())
-            .filter(|child_sid| self.subagent_views.contains_key(*child_sid))
-            .map(str::to_owned)
-        else {
+        let Some(child_sid) = self.selected_child_session().map(str::to_owned) else {
             return false;
         };
         self.open_subagent_fullscreen(child_sid);
         true
+    }
+    /// The child that Enter on the selected row opens.
+    pub(super) fn selected_child_session(&self) -> Option<&str> {
+        if self.scrollback.is_selected_group_header() {
+            return None;
+        }
+        self.scrollback
+            .selected()
+            .and_then(|idx| self.scrollback.entry(idx))
+            .and_then(|entry| entry.block.child_session_id())
+            .filter(|child_sid| self.subagent_views.contains_key(*child_sid))
     }
     /// Where the chat on screen, this one or its open subagent's, drew its key hints last.
     pub(crate) fn footer_area(&self) -> Rect {
@@ -427,12 +428,18 @@ impl AgentView {
             .subagent_views
             .get(&child_sid)
             .is_some_and(|c| c.line_selection_active());
-        if child_in_scrollback
+        // Esc on an empty message box also goes back.
+        let child_box_empty = self
+            .subagent_views
+            .get(&child_sid)
+            .is_some_and(|c| c.child_composer_owns_keys() && c.prompt.text().is_empty());
+        if (child_in_scrollback
             && key.is_some_and(|key| {
                 key.modifiers.is_empty()
                     && ((key.code == KeyCode::Esc && !child_has_lines)
                         || key.code == KeyCode::Char('q'))
-            })
+            }))
+            || (child_box_empty && key.is_some_and(|key| key!(Esc).matches(key)))
         {
             self.close_subagent_fullscreen();
             return Some(InputOutcome::Changed);

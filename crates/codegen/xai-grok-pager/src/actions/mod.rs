@@ -474,6 +474,25 @@ impl ActionRegistry {
     }
 }
 
+/// Chat actions whose letters work with Vim mode off too, while the keyboard is in the chat.
+pub(crate) fn chat_letter_without_vim(id: ActionId) -> bool {
+    matches!(
+        id,
+        ActionId::SelectNext
+            | ActionId::SelectPrev
+            | ActionId::NextResponse
+            | ActionId::PrevResponse
+            | ActionId::GotoTop
+            | ActionId::GotoBottom
+            | ActionId::Collapse
+            | ActionId::Expand
+            | ActionId::ToggleFold
+            | ActionId::ToggleExpandAll
+            | ActionId::CopyBlockContent
+            | ActionId::CopyBlockMeta
+    )
+}
+
 /// Emit [`xai_grok_telemetry::events::ShortcutUsed`] for an allowlisted binding. See that event's docs for the
 /// product contract (intent-only allowlist). Call only on the commit path that handles the allowlisted id, not
 /// peeks.

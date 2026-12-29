@@ -228,10 +228,24 @@ while the scrollback is focused.\n\
 Type a query, then use n and N (or the arrow keys) to step through matches. \
 Press Enter to jump to a match and Esc to dismiss.";
 
-/// Label, description and long help of the keys that mean something else while the chat is navigated line by line.
+/// Label, description and long help of the keys that the chat gives another meaning than their action's: `v` always,
+/// the others while it is navigated line by line.
 fn line_mode_row(
     id: ActionId,
+    lines: bool,
 ) -> Option<(&'static str, &'static str, Option<&'static str>)> {
+    if id == ActionId::OpenInEditor {
+        return Some((
+            "copy mode",
+            "Copy mode: pick exact text",
+            Some(
+                "Puts a cursor on one line of the chat, with nothing selected.\nh j k l, the arrows and w b e 0 ^ $ move through the text. v selects characters, V whole lines, o swaps the ends.\nEnter quotes the selection, or the cursor's line, into your prompt; Tab comes back to the same line.\ny copies, Y copies whole lines, Esc clears the selection and then leaves copy mode.",
+            ),
+        ));
+    }
+    if !lines {
+        return None;
+    }
     Some(match id {
         ActionId::SelectNext => ("next line", "Next line", None),
         ActionId::SelectPrev => ("prev line", "Previous line", None),
@@ -247,13 +261,6 @@ fn line_mode_row(
             "Copy whole lines",
             Some(
                 "Copies every selected line in full, or the cursor's line when nothing is selected.\nTo copy a tool call's command or path with this key, set Transcript navigation to Blocks in settings.",
-            ),
-        ),
-        ActionId::OpenInEditor => (
-            "select",
-            "Select lines",
-            Some(
-                "Starts selecting at the cursor's line; press again to stop.\nMove to grow the selection, o swaps its ends, y copies it, Enter copies it and goes to the latest message, Esc clears it.\nTo open files in your editor with this key, set Transcript navigation to Blocks in settings.",
             ),
         ),
         _ => return None,
@@ -330,7 +337,7 @@ pub fn build_entries_with_extension_shortcuts(
                 continue;
             }
             let mut item = def.hint();
-            let line_row = if lines { line_mode_row(def.id) } else { None };
+            let line_row = line_mode_row(def.id, lines);
             if let Some((label, description, _)) = line_row {
                 item.label = label.into();
                 item.description = Some(description.into());
@@ -345,11 +352,24 @@ pub fn build_entries_with_extension_shortcuts(
                     .retain(|k| seen_displays.insert(k.display_pretty()));
                 item.custom_display = None;
             }
+            // Enter replies in a chat; it opens the viewer only where there is no prompt to reply in
+            if def.id == ActionId::OpenBlockViewer {
+                item.keys.retain(|k| *k != crate::key!(Enter));
+            }
+            // Handled before the registry, because it is Esc while something is open
+            if def.id == ActionId::DashboardOverlayPrev {
+                item.keys.push(crate::key!('[', CONTROL));
+                item.custom_display = None;
+            }
             // In non-vim mode, suppress bare-letter / Shift+letter keys from any scrollback-context binding
             // If the row has at least one non-vim key left (e.g. an arrow alt), show only those; they still work, so don't dim.
             // If every key was a vim key, hide the row entirely (the binding is genuinely inert when vim mode is off)
-            // The line cursor's own letters work without vim mode, so their rows stay whole
-            if !vim_mode && def.context == When::ScrollbackFocused && line_row.is_none() {
+            // The letters that work in the chat without vim mode keep their rows whole
+            if !vim_mode
+                && def.context == When::ScrollbackFocused
+                && line_row.is_none()
+                && !crate::actions::chat_letter_without_vim(def.id)
+            {
                 let has_non_vim = item.keys.iter().any(|k| !k.is_letter_or_shift_letter());
                 if has_non_vim {
                     item.keys.retain(|k| !k.is_letter_or_shift_letter());
@@ -360,7 +380,13 @@ pub fn build_entries_with_extension_shortcuts(
                     continue;
                 }
             }
-            let dimmed = !active_contexts.contains(&def.context);
+            // The switch keys work in every chat, not only in one opened from the dashboard
+            let in_any_chat = matches!(
+                def.id,
+                ActionId::DashboardOverlayPrev | ActionId::DashboardOverlayNext
+            ) && (active_contexts.contains(&When::PromptFocused)
+                || active_contexts.contains(&When::ScrollbackFocused));
+            let dimmed = !in_any_chat && !active_contexts.contains(&def.context);
             // Strip overlay-claimed keys from lit rows of other contexts (the overlay intercept shadows them)
             // Dimmed rows already say "not applicable here", so they keep their keys for discoverability
             if !dimmed
@@ -402,16 +428,41 @@ pub fn build_entries_with_extension_shortcuts(
                 }
             }
         }
-        // Line cursor keys handled inline in the chat, with no ActionDef of their own
-        if lines && cat == Category::ConversationNav {
+        // Chat keys handled inline in `app/agent_view/line_mode.rs`, with no ActionDef of their own
+        if cat == Category::ConversationNav || cat == Category::ConversationAction {
+            use crate::key;
             let dimmed = !active_contexts.contains(&When::ScrollbackFocused);
-            for (keys, label, description) in [
-                ([crate::key!(Up, SHIFT), crate::key!(Down, SHIFT)], "select", "Select line by line"),
-                ([crate::key!(Home), crate::key!(End)], "top/btm", "First or last line"),
-            ] {
-                let [first, second] = keys;
+            let mut rows: Vec<(Vec<KeyShortcut>, &'static str, &'static str)> = Vec::new();
+            if cat == Category::ConversationNav {
+                rows.extend([
+                    (vec![key!('{'), key!('}')], "block", "Previous or next message or tool call"),
+                    (
+                        ['h', 'j', 'k', 'l', 'w', 'b', 'e', '0', '^', '$']
+                            .map(|c| KeyShortcut::new(KeyCode::Char(c), KeyModifiers::NONE))
+                            .to_vec(),
+                        "move",
+                        "In copy mode: move through the text",
+                    ),
+                    (vec![key!(Up, SHIFT), key!(Down, SHIFT)], "select", "Select line by line"),
+                ]);
+                if lines {
+                    rows.push((vec![key!(Home), key!(End)], "top/btm", "First or last line"));
+                }
+            } else {
+                rows.extend([
+                    (vec![key!(Enter)], "reply", "Quote the message, line or selection into the prompt"),
+                    (vec![key!('V')], "select lines", "Select whole lines"),
+                    (vec![key!('o')], "other end", "In copy mode: move the other end of the selection"),
+                    (vec![key!('y'), key!('Y')], "copy", "In copy mode: copy the selection, or whole lines"),
+                    (vec![key!(Esc)], "clear", "In copy mode: clear the selection, then leave"),
+                    (vec![key!('o', CONTROL)], "open all tools", "Open or fold every tool call"),
+                ]);
+            }
+            for (keys, label, description) in rows {
+                let mut keys = keys.into_iter();
+                let Some(first) = keys.next() else { continue };
                 let mut item = HintItem::new(first, label);
-                item.keys.push(second);
+                item.keys.extend(keys);
                 item.description = Some(description.into());
                 entries.push(ShortcutsHelpEntry::Hint {
                     item,

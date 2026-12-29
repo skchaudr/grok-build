@@ -98,10 +98,19 @@ impl ScrollbackState {
         self.selection_box.take()
     }
 
-    /// Select next selectable entry (j key).
+    /// Move down one step (j key): read on in the selected entry while its end is off screen, then select the next one.
+    pub fn select_next(&mut self) {
+        self.glide_through(|s| {
+            if !s.read_on(NavDirection::Down) {
+                s.select_next_entry();
+            }
+        });
+    }
+
+    /// Select next selectable entry.
     /// Skips entries where block.is_selectable() returns false.
     /// If already at the last entry, overscroll turns on follow (like list_pane's one-past).
-    pub fn select_next(&mut self) {
+    fn select_next_entry(&mut self) {
         let range = self.visible_entry_range();
         if range.is_empty() {
             return;
@@ -138,9 +147,18 @@ impl ScrollbackState {
         }
     }
 
-    /// Select previous selectable entry (k key).
-    /// Skips entries where block.is_selectable() returns false.
+    /// Move up one step (k key): read back in the selected entry while its start is off screen, then select the previous one.
     pub fn select_prev(&mut self) {
+        self.glide_through(|s| {
+            if !s.read_on(NavDirection::Up) {
+                s.select_prev_entry();
+            }
+        });
+    }
+
+    /// Select previous selectable entry.
+    /// Skips entries where block.is_selectable() returns false.
+    fn select_prev_entry(&mut self) {
         let range = self.visible_entry_range();
         if range.is_empty() {
             return;

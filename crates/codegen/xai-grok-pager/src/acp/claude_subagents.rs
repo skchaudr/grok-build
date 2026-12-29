@@ -35,10 +35,15 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
 const CONTROL_TOOLS: &[&str] = &["Agent", "Task"];
+/// Marks a `user_message_chunk` as a message from another agent, never the echo of the user's own prompt.
+pub(super) const AGENT_MESSAGE_META: &str = "x.ai/agentMessage";
 
 #[derive(Debug)]
 struct Child {
     parent_session_id: String,
+    title: String,
+    /// The text of its newest message, as far as it has arrived.
+    said: String,
     tool_calls: u32,
     turns: u32,
     tools_used: Vec<String>,
@@ -69,6 +74,8 @@ pub(crate) struct ClaudeSubagentBridge {
     async_tasks: bool,
     /// Saved chats being played back, by the id of the `session/load` that asked for each.
     loading: HashMap<String, String>,
+    /// The first message to each child, which is its assignment: child session id to message id.
+    assignments: HashMap<String, String>,
 }
 
 impl ClaudeSubagentBridge {
@@ -119,6 +126,7 @@ impl ClaudeSubagentBridge {
         match kind {
             "subagent_spawned" => self.spawned(&session_id, &update),
             "subagent_state_update" => self.state_update(&session_id, &update),
+            "session_message" => self.session_message(&session_id, &update),
             "tool_call" | "tool_call_update"
                 if is_control_tool(&update) && !self.is_child(&session_id) =>
             {
@@ -134,6 +142,7 @@ impl ClaudeSubagentBridge {
             "tool_call" | "tool_call_update" | "agent_message_chunk"
                 if self.is_child(&session_id) =>
             {
+                self.note_child_text(&session_id, kind, &update);
                 let mut lines = vec![line.to_owned()];
                 if let Some(progress) = self.note_child_activity(&session_id, kind, &update) {
                     lines.push(progress);
@@ -311,6 +320,103 @@ impl ClaudeSubagentBridge {
         self.children.contains_key(session_id)
     }
 
+    /// Keep the newest message of a child, to tell whether its report says anything else.
+    fn note_child_text(&mut self, session_id: &str, kind: &str, update: &Value) {
+        let Some(child) = self.children.get_mut(session_id) else {
+            return;
+        };
+        match kind {
+            "tool_call" => child.said.clear(),
+            "agent_message_chunk" => {
+                if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
+                    child.said.push_str(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A message between Claude's own agents, reported once to each side. ACP has no such update, so each side
+    /// gets one the pager draws: the sender a sent message, the recipient a prompt that names the sender.
+    fn session_message(&mut self, session_id: &str, update: &Value) -> Vec<String> {
+        let (Some(message_id), Some(sender), Some(recipient)) = (
+            non_empty(update.get("messageId")),
+            non_empty(update.get("senderSessionId")),
+            non_empty(update.get("recipientSessionId")),
+        ) else {
+            return Vec::new();
+        };
+        let text = message_text(update);
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let is_sender = session_id == sender;
+        // The recipient's copy has an id of its own, which the sender's side names too.
+        let received_id = if is_sender {
+            match non_empty(update.get("recipientMessageId")) {
+                Some(id) => id,
+                None => return Vec::new(),
+            }
+        } else if session_id == recipient {
+            message_id
+        } else {
+            return Vec::new();
+        };
+        let is_report = self
+            .children
+            .get(sender)
+            .is_some_and(|child| child.parent_session_id == recipient);
+        let is_assignment = !is_report
+            && self
+                .assignments
+                .entry(recipient.to_owned())
+                .or_insert_with(|| received_id.to_owned())
+                == received_id;
+
+        if is_sender {
+            if is_assignment {
+                return Vec::new();
+            }
+            let sent = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("message-{message_id}"),
+                "title": "send_subagent_message",
+                "status": "completed",
+                "rawInput": { "subagent_id": recipient, "text": text },
+            });
+            return vec![session_update(session_id, sent)];
+        }
+        let received = if is_assignment {
+            text
+        } else {
+            let from_parent = self
+                .children
+                .get(recipient)
+                .is_some_and(|child| child.parent_session_id == sender);
+            let child = self.children.get(sender);
+            let name = match child {
+                _ if from_parent => "The main agent",
+                Some(child) => child.title.as_str(),
+                None => "Another agent",
+            };
+            let repeats =
+                is_report && child.is_some_and(|child| child.said.trim().ends_with(text.trim()));
+            if repeats {
+                format!("{name} sent its report, which is in its own chat.")
+            } else {
+                format!("{name} sent a message:\n\n{text}")
+            }
+        };
+        let mut chunk = json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": received },
+        });
+        if !is_assignment {
+            chunk["_meta"] = json!({ AGENT_MESSAGE_META: true });
+        }
+        vec![session_update(session_id, chunk)]
+    }
+
     fn spawned(&mut self, parent_session_id: &str, update: &Value) -> Vec<String> {
         let Some(child_id) = update.get("subagentSessionId").and_then(Value::as_str) else {
             return Vec::new();
@@ -323,6 +429,8 @@ impl ClaudeSubagentBridge {
             child_id.to_owned(),
             Child {
                 parent_session_id: parent_session_id.to_owned(),
+                title: name.unwrap_or(&description).to_owned(),
+                said: String::new(),
                 tool_calls: 0,
                 turns: 0,
                 tools_used: Vec::new(),
@@ -500,6 +608,33 @@ fn ext_session_update(session_id: &str, update: Value) -> String {
         }
     })
     .to_string()
+}
+
+fn session_update(session_id: &str, update: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": update,
+        }
+    })
+    .to_string()
+}
+
+/// The text blocks of a `session_message`.
+fn message_text(update: &Value) -> String {
+    update
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 fn non_empty(value: Option<&Value>) -> Option<&str> {

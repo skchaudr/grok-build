@@ -291,10 +291,17 @@ impl RunViewState {
 
     /// The selected step's node when it is an agent step running now: what `m` messages.
     pub fn running_agent_node(&self) -> Option<String> {
-        let id = match self.detail_target() {
-            DetailTarget::Node(id) => id,
-            DetailTarget::Step(idx) => self.run.steps.get(idx)?.node_id.clone(),
-            DetailTarget::Run => self.run.summary.current_node.clone()?,
+        self.running_agent_node_result().ok()
+    }
+
+    /// The selected step's node when it is an agent step running now, or why it cannot be messaged.
+    pub fn running_agent_node_result(&self) -> Result<String, &'static str> {
+        let Some(id) = (match self.detail_target() {
+            DetailTarget::Node(id) => Some(id),
+            DetailTarget::Step(idx) => self.run.steps.get(idx).map(|step| step.node_id.clone()),
+            DetailTarget::Run => self.run.summary.current_node.clone(),
+        }) else {
+            return Err("the step is not running any more");
         };
         let is_agent = self
             .run
@@ -303,7 +310,13 @@ impl RunViewState {
             .iter()
             .find(|node| node.id == id)
             .is_some_and(|node| node.kind == NodeKind::Acp);
-        (is_agent && self.run.node_state(&id) == NodeState::Running).then_some(id)
+        if !is_agent {
+            return Err("it is not an agent step");
+        }
+        if self.run.node_state(&id) != NodeState::Running {
+            return Err("the step is not running any more");
+        }
+        Ok(id)
     }
 
     /// The selected step started agents of its own.
@@ -535,19 +548,18 @@ impl RunViewState {
             ];
         }
         let mut items = vec![
+            MenuItem::section("Step"),
             MenuItem::action("Open this step", KeyCode::Enter),
             MenuItem::action("Live text, full screen", ch('M')),
-            // `z`, not `m`: on a running agent step `m` messages it.
-            MenuItem::action("Graph, full screen", ch('z')),
-            MenuItem::toggle("Heartbeat events", ch('n'), self.show_noise),
-        ];
-        // `.`, `!` and F5 only move the cursor, so they are keys and not menu rows.
-        items.extend([
             MenuItem::action("Replay this step", ch('r')),
             MenuItem::action("Copy this step's output", ch('y')),
             MenuItem::action("Fold this step", ch(' ')),
             MenuItem::action("Fold every step", ch('E')),
-        ]);
+            MenuItem::section("View"),
+            // `z`, not `m`: on a running agent step `m` messages it.
+            MenuItem::action("Graph, full screen", ch('z')),
+            MenuItem::toggle("Heartbeat events", ch('n'), self.show_noise),
+        ];
         items
     }
 
@@ -571,6 +583,9 @@ impl RunViewState {
             "Enter step"
         };
         let mut out = vec![enter, "r replay"];
+        if self.running_agent_node().is_some() {
+            out.push("m message");
+        }
         // While a question waits the number keys answer it; the popup still switches panels.
         if self.gate_takes_digits() {
             out.push("1-9 gate");

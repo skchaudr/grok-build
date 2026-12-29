@@ -54,6 +54,10 @@ pub(in crate::app::dispatch) fn dispatch_load_session(
             });
         return vec![];
     }
+    // A session that runs in another window is shown from there, never loaded into this process too.
+    if app.is_peer(&session_id) {
+        return app.open_peer(&session_id);
+    }
     dispatch_load_session_ungated(app, session_id, session_cwd, chat_kind)
 }
 /// Clear `session_id` from any existing agent that already owns the given session, then return a freshly constructed [`acp::SessionId`].

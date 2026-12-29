@@ -26,13 +26,21 @@ impl Folders {
 }
 
 impl SessionSidebar {
-    /// The lines under `+ New Agent`: each project's header, its shown sessions, and the line for the rest.
+    /// The visual lines under `+ New Agent`: spacer, each project's header with count, 2-line session cards, and the line for the rest.
     pub(super) fn lines(&self) -> Vec<Line> {
-        let mut lines = Vec::with_capacity(self.items.len().min(200) * 2);
+        let mut lines = Vec::with_capacity(self.items.len().min(200) * 3);
         let mut start = 0;
+        let mut first_group = true;
         for run in self.items.chunk_by(|a, b| a.project == b.project) {
             let Some(first) = run.first() else { continue };
-            lines.push(Line::Header(start));
+            if !first_group {
+                lines.push(Line::Spacer);
+            }
+            first_group = false;
+            lines.push(Line::Header {
+                at: start,
+                count: run.len(),
+            });
             let unfolded = self.folders.unfolded.contains(&first.project);
             let shown: Vec<usize> = run
                 .iter()
@@ -41,11 +49,21 @@ impl SessionSidebar {
                 .map(|(at, _)| start + at)
                 .collect();
             let hidden = run.len() - shown.len();
+            let push_card = |lines: &mut Vec<Line>, idx: usize| {
+                lines.push(Line::RowTop(idx));
+                if !self.alone {
+                    lines.push(Line::RowSub(idx));
+                }
+            };
             // One session takes no more room than the line that would stand for it.
             if hidden <= 1 {
-                lines.extend((start..start + run.len()).map(Line::Row));
+                for idx in start..start + run.len() {
+                    push_card(&mut lines, idx);
+                }
             } else {
-                lines.extend(shown.into_iter().map(Line::Row));
+                for idx in shown {
+                    push_card(&mut lines, idx);
+                }
                 lines.push(Line::More { at: start, hidden });
             }
             if unfolded && run.len() > NEWEST + 1 {
@@ -76,7 +94,7 @@ impl SessionSidebar {
             return;
         }
         for line in lines {
-            if let Line::Row(i) = line
+            if let Line::RowTop(i) = line
                 && let Some(item) = self.items.get(*i)
                 && !self.folders.holds(item)
             {
@@ -90,7 +108,7 @@ impl SessionSidebar {
     pub(super) fn is_cursor_line(&self, line: &Line) -> bool {
         let item = |i: &usize| self.items.get(*i);
         match (&self.cursor, line) {
-            (Cursor::Row { id, session }, Line::Row(i)) => {
+            (Cursor::Row { id, session }, Line::RowTop(i) | Line::RowSub(i)) => {
                 item(i).is_some_and(|item| item.is_same(id, session.as_deref()))
             }
             (Cursor::More { project }, Line::More { at, .. }) => {
@@ -101,7 +119,7 @@ impl SessionSidebar {
     }
 
     pub(super) fn is_open_line(&self, line: &Line, open: Option<AgentId>) -> bool {
-        matches!((line, open), (Line::Row(i), Some(open))
+        matches!((line, open), (Line::RowTop(i) | Line::RowSub(i), Some(open))
             if self.items.get(*i).is_some_and(|item| item.id == DashboardRowId::TopLevel(open)))
     }
 
@@ -132,6 +150,15 @@ impl SessionSidebar {
             return false;
         };
         let unfold = !self.folders.unfolded.contains(project);
+        self.unfold(unfold)
+    }
+
+    /// Toggle showing all sessions vs only the newest for the project under the cursor.
+    pub(crate) fn toggle_project_fold(&mut self) -> bool {
+        let Some((project, _)) = self.cursor_project() else {
+            return false;
+        };
+        let unfold = !self.folders.unfolded.contains(&project);
         self.unfold(unfold)
     }
 

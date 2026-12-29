@@ -51,7 +51,7 @@ impl AppView {
 }
 
 impl AgentView {
-    /// A saved session no list knew: its last message says when it changed.
+    /// A saved session no list knew: its last timed message says when it changed.
     pub(super) fn note_replayed_change(&mut self) {
         if self.saved_change_at.is_some() || self.session.forked_from.is_some() {
             return;
@@ -59,13 +59,13 @@ impl AgentView {
         self.saved_change_at = (0..self.scrollback.len())
             .rev()
             .filter_map(|index| self.scrollback.entry(index))
-            .find(|entry| {
+            .filter(|entry| {
                 matches!(
                     entry.block,
                     RenderBlock::UserPrompt(_) | RenderBlock::AgentMessage(_)
                 )
             })
-            .and_then(|entry| entry.created_at)
+            .find_map(|entry| entry.created_at)
             .map(SystemTime::from);
     }
 

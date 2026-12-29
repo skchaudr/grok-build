@@ -176,6 +176,8 @@ pub struct AcpxModalState {
     step_message: Option<StepMessageBar>,
     /// The `step.message` request on the wire: (requestId, step), polled for the server's answer.
     step_message_sent: Option<(String, String)>,
+    /// The last send/delivery result for the transcript status line, shown for 8 seconds.
+    step_message_note: Option<(String, std::time::Instant)>,
 }
 
 /// The one-row prompt bar of `m`: the run and step it talks to, and the text typed so far.
@@ -257,6 +259,7 @@ impl AcpxModalState {
             run_sessions: HashMap::new(),
             step_message: None,
             step_message_sent: None,
+            step_message_note: None,
         };
         state.rescan_runs();
         state.rescan_sessions();
@@ -574,25 +577,21 @@ impl AcpxModalState {
                     // The text view has gg for its top, so `g` is not a menu there.
                     return None;
                 }
-                let mut items = rv.menu_items();
-                if self.step_message_target().is_some() {
-                    items.insert(0, MenuItem::action("Message the running agent", ch('m')));
+                let mut items = Vec::new();
+                let has_gate = self.open_run_decision_gate().is_some();
+                let can_msg = self.step_message_target().is_ok();
+                if has_gate || can_msg {
+                    items.push(MenuItem::section("Action needed"));
+                    if has_gate {
+                        items.push(MenuItem::action("Decide gate", ch('d')));
+                    }
+                    if can_msg {
+                        items.push(MenuItem::action("Message the running agent", ch('m')));
+                    }
                 }
-                if self.open_run_decision_gate().is_some() {
-                    items.insert(0, MenuItem::action("Answer the question", ch('d')));
-                }
+                items.extend(rv.menu_items());
                 if !rv.graph_zoomed() {
                     items.push(MenuItem::action("Panels and theme", ch('c')));
-                    // While a question waits, the number keys answer it.
-                    if !rv.gate_takes_digits() {
-                        for (index, spec) in RUN_PANELS.iter().enumerate() {
-                            items.push(MenuItem::toggle(
-                                spec.label,
-                                ch(spec.key),
-                                self.panels.is_on(index),
-                            ));
-                        }
-                    }
                     if self.in_hub {
                         items.push(MenuItem::action("Ask an agent about it", ch('a')));
                     }
@@ -1112,23 +1111,52 @@ impl AcpxModalState {
         true
     }
 
-    /// The run and step `m` would message: a live workflow-server run whose selected step is an
-    /// agent step running now. None for acpx's own runs, which take no messages.
-    fn step_message_target(&self) -> Option<(String, String)> {
-        let rv = self.run_view.as_ref()?;
-        if self.mode != Mode::Run || rv.captures_keys() || rv.graph_zoomed() {
-            return None;
-        }
+    /// The run and step `m` would message, or why this step cannot take a message.
+    fn step_message_target(&self) -> Result<(String, String), &'static str> {
+        let Some(rv) = self.run_view.as_ref() else {
+            return Err("the step is not running any more");
+        };
         let run = rv.run();
         if !run.summary.status.is_live() {
-            return None;
+            return Err("the step is not running any more");
         }
-        let node_id = rv.running_agent_node()?;
-        let m = runtime::mirror()?;
+        let node_id = rv.running_agent_node_result()?;
+        let Some(m) = runtime::mirror() else {
+            return Err("the run was not started through the workflow server");
+        };
         if !mirror::is_mirror_dir(m.root(), &run.summary.dir) {
-            return None;
+            return Err("the run was not started through the workflow server");
         }
-        Some((mirror::run_id_of_folder(&run.summary.dir)?, node_id))
+        let Some(run_id) = mirror::run_id_of_folder(&run.summary.dir) else {
+            return Err("the run was not started through the workflow server");
+        };
+        Ok((run_id, node_id))
+    }
+
+    /// Open the `m` prompt bar for the selected running agent step, or say why not.
+    pub(crate) fn begin_step_message(&mut self) -> Result<(), &'static str> {
+        let (run_id, node_id) = self.step_message_target()?;
+        self.step_message = Some(StepMessageBar { run_id, node_id, text: String::new() });
+        Ok(())
+    }
+
+    /// Whether the `m` prompt bar is currently open.
+    pub(crate) fn step_message_open(&self) -> bool {
+        self.step_message.is_some()
+    }
+
+    /// Forward a key to the `m` prompt bar; true when something changed.
+    pub(crate) fn step_message_input(&mut self, key: &KeyEvent) -> bool {
+        matches!(self.step_message_key(key), AcpxOutcome::Changed)
+    }
+
+    /// Status line for a parked transcript: the prompt while typing, else the last result for 8 seconds.
+    pub(crate) fn step_message_line(&self) -> Option<String> {
+        if let Some(bar) = self.step_message.as_ref() {
+            return Some(format!("message {} ❯ {}▏  Enter send · Esc cancel", bar.node_id, bar.text));
+        }
+        let (text, at) = self.step_message_note.as_ref()?;
+        (at.elapsed() < std::time::Duration::from_secs(8)).then(|| text.clone())
     }
 
     /// Keys while the `m` prompt bar is open: typed text, Backspace, Enter sends, Esc cancels.
@@ -1152,13 +1180,17 @@ impl AcpxModalState {
                     return AcpxOutcome::Unchanged;
                 };
                 let Some(m) = runtime::mirror() else {
-                    self.set_notice("message not sent: the workflow server is not connected".to_string());
+                    let note = "message not sent: the workflow server is not connected".to_string();
+                    self.step_message_note = Some((note.clone(), std::time::Instant::now()));
+                    self.set_notice(note);
                     return AcpxOutcome::Changed;
                 };
                 // Sent once: the server keeps no record, so a repeat would deliver it twice.
                 let request = m.client().send_step_message(&bar.run_id, &text, false);
                 self.step_message_sent = Some((request, bar.node_id.clone()));
-                self.notice = Some(ModalNotice { text: format!("message sent to {}", bar.node_id), warning: false });
+                let note = format!("message sent to {}", bar.node_id);
+                self.step_message_note = Some((note.clone(), std::time::Instant::now()));
+                self.notice = Some(ModalNotice { text: note, warning: false });
             }
             KeyCode::Backspace => {
                 bar.text.pop();
@@ -1182,10 +1214,12 @@ impl AcpxModalState {
         let Some(response) = m.client().take_response(request) else {
             return false;
         };
-        self.notice = Some(match response.error_text() {
+        let notice = match response.error_text() {
             None => ModalNotice { text: format!("{node} has your message"), warning: false },
             Some(error) => ModalNotice::warning(format!("message to {node} not delivered: {error}")),
-        });
+        };
+        self.step_message_note = Some((notice.text.clone(), std::time::Instant::now()));
+        self.notice = Some(notice);
         self.step_message_sent = None;
         true
     }
@@ -1435,13 +1469,20 @@ impl AcpxModalState {
         if let Some(outcome) = self.run_panel_key(key) {
             return outcome;
         }
-        // `m` on a running agent step: the prompt bar for a message to it. Elsewhere `m` is the graph, as `z` is.
+        // `m` on a running agent step: open the message bar, or explain why it cannot take a message.
+        // Elsewhere `m` is the graph, as `z` is.
         if key.code == KeyCode::Char('m')
             && key.modifiers.is_empty()
             && key.kind != KeyEventKind::Release
-            && let Some((run_id, node_id)) = self.step_message_target()
+            && self.mode == Mode::Run
+            && self
+                .run_view
+                .as_ref()
+                .is_some_and(|rv| !rv.captures_keys() && !rv.graph_zoomed() && rv.running_agent_node().is_some())
         {
-            self.step_message = Some(StepMessageBar { run_id, node_id, text: String::new() });
+            if let Err(reason) = self.begin_step_message() {
+                self.set_notice(reason.to_string());
+            }
             return AcpxOutcome::Changed;
         }
         if self.in_hub
@@ -1798,7 +1839,7 @@ impl AcpxModalState {
         if self.step_message.is_some() {
             return vec!["Enter send", "Esc cancel"];
         }
-        let can_message = self.step_message_target().is_some();
+        let can_message = self.step_message_target().is_ok();
         let mut labels = match self.mode {
             Mode::Ledger => self.ledger.lines_shortcuts(),
             Mode::Run => {

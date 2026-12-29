@@ -179,6 +179,11 @@ impl AgentView {
         if esc_owned_before_agent || !crate::app::esc_cancels_turn() {
             return false;
         }
+        self.esc_is_free()
+    }
+    /// Whether nothing in this view would consume a bare Esc before the turn-level Esc policy.
+    /// Ctrl+[ then switches session instead of acting as Esc (see `AppView::session_switch_ready`).
+    pub(crate) fn esc_is_free(&self) -> bool {
         let pane_clear = match self.active_pane {
             AgentPane::Prompt => {
                 !self.modal_owns_input()
@@ -1547,8 +1552,6 @@ impl AgentView {
         if target == AgentPane::Prompt && self.composer_route() == ComposerRoute::Hidden {
             return false;
         }
-        // Any focus move other than the Tab that consumes it (see `focus_scrollback`) drops the pending viewer return.
-        self.block_viewer_reply_return = false;
         if target != AgentPane::Scrollback {
             self.scrollback_search = None;
         }

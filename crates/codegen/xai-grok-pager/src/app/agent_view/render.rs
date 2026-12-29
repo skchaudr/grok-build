@@ -67,6 +67,8 @@ pub struct AppRenderParams<'a> {
     /// The footer's `Ctrl+X` label when this view stands in for another agent (a subagent's fullscreen takeover): the
     /// parent's resolved stop/archive/close action, which the child cannot compute from its own state.
     pub overlay_stop_label: Option<&'static str>,
+    /// The session list's keys, for the right end of the footer. Empty where the list cannot show.
+    pub(crate) session_hints: &'a [HintItem],
 }
 /// What the dashboard overlay contributes to the header row (see [`AppRenderParams::overlay_header`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -845,9 +847,14 @@ impl AgentView {
                 }
                 // A trace view leads with the way back and, when others run, the way to the next one.
                 if self.trace_return.is_some() && self.active_subagent.is_none() {
-                    // `v` opens the deck here, whichever way the chat is navigated. The workflow hub has no deck.
-                    if self.trace_row.is_some() && self.parked_hub().is_none() {
+                    let parked_hub = self.parked_hub().is_some();
+                    let hub_has_deck = self.trace_row.as_ref().is_some_and(|(row, _)| row.source != "acpx");
+                    // `v` opens the deck here, whichever way the chat is navigated. A bare acpx step has no deck.
+                    if self.trace_row.is_some() && (!parked_hub || hub_has_deck) {
                         hints.retain(|hint| !hint.keys.contains(&key!('v')));
+                    }
+                    if parked_hub {
+                        hints.retain(|hint| !hint.keys.contains(&key!('m')));
                     }
                     // While lines are selected Esc clears them first, and their own hint says so.
                     let mut lead = if self.line_selection_active() {
@@ -857,6 +864,12 @@ impl AgentView {
                     };
                     if self.trace_next_live(false).is_some() {
                         lead.push(HintItem::new(key!(Tab), "next live"));
+                    }
+                    if parked_hub {
+                        if hub_has_deck {
+                            lead.push(HintItem::new(key!('v'), "deck"));
+                        }
+                        lead.push(HintItem::new(key!('m'), "message step"));
                     }
                     lead.push(HintItem::new(key!('?'), "keys"));
                     hints.splice(0..0, lead);
@@ -1033,7 +1046,8 @@ impl AgentView {
             can_demote,
             selected_can_kill,
             self.multiline_mode,
-            self.vim_mode,
+            // The chat's letters work with Vim mode off too; search still tells the two apart
+            self.vim_mode || (self.scrollback_search.is_none() && self.chat_keys_apply()),
             self.surface(),
             (self.session.state.is_turn_running() || self.wake_turn_active())
                 && !self.renders_parked(),
@@ -1048,7 +1062,7 @@ impl AgentView {
         );
         if self.active_pane == ActivePane::Scrollback
             && self.scrollback_search.is_none()
-            && super::line_mode::lines_mode()
+            && self.chat_keys_apply()
         {
             hints = self.line_mode_hints(hints, selected_supports_copy, esc_owned_before_agent);
         }
@@ -1058,6 +1072,9 @@ impl AgentView {
         ) && !esc_owned_before_agent
         {
             self.add_latest_hint(&mut hints);
+        }
+        if self.down_opens_subagent() {
+            hints.insert(0, HintItem::new(key!(Down), "open subagent").pinned());
         }
         if (self.queue.is_visible() || !self.visible_queue_is_empty())
             && self.active_pane != ActivePane::Queue
@@ -1244,6 +1261,7 @@ impl AgentView {
             esc_owned_before_agent,
             overlay_header,
             overlay_stop_label,
+            session_hints,
             timeline,
         } = app_params;
         self.timeline_frame = None;
@@ -2315,7 +2333,7 @@ impl AgentView {
             self.track_new_activity();
             let rewind_dim_from = self.rewind_dim_from_entry().or(inline_edit_dim_from);
             let sb_focused = self.active_pane == ActivePane::Scrollback && !overlay_focused;
-            let line_cursor = sb_focused && super::line_mode::lines_mode();
+            let line_cursor = sb_focused && self.line_cursor_shown();
             if line_cursor {
                 self.prepare_line_cursor();
             }
@@ -2617,7 +2635,8 @@ impl AgentView {
             let gap_w = layout.scrollback.width;
             let mut content_line_y: Option<u16> = None;
             if appearance.scrollback.display.line_under_last_entry && !self.scrollback.is_empty() {
-                let (scroll_offset, _, total_height) = self.scrollback.scroll_info();
+                let scroll_offset = self.scrollback.painted_scroll_offset();
+                let (_, _, total_height) = self.scrollback.scroll_info();
                 let content_end_screen = u16::try_from(
                     layout.scrollback.y as usize + total_height.saturating_sub(scroll_offset),
                 )
@@ -2627,7 +2646,12 @@ impl AgentView {
                     content_line_y = Some(line_y);
                     let line_x = gap_x + 3;
                     let line_end = (gap_x + gap_w).saturating_sub(2);
-                    let line_style = ratatui::style::Style::default().fg(theme.bg_light);
+                    let line_color = if theme.bg_light == ratatui::style::Color::Reset {
+                        theme.panel_border_fg()
+                    } else {
+                        theme.bg_light
+                    };
+                    let line_style = ratatui::style::Style::default().fg(line_color);
                     for x in line_x..line_end {
                         if let Some(cell) = buf.cell_mut((x, line_y)) {
                             cell.set_symbol("╌");
@@ -4203,10 +4227,17 @@ impl AgentView {
                     }
                     hint
                 });
+                // In a trace view these keys lead back instead of to another session.
+                let session_hints = if self.trace_return.is_some() { &[] } else { session_hints };
+                let (rest, sessions) =
+                    crate::views::shortcuts_bar::reserve_right(layout.shortcuts, session_hints);
                 ShortcutsBar::new(&hints)
                     .compact(5, help_hint)
                     .with_pending(pending_hint)
-                    .render(layout.shortcuts, buf);
+                    .render(rest, buf);
+                if let Some((place, hints)) = sessions {
+                    ShortcutsBar::new(hints).render(place, buf);
+                }
             }
         }
         // Everything from here on is drawn over the chat, so under glass it keeps an opaque background.

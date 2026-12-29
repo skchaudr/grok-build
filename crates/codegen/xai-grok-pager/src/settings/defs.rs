@@ -49,12 +49,12 @@ const TRANSCRIPT_NAVIGATION_CHOICES: &[EnumChoice] = &[
     EnumChoice {
         canonical: "lines",
         display: "Lines",
-        description: "Move, select and copy one line at a time. Default.",
+        description: "Move, select and copy one line at a time.",
     },
     EnumChoice {
         canonical: "blocks",
         display: "Blocks",
-        description: "Move from one message or tool call to the next.",
+        description: "Move from one message or tool call to the next; v turns on copy mode for exact text. Default.",
     },
 ];
 
@@ -1939,13 +1939,13 @@ pub fn default_settings() -> Vec<SettingMeta> {
             category: SettingCategory::Appearance,
             owner: SettingOwner::Shell,
             label: "Transcript navigation",
-            description: "What the arrow keys move in the chat: one line at a time (default), or one whole block at a time.",
+            description: "What the arrow keys move in the chat: one whole block at a time (default), or one line at a time. In both, v turns on copy mode.",
             keywords: &[
                 "transcript", "chat", "scrollback", "navigation", "line", "lines", "block",
                 "blocks", "cursor", "copy", "select",
             ],
             kind: SettingKind::Enum {
-                default: "lines",
+                default: "blocks",
                 choices: TRANSCRIPT_NAVIGATION_CHOICES,
                 supports_preview: false,
             },

@@ -1731,6 +1731,13 @@ fn should_use_mid_text_refresh(
     leading: Option<&SlashInput>,
     cursor: usize,
 ) -> bool {
+    // Filesystem paths after `/cd ` (e.g. `/cd /tmp`) are path arguments, not mid-text slash commands.
+    if let Some(input) = leading
+        && input.query.eq_ignore_ascii_case("cd")
+        && cursor > input.command_range.end
+    {
+        return false;
+    }
     match phase {
         MidTextSlashPhase::Command(token) => match leading {
             None => true,

@@ -248,7 +248,8 @@ impl ScrollbackState {
             return None;
         }
 
-        let sticky = self.current_sticky_layout(cache, &visible_range);
+        let scroll_offset = self.painted_scroll_offset();
+        let sticky = self.sticky_layout_at(cache, &visible_range, scroll_offset);
         let row_in_area = screen_row - scrollback_area.y;
         let header_rows = sticky.header_screen_rows();
 
@@ -259,7 +260,7 @@ impl ScrollbackState {
 
         // Convert screen row to absolute content-space Y
         let base_y = *cache.virtual_y.get(visible_range.start)?;
-        let content_y = base_y + (screen_row - scrollback_area.y) as usize + self.scroll_offset;
+        let content_y = base_y + (screen_row - scrollback_area.y) as usize + scroll_offset;
 
         cache.entry_at_content_y(content_y, visible_range)
     }
@@ -282,7 +283,8 @@ impl ScrollbackState {
         let sel = layout.selection_area();
 
         // Check if entry is rendered as a sticky header prompt
-        let sticky = self.current_sticky_layout(cache, &visible_range);
+        let scroll_offset = self.painted_scroll_offset();
+        let sticky = self.sticky_layout_at(cache, &visible_range, scroll_offset);
         if let Some((header_y, header_h, is_pushed)) = sticky.header_entry_area(entry_idx) {
             // Pushed prompts have their top clipped (disappearing upward)
             let top_clipped = is_pushed && sticky.pushed.is_some_and(|p| p.clip_top > 0);
@@ -307,8 +309,8 @@ impl ScrollbackState {
         let entry_end = entry_start + entry_height as usize;
 
         // Check if entry is within viewport
-        let vp_start = self.scroll_offset;
-        let vp_end = self.scroll_offset + self.viewport_height as usize;
+        let vp_start = scroll_offset;
+        let vp_end = scroll_offset + self.viewport_height as usize;
         if entry_end <= vp_start || entry_start >= vp_end {
             return None;
         }

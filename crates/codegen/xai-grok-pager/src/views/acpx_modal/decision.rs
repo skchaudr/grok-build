@@ -17,7 +17,7 @@ use crate::theme::Theme;
 use crate::views::decision_editor::{
     DEFAULT_MAX_LENGTH, DEFAULT_MIN_LENGTH, DecisionEditor, DecisionEditorOutcome,
 };
-use crate::views::decision_view::decision_lines;
+use crate::views::decision_view::decision_presentation_lines;
 
 /// A confirmed reply, still to be checked against the live gate and sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -354,16 +354,22 @@ impl DecisionFlow {
                 self.begin_choice(self.selected);
                 FlowOutcome::Changed
             }
-            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if count > 0 => {
+            KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') | KeyCode::Right | KeyCode::Char('l')
+                if count > 0 =>
+            {
                 self.selected = (self.selected + 1) % count;
                 FlowOutcome::Changed
             }
-            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if count > 0 => {
+            KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') | KeyCode::Left | KeyCode::Char('h')
+                if count > 0 =>
+            {
                 self.selected = (self.selected + count - 1) % count;
                 FlowOutcome::Changed
             }
             KeyCode::Down | KeyCode::Char('j') => self.scroll_by(1),
             KeyCode::Up | KeyCode::Char('k') => self.scroll_by(-1),
+            KeyCode::Char('d') if ctrl => self.scroll_by((self.body_height / 2).max(1) as isize),
+            KeyCode::Char('u') if ctrl => self.scroll_by(-((self.body_height / 2).max(1) as isize)),
             KeyCode::PageDown => self.scroll_by(self.body_height.max(1) as isize),
             KeyCode::PageUp => self.scroll_by(-(self.body_height.max(1) as isize)),
             KeyCode::Home | KeyCode::Char('g') => self.scroll_to(0),
@@ -473,7 +479,12 @@ impl DecisionFlow {
         let max_scroll = lines.len().saturating_sub(body_height);
         self.scroll = self.scroll.min(max_scroll);
 
-        let title = format!("Question · {}", clean(&self.gate.node_id));
+        let question = clean(&self.gate.question);
+        let title = if question.is_empty() {
+            format!("Gate · {}", clean(&self.gate.node_id))
+        } else {
+            format!("Gate · {} — {question}", clean(&self.gate.node_id))
+        };
         let position = if lines.len() > body_height {
             format!(
                 "  {}-{} of {}",
@@ -522,7 +533,7 @@ impl DecisionFlow {
         if !fresh {
             let lines = match &self.request {
                 DecisionRequest::Ready(detail) => {
-                    decision_lines(&detail.presentation, &detail.choices, width, theme)
+                    decision_presentation_lines(&detail.presentation, width, theme)
                 }
                 DecisionRequest::Pending => {
                     vec![note("Loading the question…", theme)]
@@ -558,33 +569,41 @@ impl DecisionFlow {
     }
 
     fn choice_strip(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        if self.gate.choices.is_empty() {
+            return Vec::new();
+        }
+        let dim = Style::default().fg(theme.gray_dim);
+        let heading = format!(
+            "── Choose (↑/↓ or 1-{}, Enter) ",
+            self.gate.choices.len().min(9)
+        );
+        let pad = width.saturating_sub(display_width(&heading));
+        let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+            format!("{heading}{}", "─".repeat(pad)),
+            dim,
+        ))];
         let plain = Style::default().fg(theme.text_primary);
         let picked = plain.add_modifier(Modifier::REVERSED | Modifier::BOLD);
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut row: Vec<Span<'static>> = Vec::new();
-        let mut used = 0usize;
         for (index, choice) in self.gate.choices.iter().enumerate() {
             let mark = if choice.text_input.is_some() {
                 " ✎"
             } else {
                 ""
             };
-            let text = format!(" {} {}{mark} ", index + 1, clean(&choice.label));
-            let text_width = display_width(&text);
-            if used > 0 && used + text_width > width {
-                lines.push(Line::from(std::mem::take(&mut row)));
-                used = 0;
+            let arrow = if index == self.selected { "▸" } else { " " };
+            let prefix = format!("{arrow} {}. [{}] ", index + 1, clean(&choice.key));
+            let label = format!("{}{mark}", clean(&choice.label));
+            let style = if index == self.selected { picked } else { plain };
+            let indent = " ".repeat(display_width(&prefix));
+            let avail = width.saturating_sub(display_width(&prefix)).max(12);
+            for (row_idx, chunk) in wrap(&label, avail).into_iter().enumerate() {
+                let text = if row_idx == 0 {
+                    format!("{prefix}{chunk}")
+                } else {
+                    format!("{indent}{chunk}")
+                };
+                lines.push(Line::from(Span::styled(text, style)));
             }
-            let style = if index == self.selected {
-                picked
-            } else {
-                plain
-            };
-            row.push(Span::styled(text, style));
-            used += text_width;
-        }
-        if !row.is_empty() {
-            lines.push(Line::from(row));
         }
         lines
     }

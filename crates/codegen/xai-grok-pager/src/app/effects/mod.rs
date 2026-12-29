@@ -380,6 +380,7 @@ pub(crate) fn execute(
                 scrub_chat_workspace_bind_meta(&mut meta);
             }
             let preferred_for_preflight = preferred_session_id.clone();
+            let agent_tools = crate::app::agent_tools::mcp_server(agent_id, session_flags.external_agent);
             tasks
                 .spawn(async move {
                     if let Some(ref sid) = preferred_for_preflight {
@@ -395,7 +396,8 @@ pub(crate) fn execute(
                             };
                         }
                     }
-                    let mcp_servers = discover_mcp_servers(session_cwd.clone()).await;
+                    let mut mcp_servers = discover_mcp_servers(session_cwd.clone()).await;
+                    mcp_servers.extend(agent_tools);
                     let mcp_count = mcp_servers.len();
                     let _phase = startup::phase_scope(StartupPhase::SessionCreate);
                     ulog::info(
@@ -507,6 +509,7 @@ pub(crate) fn execute(
                 label,
                 git_ref,
             };
+            let agent_tools = crate::app::agent_tools::mcp_server(agent_id, session_flags.external_agent);
             tasks
                 .spawn(async move {
                     if let Some(sid) = load_session_id {
@@ -585,7 +588,8 @@ pub(crate) fn execute(
                             };
                         }
                     }
-                    let mcp_servers = discover_mcp_servers(session_cwd.clone()).await;
+                    let mut mcp_servers = discover_mcp_servers(session_cwd.clone()).await;
+                    mcp_servers.extend(agent_tools);
                     let _phase = startup::phase_scope(StartupPhase::SessionCreate);
                     let result = create_session_in_backend_rpc(
                             acp::NewSessionRequest::new(session_cwd.clone())
@@ -682,9 +686,11 @@ pub(crate) fn execute(
             }
             let cwd = session_cwd.unwrap_or_else(|| cwd.to_path_buf());
             let acp_session_id = acp::SessionId::new(session_id);
+            let agent_tools = crate::app::agent_tools::mcp_server(agent_id, session_flags.external_agent);
             tasks
                 .spawn(async move {
-                    let mcp_servers = discover_mcp_servers(cwd.clone()).await;
+                    let mut mcp_servers = discover_mcp_servers(cwd.clone()).await;
+                    mcp_servers.extend(agent_tools);
                     let _phase = startup::phase_scope(StartupPhase::SessionCreate);
                     ulog::info("session.load.start", Some(&acp_session_id.0), None);
                     let load_started = std::time::Instant::now();
@@ -1164,6 +1170,30 @@ pub(crate) fn execute(
                         .inspect_err(|error| tracing::warn!(%error, "session list fetch failed"))
                         .ok();
                     TaskResult::SidebarSessionsLoaded { sessions }
+                });
+        }
+        Effect::FetchPeers => {
+            tasks
+                .spawn(async move {
+                    let peers = tokio::task::spawn_blocking(crate::app::peers::scan)
+                        .await
+                        .ok();
+                    TaskResult::PeersLoaded { peers }
+                });
+        }
+        Effect::CallPeer { agent_id, socket, call } => {
+            tasks
+                .spawn(async move {
+                    let text = match &call.request {
+                        crate::app::peers::Request::Send { text, .. } => text.clone(),
+                        _ => String::new(),
+                    };
+                    let result = crate::app::peers::call(socket, call).await.map(|_| ());
+                    TaskResult::PeerCalled {
+                        agent_id,
+                        text,
+                        result,
+                    }
                 });
         }
         Effect::ResolveSidebarProjects { cwds } => {

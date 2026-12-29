@@ -439,6 +439,10 @@ pub(super) fn handle_sessions_changed(notif: &acp::ExtNotification, app: &mut Ap
         app.remove_roster_entry(&sid);
         affected = true;
     }
+    if affected {
+        let roster = std::mem::take(&mut app.leader_roster);
+        app.leader_roster = app.with_peers(roster);
+    }
     affected
 }
 

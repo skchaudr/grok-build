@@ -331,6 +331,8 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
                 && matches!(app.active_view, ActiveView::AgentDashboard)
             {
                 dispatch_dashboard_open_session_picker(app)
+            } else if let Some(effects) = super::session_sidebar::dispatch_resume_in_sidebar(app) {
+                effects
             } else {
                 dispatch_show_session_picker(app)
             }
@@ -601,20 +603,26 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         }
         Action::NextTurn => {
             with_scrollback(app, |s| {
-                s.next_turn();
+                s.glide_through(|s| {
+                    s.next_turn();
+                });
             });
             vec![]
         }
         Action::PrevTurn => {
             with_scrollback(app, |s| {
-                s.prev_turn();
+                s.glide_through(|s| {
+                    s.prev_turn();
+                });
             });
             vec![]
         }
         Action::NextResponse => {
             with_scrollback(app, |s| {
                 if let Some(t) = s.turn_below_viewport_top() {
-                    s.jump_to_turn(t);
+                    s.glide_through(|s| {
+                        s.jump_to_turn(t);
+                    });
                 }
             });
             vec![]
@@ -622,7 +630,9 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::PrevResponse => {
             with_scrollback(app, |s| {
                 if let Some(t) = s.turn_above_viewport_top() {
-                    s.jump_to_turn(t);
+                    s.glide_through(|s| {
+                        s.jump_to_turn(t);
+                    });
                 }
             });
             vec![]
@@ -2157,6 +2167,10 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::DashboardChangeLocation { input } => dispatch_dashboard_change_location(app, input),
+        Action::SetAgentLimit { input } => {
+            app.set_agent_limit(&input);
+            vec![]
+        }
         Action::DashboardConfirmWorktree { label } => {
             dispatch_dashboard_confirm_worktree(app, label)
         }

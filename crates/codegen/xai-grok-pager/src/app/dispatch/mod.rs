@@ -25,7 +25,7 @@ pub(crate) mod notes;
 mod permissions;
 mod prompt;
 mod prompt_ack;
-mod queue;
+pub(in crate::app) mod queue;
 mod review;
 mod rewind;
 mod router;
@@ -46,8 +46,10 @@ pub(in crate::app) use auth::scrollback_has_recent_error_banner;
 pub(crate) use billing::{
     CREDIT_LIMIT_RETRY_OPTION_ID, UPSELL_URL_PAYG, UPSELL_URL_UPGRADE, is_credit_limit_error,
 };
-#[cfg(test)]
 pub(crate) use ctx::{SwitchCause, switch_to_agent};
+pub(in crate::app) use dashboard::resolve_location_input;
+pub(in crate::app) use interject::dispatch_interject_from_held_queue;
+pub(in crate::app) use session::lifecycle::{dispatch_new_session_inner_with_id, insert_agent};
 pub(crate) use dashboard::{DashboardStopReadiness, dashboard_stop_readiness};
 pub(crate) use modes::{downgrade_displayed_auto_if_gated, effective_auto};
 pub(crate) use notes::FEEDBACK_TRACE_UPLOAD_TIMEOUT_MS;

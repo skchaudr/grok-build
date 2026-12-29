@@ -263,6 +263,8 @@ pub struct TracesModalState {
     follow_view: Option<Follow>,
     /// The payload view was opened from the follow screen: Esc goes back there, not to a trajectory.
     follow_return: bool,
+    /// Opened over a workflow transcript solely to show one session's follow deck.
+    pub(crate) deck_only: bool,
 
     /// Live screen: local rows as last folded, and the titles of parents the fold did not return.
     live_rows: Vec<LiveRow>,
@@ -603,6 +605,7 @@ impl TracesModalState {
             payload: Payload::default(),
             follow_view: None,
             follow_return: false,
+            deck_only: false,
             live_rows: Vec::new(),
             live_titles: HashMap::new(),
             remote_live: HashMap::new(),
@@ -643,7 +646,7 @@ impl TracesModalState {
         self.poll_live_at(now)
     }
 
-    fn set_status(&mut self, msg: impl Into<String>) {
+    pub(crate) fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some(msg.into());
         self.status_at = Some(Instant::now());
     }
@@ -1098,6 +1101,11 @@ impl TracesModalState {
     fn open_follow(&mut self) -> bool {
         let Some(row) = self.selected_session().cloned() else { return false };
         self.open_follow_row(row)
+    }
+
+    /// Whether the modal is currently on the follow deck itself (not a payload opened from it).
+    pub(crate) fn on_deck(&self) -> bool {
+        self.mode == Mode::Follow
     }
 
     /// Tail `row` in process. A session on another machine stays on the list: Enter there copies it into grok's view.

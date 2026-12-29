@@ -46,9 +46,11 @@ impl ChildLink {
     ) -> Self {
         let messaging = match (host, agent_address) {
             (ChildHost::Pi, _) => ChildMessaging::PersistentSession,
-            (ChildHost::Claude, _) => ChildMessaging::Refused(CLAUDE_CHILD_NOTICE),
-            // Any agent that gives its child an address takes messages for it, whatever process it runs in.
-            (ChildHost::Grok | ChildHost::Other, Some(address)) => ChildMessaging::Address(address),
+            // Any non-Pi agent (including a future Claude adapter) that gives its child an address
+            // takes messages for it, whatever process it runs in.
+            (_, Some(address)) => ChildMessaging::Address(address),
+            // Without an address, Claude's adapter only accepts prompts on root sessions.
+            (ChildHost::Claude, None) => ChildMessaging::Refused(CLAUDE_CHILD_NOTICE),
             (ChildHost::Grok | ChildHost::Other, None) if in_workflow => {
                 ChildMessaging::Refused(WORKFLOW_CHILD_NOTICE)
             }
@@ -62,6 +64,7 @@ impl ChildLink {
     }
 
     /// The link for a child that `owner`, itself a child view, spawned: both run under the same host.
+    /// A non-workflow refusal passes down only while the nested child has no `agent_address` of its own.
     pub(crate) fn for_nested_spawn(
         owner: &AgentView,
         agent_address: Option<String>,
@@ -74,6 +77,7 @@ impl ChildLink {
             .unwrap_or_else(|| acp::SessionId::new("parent"));
         match owner.child_link().map(|link| &link.messaging) {
             Some(ChildMessaging::PersistentSession) => Self::persistent(parent_session_id),
+            // Keep propagating the host refusal unless this nested child brought its own address.
             Some(ChildMessaging::Refused(notice))
                 if *notice != WORKFLOW_CHILD_NOTICE && agent_address.is_none() =>
             Self {
@@ -107,10 +111,10 @@ impl ChildLink {
 }
 
 const CLAUDE_CHILD_NOTICE: &str =
-    "This agent cannot take messages: Claude's adapter has no way to send one to a subagent";
+    "Claude takes no messages for a subagent. F6 lists every running agent you can message.";
 const WORKFLOW_CHILD_NOTICE: &str = "This agent cannot take messages: a workflow runs it";
 const OTHER_CHILD_NOTICE: &str =
-    "You cannot write to this agent from here; ask its parent to pass a message on";
+    "This agent takes no messages. F6 lists every running agent you can message.";
 
 /// Which agent runs the child, which decides how it can be messaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +130,7 @@ pub(crate) enum ChildHost {
 pub enum ChildMessageRoute {
     /// `session/prompt` on the child's own session (Pi).
     ChildSession,
-    /// `x.ai/subagent/message` on the parent session, naming the child by its live address (Grok's own agent).
+    /// `x.ai/subagent/message` on the parent session, naming the child by its live address.
     Address {
         parent_session_id: acp::SessionId,
         address: String,

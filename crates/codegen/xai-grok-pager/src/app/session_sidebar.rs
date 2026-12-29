@@ -19,7 +19,7 @@ use crate::views::dashboard::{
     DashboardRowId, Filter, Grouping, RowState, build_rows_with_roster, render::cached_home,
     row::RowBadge, state::compact_cwd,
 };
-use crate::views::session_sidebar::{Item, LOAD_PAUSE, SessionSidebar, SidebarAction, WIDTH};
+use crate::views::session_sidebar::{Item, SessionSidebar, SidebarAction, WIDTH};
 
 /// Rows are rebuilt at most this often, however fast a chat streams.
 const REBUILD_EVERY: Duration = Duration::from_millis(250);
@@ -41,11 +41,30 @@ pub(super) enum SidebarInput {
 }
 
 impl AppView {
+    /// True when the active agent is showing a full-screen hub modal (Workflows/ACPX/Traces) that owns the whole screen.
+    fn fullscreen_hub_modal_open(&self) -> bool {
+        use crate::views::modal::ActiveModal;
+        self.active_view
+            .agent_id()
+            .and_then(|id| self.agents.get(&id))
+            .is_some_and(|agent| {
+                matches!(
+                    agent.active_modal,
+                    Some(
+                        ActiveModal::Workbench { .. }
+                            | ActiveModal::Acpx { .. }
+                            | ActiveModal::Traces { .. }
+                    )
+                )
+            })
+    }
+
     /// This process can show the list at all; `/traces` and `acpx` own their whole screen.
     pub(crate) fn session_sidebar_available(&self) -> bool {
         !self.screen_mode.is_minimal()
             && !super::standalone_traces::is_standalone()
             && !super::acpx_boot_hold()
+            && !self.fullscreen_hub_modal_open()
             && self.session_startup_allowed()
     }
 
@@ -94,6 +113,32 @@ impl AppView {
             }
         }
         changed
+    }
+
+    /// Resolve a non-blank project label for a sidebar row, falling back to the agent's path or `"No folder"`.
+    fn session_sidebar_project(&self, id: &DashboardRowId, cwd: &std::path::Path) -> String {
+        let home = cached_home();
+        if let Some(project) = self
+            .session_sidebar
+            .projects
+            .get(cwd)
+            .filter(|project| !project.trim().is_empty())
+        {
+            return project.clone();
+        }
+        let compact = compact_cwd(cwd, home);
+        if !compact.trim().is_empty() {
+            return compact;
+        }
+        if let DashboardRowId::TopLevel(agent_id) = id
+            && let Some(agent) = self.agents.get(agent_id)
+        {
+            let fallback = compact_cwd(agent.location_path(), home);
+            if !fallback.trim().is_empty() {
+                return fallback;
+            }
+        }
+        "No folder".to_owned()
     }
 
     /// Every open session and every saved one, as the dashboard describes them.
@@ -151,7 +196,7 @@ impl AppView {
             .collect();
 
         let home = cached_home();
-        build_rows_with_roster(
+        let mut items: Vec<Item> = build_rows_with_roster(
             &self.agents,
             &kept,
             &[],
@@ -199,11 +244,7 @@ impl AppView {
                             | RowBadge::Workflows(_)
                     )
                 });
-            let project = sidebar
-                .projects
-                .get(&row.cwd)
-                .cloned()
-                .unwrap_or_else(|| compact_cwd(&row.cwd, home));
+            let project = self.session_sidebar_project(&row.id, &row.cwd);
             Item {
                 id: row.id,
                 session: row.session_id,
@@ -218,7 +259,55 @@ impl AppView {
                 background,
             }
         })
-        .collect()
+        // Hide stale throwaway subdirectories under /tmp, /private/tmp, or /var/folders unless
+        // currently open, live/running, or matching this window's cwd.
+        .filter(|item| {
+            let is_temp_subdir = item
+                .cwd
+                .to_str()
+                .is_some_and(|p| {
+                    p.starts_with("/tmp/")
+                        || p.starts_with("/private/tmp/")
+                        || p.starts_with("/var/folders/")
+                });
+            if !is_temp_subdir {
+                return true;
+            }
+            let is_open = matches!(&self.active_view, ActiveView::Agent(id) if item.id == DashboardRowId::TopLevel(*id));
+            is_open || item.running || item.background || item.cwd == self.cwd
+        })
+        .collect();
+
+        if let ActiveView::Agent(id) = &self.active_view
+            && self.home_session_agent != Some(*id)
+            && let Some(agent) = self.agents.get(id)
+            && !items
+                .iter()
+                .any(|item| item.id == DashboardRowId::TopLevel(*id))
+        {
+            let row_id = DashboardRowId::TopLevel(*id);
+            let cwd = agent.location_path().to_path_buf();
+            let project = self.session_sidebar_project(&row_id, &cwd);
+            items.push(Item {
+                id: row_id,
+                session: agent
+                    .session
+                    .session_id
+                    .as_ref()
+                    .map(|session| String::from(&*session.0)),
+                name: NEW_SESSION_LABEL.to_owned(),
+                state: RowState::Idle,
+                changed: std::time::SystemTime::now(),
+                age: "now".to_owned(),
+                project,
+                cwd,
+                conversation: false,
+                running: false,
+                background: false,
+            });
+        }
+
+        self.place_peer_rows(items)
     }
 
     /// Look up, off the event loop, which main repository each new session directory belongs to.
@@ -251,6 +340,15 @@ impl AppView {
 
     /// Take the saved sessions of every project.
     pub(crate) fn set_session_sidebar_roster(&mut self, sessions: Vec<RosterEntry>) -> Vec<Effect> {
+        if sessions.is_empty() {
+            if !self.session_sidebar.roster.is_empty() && self.session_sidebar.empty_answers == 0 {
+                self.session_sidebar.empty_answers = 1;
+                return vec![];
+            }
+        } else {
+            self.session_sidebar.empty_answers = 0;
+        }
+        let sessions = self.with_peers(sessions);
         self.session_sidebar.roster = sessions;
         self.session_sidebar.loaded = true;
         self.refresh_session_sidebar(true);
@@ -264,26 +362,16 @@ impl AppView {
         }
         let sidebar = &self.session_sidebar;
         let poll = sidebar.poll_at.unwrap_or_else(Instant::now);
-        [Some(poll), sidebar.load_at, sidebar.recheck_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [Some(poll), sidebar.recheck_at].into_iter().flatten().min()
     }
 
-    /// Load the chat the cursor has rested on, and read the saved sessions again when that is due.
+    /// Read the saved sessions again when that is due.
     pub(crate) fn wake_session_sidebar(&mut self) -> Vec<Effect> {
         if !self.session_sidebar_visible() {
             return vec![];
         }
         let now = Instant::now();
         let mut effects = Vec::new();
-        if self.session_sidebar.load_at.is_some_and(|at| at <= now) {
-            self.session_sidebar.load_at = None;
-            effects.extend(super::dispatch::dispatch(
-                Action::SessionSidebar(SidebarAction::Load),
-                self,
-            ));
-        }
         if self.session_sidebar.poll_at.is_none_or(|at| at <= now) {
             let every = if self.external_agent {
                 EXTERNAL_POLL_EVERY
@@ -295,6 +383,21 @@ impl AppView {
             effects.extend(self.resolve_session_sidebar_projects());
         }
         effects
+    }
+
+    /// Bring the rows up to date before switching to the session beside the open one, also while the list is closed.
+    /// Saved sessions that were never fetched are asked for here, and are there for the next press.
+    pub(super) fn prepare_session_switch(&mut self) -> Vec<Effect> {
+        if self.session_sidebar_visible() {
+            self.refresh_session_sidebar(true);
+            return vec![];
+        }
+        let items = self.session_sidebar_items();
+        self.session_sidebar.set_items(items);
+        if self.session_sidebar.loaded {
+            return vec![];
+        }
+        self.fetch_session_sidebar_sessions()
     }
 
     fn fetch_session_sidebar_sessions(&mut self) -> Vec<Effect> {
@@ -392,15 +495,26 @@ impl AppView {
                     SidebarAction::Open,
                 )));
             }
-            KeyCode::Esc if plain => {
+            KeyCode::Esc | KeyCode::Right | KeyCode::Char('l') if plain => {
                 return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
                     SidebarAction::Back,
                 )));
             }
-            KeyCode::Right | KeyCode::Left | KeyCode::Char('l' | 'h') if plain => {
-                let unfold = matches!(key.code, KeyCode::Right | KeyCode::Char('l'));
-                let changed = self.session_sidebar.unfold(unfold);
-                self.session_sidebar.load_at = None;
+            KeyCode::Char('/') if plain => {
+                return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
+                    SidebarAction::Search,
+                )));
+            }
+            KeyCode::Char(' ') if plain => {
+                let changed = self.session_sidebar.toggle_project_fold();
+                return SidebarInput::Done(if changed {
+                    InputOutcome::Changed
+                } else {
+                    InputOutcome::Unchanged
+                });
+            }
+            KeyCode::Left | KeyCode::Char('h') if plain => {
+                let changed = self.session_sidebar.unfold(false);
                 return SidebarInput::Done(if changed {
                     InputOutcome::Changed
                 } else {
@@ -424,11 +538,7 @@ impl AppView {
                 };
             }
         };
-        let sidebar = &mut self.session_sidebar;
-        sidebar.step(delta);
-        // Each move starts the pause again, so a held key loads only the row it stops on.
-        sidebar.load_at = (!sidebar.is_alone() && sidebar.selected().is_some())
-            .then(|| Instant::now() + LOAD_PAUSE);
+        self.session_sidebar.step(delta);
         SidebarInput::Done(InputOutcome::Changed)
     }
 

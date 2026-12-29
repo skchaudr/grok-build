@@ -167,6 +167,25 @@ pub(super) fn retire_optimistic_echo(
     }
 }
 
+/// Remove an optimistic echo from `optimistic_prompt_echoes`, `shared_prompt_queues`,
+/// and the owning agent's `shared_queue`.
+pub(crate) fn retire_optimistic_echo_for_agent(
+    app: &mut AppView,
+    agent_id: AgentId,
+    session_id: &str,
+    prompt_id: &str,
+) {
+    retire_optimistic_echo(
+        &mut app.optimistic_prompt_echoes,
+        &mut app.shared_prompt_queues,
+        session_id,
+        prompt_id,
+    );
+    if let Some(agent) = app.agents.get_mut(&agent_id) {
+        agent.shared_queue.retain(|e| e.id != prompt_id);
+    }
+}
+
 /// Hand a submission's chip snapshot and images to the most recently enqueued `QueuedPrompt`. The
 /// snapshot is taken once, by the caller, when the composer is consumed; nothing here touches the composer.
 /// Returns what the entry did not take; see [`attach_images_to_last_queued`].
@@ -792,7 +811,8 @@ pub(super) fn maybe_drain_queue(agent: &mut AgentView, notices: &mut Vec<String>
             agent.turn_started_at = Some(Instant::now());
 
             let prompt_idx = agent.scrollback.len().saturating_sub(1);
-            let flip = page_flip_on_send();
+            // A schedule fired, not the user: leave the view of someone reading further up where it is
+            let flip = page_flip_on_send() && agent.scrollback.is_follow_mode();
             agent.scrollback.follow_new_turn(Some(prompt_idx), flip);
 
             let framed_text = format_cron_prompt(
@@ -1249,7 +1269,10 @@ pub(crate) fn apply_turn_start_shim(
         // For these turns that broadcast is the only source of the user block
         // Clear the skip so `handle_user_message` renders it instead of dropping it (the cause of viewers missing the cron header)
         agent.session.tracker.clear_user_echo_skip();
-        agent.scrollback.follow_new_turn(None, page_flip_on_send());
+        // Nobody typed this turn here, so it must not move the view of someone reading further up
+        if agent.scrollback.is_follow_mode() {
+            agent.scrollback.follow_new_turn(None, page_flip_on_send());
+        }
         None
     };
 

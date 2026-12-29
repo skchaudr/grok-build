@@ -59,6 +59,28 @@ pub fn decision_lines(
     out.lines
 }
 
+/// Render only the decision presentation (summary + blocks), for views that render interactive choices separately.
+pub fn decision_presentation_lines(
+    presentation: &Value,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut out = Out {
+        lines: Vec::new(),
+        width,
+        theme,
+        tight: false,
+        limit: MAX_LINES,
+        clipped: false,
+    };
+    render_presentation(&mut out, &resolve(presentation));
+    out.next_budget();
+    out.lines
+}
+
 /// Contracts sometimes wrap a value in `{"$escaped": ...}` sentinels.
 fn unwrap_escaped(mut value: &Value) -> &Value {
     for _ in 0..MAX_ESCAPE_DEPTH {

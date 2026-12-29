@@ -3,7 +3,7 @@
 use super::ctx::{SwitchCause, rebind_pi_session_for, show_welcome, switch_to_agent};
 use super::dashboard::dispatch_exit_dashboard;
 use super::session::lifecycle::{abandon_unused_home_session, dispatch_new_session};
-use super::session::load::dispatch_load_session;
+use super::session::load::{dispatch_load_session, dispatch_show_session_picker};
 use crate::app::actions::Effect;
 use crate::app::agent::AgentId;
 use crate::app::app_view::{ActiveView, AppView};
@@ -25,6 +25,21 @@ pub(super) fn dispatch_toggle_session_sidebar(app: &mut AppView) -> Vec<Effect> 
         effects.push(Effect::PersistSessionSidebar { open: false });
         return effects;
     }
+    effects.extend(open_list(app));
+    effects
+}
+
+/// Resuming starts in the list. `None` where the list cannot show, so the caller opens the picker instead.
+pub(super) fn dispatch_resume_in_sidebar(app: &mut AppView) -> Option<Vec<Effect>> {
+    if !app.session_sidebar_available() || matches!(app.active_view, ActiveView::AgentDashboard) {
+        return None;
+    }
+    Some(open_list(app))
+}
+
+/// Open the list if it is closed and give it the keyboard, with the cursor on the chat on screen.
+fn open_list(app: &mut AppView) -> Vec<Effect> {
+    let mut effects = Vec::new();
     if !app.session_sidebar.open {
         app.session_sidebar.open = true;
         app.session_sidebar.poll_at = None;
@@ -45,7 +60,11 @@ pub(super) fn dispatch_toggle_session_sidebar(app: &mut AppView) -> Vec<Effect> 
 
 pub(super) fn dispatch_session_sidebar(app: &mut AppView, action: SidebarAction) -> Vec<Effect> {
     match action {
-        SidebarAction::Load => show_selected(app),
+        SidebarAction::Search => {
+            let mut effects = release(app);
+            effects.extend(dispatch_show_session_picker(app));
+            effects
+        }
         // Enter or a click on "12 more" stays in the list.
         SidebarAction::Open if app.session_sidebar.toggle_more() => vec![],
         SidebarAction::Open if app.session_sidebar.selected().is_none() => new_agent(app),
@@ -61,7 +80,6 @@ pub(super) fn dispatch_session_sidebar(app: &mut AppView, action: SidebarAction)
 
 /// Show the chat under the cursor, loading it when it is only saved. Its replay arrives on its own afterwards.
 fn show_selected(app: &mut AppView) -> Vec<Effect> {
-    app.session_sidebar.load_at = None;
     let Some(item) = app.session_sidebar.selected().cloned() else {
         return vec![];
     };
@@ -125,7 +143,6 @@ fn keep_empty_home(
 /// Give the keyboard to the chat on screen. The list stays open.
 pub(in crate::app) fn release(app: &mut AppView) -> Vec<Effect> {
     app.session_sidebar.focused = false;
-    app.session_sidebar.load_at = None;
     if let Some(origin) = app.session_sidebar.origin.take()
         && origin.overlay
         && origin.view == app.active_view
@@ -144,6 +161,23 @@ pub(in crate::app) fn release(app: &mut AppView) -> Vec<Effect> {
         return vec![];
     }
     abandon_unused_home_session(app)
+}
+
+/// Show the session `delta` rows from the open one in the list, whether the list is open or closed.
+/// The keyboard goes to that chat's composer, unless the list had it.
+pub(super) fn cycle(app: &mut AppView, delta: i32) -> Vec<Effect> {
+    let mut effects = app.prepare_session_switch();
+    let list_has_keyboard = app.session_sidebar_visible() && app.session_sidebar.focused;
+    let open = app.active_view.agent_id();
+    if !app.session_sidebar.select_beside(open, delta as isize) {
+        return effects;
+    }
+    effects.extend(show_selected(app));
+    if !list_has_keyboard {
+        effects.extend(release(app));
+        focus_composer(app);
+    }
+    effects
 }
 
 /// What the user types next is a message to the chat they opened, whichever part of it had the keyboard last.

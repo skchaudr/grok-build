@@ -91,9 +91,9 @@ impl ToolCardClickAction {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TranscriptNavigation {
     /// A cursor on one line of the wrapped text.
-    #[default]
     Lines,
     /// A selection box around one whole block.
+    #[default]
     Blocks,
 }
 

@@ -344,10 +344,315 @@ impl ScrollbackState {
             turn.status = status;
         }
     }
+}
+
+// Glide
+
+/// Most rows one block move scrolls inside a block that is only partly on screen.
+/// Also how much of a block taller than the view is shown when it is entered.
+const READ_STEP: usize = 3;
+
+/// A jump whose painted offset is still catching up with `scroll_offset`.
+/// The other fields say what the glide was started under: once they no longer match, it is over.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Glide {
+    /// Rows the painted offset still has to move, positive when moving down.
+    left: isize,
+    width: u16,
+    height: u16,
+    content_generation: u64,
+}
+
+/// Rows to glide for a jump, at most two view heights so a long jump is still quick.
+fn glide_rows(from: usize, to: usize, view_height: u16) -> isize {
+    let limit = view_height as isize * 2;
+    (to as isize - from as isize).clamp(-limit, limit)
+}
+
+/// What is left after one tick: a third less, and at least one row less.
+fn glide_after_tick(left: isize) -> isize {
+    left - (left.abs() / 3).max(1) * left.signum()
+}
+
+/// The offset to paint while `left` rows of a glide remain.
+fn glide_offset(scroll_offset: usize, left: isize, max_offset: usize) -> usize {
+    scroll_offset.saturating_add_signed(-left).min(max_offset)
+}
+
+/// Rows to scroll in `direction` before leaving `block`; 0 when its edge is on screen or none of it is.
+fn unread_rows(block: &Range<usize>, view: &Range<usize>, direction: &NavDirection) -> usize {
+    if block.end <= view.start || block.start >= view.end {
+        return 0;
+    }
+    let past_edge = if matches!(direction, NavDirection::Up) {
+        view.start.saturating_sub(block.start)
+    } else {
+        block.end.saturating_sub(view.end)
+    };
+    past_edge.min(READ_STEP)
+}
+
+/// The rows of `block` that must be on screen once it is selected: all of it when it fits.
+/// Otherwise its first rows when entered from above, and its last rows when entered from below.
+fn rows_to_show(
+    block: &Range<usize>,
+    content_height: usize,
+    direction: &NavDirection,
+) -> Range<usize> {
+    if block.len() <= content_height {
+        return block.clone();
+    }
+    let shown = READ_STEP.min(content_height);
+    if matches!(direction, NavDirection::Up) {
+        block.end - shown..block.end
+    } else {
+        block.start..block.start + shown
+    }
+}
+
+fn is_on_screen(rows: &Range<usize>, view: &Range<usize>) -> bool {
+    rows.start >= view.start && rows.end <= view.end
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::*;
+
+    #[test]
+    fn tall_block_is_read_through_before_leaving_it() {
+        let block = 10..61;
+        let height = 20;
+
+        let mut top = 10;
+        let mut presses = 0;
+        loop {
+            let rows = unread_rows(&block, &(top..top + height), &NavDirection::Down);
+            if rows == 0 {
+                break;
+            }
+            assert!(rows <= READ_STEP);
+            top += rows;
+            presses += 1;
+        }
+        assert_eq!(top + height, block.end);
+        assert_eq!(presses, 11);
+
+        loop {
+            let rows = unread_rows(&block, &(top..top + height), &NavDirection::Up);
+            if rows == 0 {
+                break;
+            }
+            top -= rows;
+        }
+        assert_eq!(top, block.start);
+    }
+
+    #[test]
+    fn block_off_screen_has_nothing_to_read() {
+        assert_eq!(unread_rows(&(0..10), &(10..30), &NavDirection::Up), 0);
+        assert_eq!(unread_rows(&(30..90), &(10..30), &NavDirection::Down), 0);
+    }
+
+    #[test]
+    fn view_stays_still_when_the_target_shows() {
+        let view = 100..120;
+
+        // Fits, touching either edge of the view
+        for block in [100..105, 108..112, 115..120] {
+            let rows = rows_to_show(&block, view.len(), &NavDirection::Down);
+            assert_eq!(rows, block);
+            assert!(is_on_screen(&rows, &view));
+        }
+
+        // Fits, but is cut off
+        let rows = rows_to_show(&(118..124), view.len(), &NavDirection::Down);
+        assert!(!is_on_screen(&rows, &view));
+
+        // Too tall: the end it is entered from is already on screen
+        let rows = rows_to_show(&(110..200), view.len(), &NavDirection::Down);
+        assert_eq!(rows, 110..113);
+        assert!(is_on_screen(&rows, &view));
+        let rows = rows_to_show(&(20..110), view.len(), &NavDirection::Up);
+        assert_eq!(rows, 107..110);
+        assert!(is_on_screen(&rows, &view));
+    }
+
+    #[test]
+    fn glide_ends_exactly_on_the_scroll_offset() {
+        for (from, to) in [(0, 7), (7, 0), (0, 500), (500, 0), (30, 31)] {
+            let mut left = glide_rows(from, to, 20);
+            assert!(left.abs() <= 40);
+            let mut painted = glide_offset(to, left, 500);
+            let mut ticks = 0;
+            while left != 0 {
+                left = glide_after_tick(left);
+                let next = glide_offset(to, left, 500);
+                assert!(next.abs_diff(to) < painted.abs_diff(to));
+                painted = next;
+                ticks += 1;
+                assert!(ticks <= 40);
+            }
+            assert_eq!(painted, to);
+        }
+    }
+
+    #[test]
+    fn short_glide_starts_where_the_view_was() {
+        let left = glide_rows(12, 30, 20);
+        assert_eq!(glide_offset(30, left, 500), 12);
+        let left = glide_rows(30, 12, 20);
+        assert_eq!(glide_offset(12, left, 500), 30);
+    }
+}
+
+impl ScrollbackState {
+    /// The offset to paint: `scroll_offset`, minus what is left of a running glide.
+    pub fn painted_scroll_offset(&self) -> usize {
+        glide_offset(
+            self.scroll_offset,
+            self.glide_left(),
+            self.max_scroll_offset(),
+        )
+    }
+
+    /// Rows left in the glide. 0 once a resize or followed new text has ended it.
+    fn glide_left(&self) -> isize {
+        match self.glide {
+            Some(glide)
+                if glide.width == self.last_width
+                    && glide.height == self.viewport_height
+                    && (!self.follow_mode
+                        || glide.content_generation == self.content_generation) =>
+            {
+                glide.left
+            }
+            _ => 0,
+        }
+    }
+
+    /// Advance the glide by one tick. True when there was one, so its last step is painted too.
+    pub(super) fn step_glide(&mut self) -> bool {
+        let Some(glide) = self.glide else {
+            return false;
+        };
+        let left = glide_after_tick(self.glide_left());
+        self.glide = (left != 0).then_some(Glide { left, ..glide });
+        // The painted rows moved, and visible links with them
+        self.bump_generation();
+        true
+    }
+
+    /// Run a jump asked for by a key, and let the painted offset glide to where it lands.
+    /// `scroll_offset` is final as soon as this returns. A jump made during a glide starts from the painted offset.
+    pub fn glide_through(&mut self, jump: impl FnOnce(&mut Self)) {
+        let painted = self.painted_scroll_offset();
+        let anchor = self.row_anchor(painted);
+        jump(self);
+
+        // The jump may have measured blocks above the view, which moves the rows that were painted
+        let from = match anchor {
+            Some(anchor) => self.anchored_row(anchor),
+            None => Some(painted),
+        };
+        let left = from.map_or(0, |from| {
+            glide_rows(from, self.scroll_offset, self.viewport_height)
+        });
+        // One row is no jump, so a held key keeps up with its repeats
+        self.glide = (left.abs() > 1).then_some(Glide {
+            left,
+            width: self.last_width,
+            height: self.viewport_height,
+            content_generation: self.content_generation,
+        });
+        self.bump_generation();
+    }
+
+    /// Tie a scroll row to the entry drawn there: the entry, and how far the row is below its top.
+    fn row_anchor(&self, row: usize) -> Option<(usize, isize)> {
+        let cache = self.layout_cache.as_ref()?;
+        let range = self.visible_entry_range();
+        if range.is_empty() {
+            return None;
+        }
+        let virtual_row = cache.virtual_y.get(range.start).copied()? + row;
+        let idx = self.entry_at_virtual_row(virtual_row)?;
+        let entry_y = cache.virtual_y.get(idx).copied()?;
+        Some((idx, virtual_row as isize - entry_y as isize))
+    }
+
+    /// The scroll row an anchor from [`Self::row_anchor`] is at now. `None` when its entry is no longer shown.
+    fn anchored_row(&self, (idx, below_top): (usize, isize)) -> Option<usize> {
+        let cache = self.layout_cache.as_ref()?;
+        let range = self.visible_entry_range();
+        if !range.contains(&idx) {
+            return None;
+        }
+        let base_y = cache.virtual_y.get(range.start).copied()?;
+        let entry_y = cache.virtual_y.get(idx).copied()?.checked_sub(base_y)?;
+        Some(entry_y.saturating_add_signed(below_top))
+    }
+
+    /// Rows of entry `idx`, rows of the view below the pinned prompt header, and the prompts used to place that header.
+    /// All relative to the visible range, like `scroll_offset`.
+    fn block_and_view_rows(
+        &self,
+        idx: usize,
+    ) -> Option<(Range<usize>, Range<usize>, Vec<PromptDescriptor>)> {
+        let visible_range = self.visible_entry_range();
+        if !visible_range.contains(&idx) {
+            return None;
+        }
+        let cache = self.layout_cache.as_ref()?;
+        let base_y = cache.virtual_y.get(visible_range.start).copied()?;
+        let top = cache.virtual_y.get(idx).copied()?.checked_sub(base_y)?;
+        let height = cache.entries.get(idx)?.height as usize;
+
+        let relative_prompts = self.build_relative_prompt_descriptors(cache, &visible_range);
+        let sticky =
+            compute_sticky_layout(self.scroll_offset, self.viewport_height, &relative_prompts);
+        let view_top = self.scroll_offset + sticky.header_screen_rows() as usize;
+        let view_bottom = self.scroll_offset + self.viewport_height as usize;
+
+        Some((top..top + height, view_top..view_bottom, relative_prompts))
+    }
+
+    /// Scroll a few rows towards the end of the selected block when that end is still off screen.
+    /// False when there is nothing left to read that way, so the caller moves to the neighbour.
+    pub(super) fn read_on(&mut self, direction: NavDirection) -> bool {
+        let Some(selected_idx) = self.selected else {
+            return false;
+        };
+        if self.viewport_height == 0 || self.last_width == 0 {
+            return false;
+        }
+        self.ensure_layout_cache(self.last_width);
+        let Some((block, view, _)) = self.block_and_view_rows(selected_idx) else {
+            return false;
+        };
+
+        let rows = unread_rows(&block, &view, &direction);
+        if rows == 0 {
+            return false;
+        }
+        let target = if matches!(direction, NavDirection::Up) {
+            self.scroll_offset.saturating_sub(rows)
+        } else {
+            (self.scroll_offset + rows).min(self.max_scroll_offset())
+        };
+        if target == self.scroll_offset {
+            return false;
+        }
+        self.scroll_offset = target;
+        self.follow_mode = false;
+        self.bump_generation();
+        true
+    }
 
     // Scrolling
 
+    /// Scroll up by n rows, at once: this is the wheel. Key jumps built on it go through [`Self::glide_through`].
     pub fn scroll_up(&mut self, rows: u16) {
+        self.glide = None;
         self.scroll_offset = self.scroll_offset.saturating_sub(rows as usize);
         self.follow_mode = false;
         self.bump_generation();
@@ -356,6 +661,7 @@ impl ScrollbackState {
     /// Scroll down by n rows. A scroll that lands at the bottom moved real rows and never engages, so a fast
     /// scroll-down ending there can't re-enter follow by accident.
     pub fn scroll_down(&mut self, rows: u16) {
+        self.glide = None;
         let max_offset = self
             .total_height
             .saturating_sub(self.viewport_height as usize);
@@ -410,14 +716,18 @@ impl ScrollbackState {
 
     /// Page up: scroll viewport, then select the topmost selectable on-screen entry.
     pub fn page_up(&mut self) {
-        self.scroll_up(self.page_scroll_rows());
-        self.select_viewport_edge(/* prefer_top */ true);
+        self.glide_through(|s| {
+            s.scroll_up(s.page_scroll_rows());
+            s.select_viewport_edge(/* prefer_top */ true);
+        });
     }
 
     /// Page down: scroll viewport, then select the bottommost selectable on-screen entry.
     pub fn page_down(&mut self) {
-        self.scroll_down(self.page_scroll_rows());
-        self.select_viewport_edge(/* prefer_top */ false);
+        self.glide_through(|s| {
+            s.scroll_down(s.page_scroll_rows());
+            s.select_viewport_edge(/* prefer_top */ false);
+        });
     }
 
     /// Select selectable entry covering the visual top (`prefer_top`) or bottom row; walk inward if needed.
@@ -469,44 +779,43 @@ impl ScrollbackState {
 
     /// Half page up (Ctrl-U style).
     pub fn half_page_up(&mut self) {
-        self.scroll_up(self.viewport_height / 2);
+        self.glide_through(|s| s.scroll_up(s.viewport_height / 2));
     }
 
     /// Half page down (Ctrl-D style).
     pub fn half_page_down(&mut self) {
-        self.scroll_down(self.viewport_height / 2);
+        self.glide_through(|s| s.scroll_down(s.viewport_height / 2));
     }
 
     pub fn goto_top(&mut self) {
-        self.line_nav.reset();
-        self.scroll_offset = 0;
-        self.follow_mode = false;
-        let range = self.visible_entry_range();
-        if !range.is_empty() {
-            self.selected = self.find_first_selectable_in_range(range);
-            self.sync_current_turn();
-        }
-        self.bump_generation();
+        self.glide_through(|s| {
+            s.line_nav.reset();
+            s.scroll_offset = 0;
+            s.follow_mode = false;
+            let range = s.visible_entry_range();
+            if !range.is_empty() {
+                s.selected = s.find_first_selectable_in_range(range);
+                s.sync_current_turn();
+            }
+        });
     }
 
     pub fn goto_bottom(&mut self) {
-        self.line_nav.reset();
-        self.release_pin_reserve();
-        let max_offset = self
-            .total_height
-            .saturating_sub(self.viewport_height as usize);
-        self.scroll_offset = max_offset;
-        self.follow_mode = true;
-        // Also drop follow-preserve, or its branch in `follow_scroll_to_bottom` keeps holding the offset computed above
-        // That offset may come from estimated heights, leaving End or PageDown stuck above or wedged past the measured bottom
-        self.follow_preserve_scroll = false;
+        self.glide_through(|s| {
+            s.line_nav.reset();
+            s.release_pin_reserve();
+            s.scroll_offset = s.max_scroll_offset();
+            s.follow_mode = true;
+            // Also drop follow-preserve, or its branch in `follow_scroll_to_bottom` keeps holding the offset computed above
+            // That offset may come from estimated heights, leaving End or PageDown stuck above or wedged past the measured bottom
+            s.follow_preserve_scroll = false;
 
-        let range = self.visible_entry_range();
-        if !range.is_empty() {
-            self.selected = self.find_last_selectable_in_range(range);
-            self.sync_current_turn();
-        }
-        self.bump_generation();
+            let range = s.visible_entry_range();
+            if !range.is_empty() {
+                s.selected = s.find_last_selectable_in_range(range);
+                s.sync_current_turn();
+            }
+        });
     }
 
     pub fn toggle_follow(&mut self) {
@@ -516,11 +825,12 @@ impl ScrollbackState {
         }
     }
 
-    /// Enable follow mode and scroll to bottom.
+    /// Enable follow mode and scroll to bottom, at once.
     pub fn enable_follow_mode(&mut self) {
         self.follow_mode = true;
         self.follow_preserve_scroll = false;
         self.goto_bottom();
+        self.glide = None;
     }
 
     /// Enable follow mode without changing scroll position.
@@ -534,6 +844,7 @@ impl ScrollbackState {
     /// Like `enable_follow`, but also sets `follow_preserve_scroll` so the first `handle_follow_mode` call doesn't override the scroll position.
     /// Use after `scroll_to_entry_top` to keep the entry at the viewport top until new content arrives.
     pub fn enable_follow_with_preserve(&mut self) {
+        self.glide = None;
         self.follow_mode = true;
         self.follow_preserve_scroll = true;
         self.follow_preserve_content_generation = self.content_generation;
@@ -584,10 +895,10 @@ impl ScrollbackState {
         self.total_height > self.viewport_height as usize && self.scroll_offset < max_offset
     }
 
-    /// Ensure the selected entry is visible in the viewport, using minimal scrolling. large entries that exceed it
-    /// always show their top. Only scrolls if the entry is not fully visible. `min_page_fraction`: if the scroll is
-    /// smaller than this fraction, use it instead (disabled for large entries and at edges).
-    pub(super) fn ensure_selected_visible(&mut self, _direction: NavDirection) {
+    /// Bring the selected entry into view with the least scrolling, and none at all when it is already on screen.
+    /// An entry that fits is shown whole. A taller one shows its first rows when entered from above (`Down`) and its
+    /// last rows when entered from below (`Up`); [`Self::read_on`] scrolls through the rest.
+    pub(super) fn ensure_selected_visible(&mut self, direction: NavDirection) {
         let Some(selected_idx) = self.selected else {
             return;
         };
@@ -596,153 +907,58 @@ impl ScrollbackState {
             return;
         }
 
-        // Get scroll config (cumulative scroll math is usize)
-        let base_margin = self.appearance.scrollback.scroll.margin as usize;
-        let min_scroll = self
-            .appearance
-            .scrollback
-            .scroll
-            .min_scroll_lines(self.viewport_height) as usize;
-
-        // Get visible range; positions are relative to this range
-        let visible_range = self.visible_entry_range();
-        if !visible_range.contains(&selected_idx) {
+        if !self.visible_entry_range().contains(&selected_idx) {
             return; // Selected entry not in visible range, nothing to do
         }
 
         // Stay O(viewport): only an off-viewport selection (the path that scrolls) gets a bounded measure around it
-        // The scroll branch below re-derives scroll
         // Measuring around an on-viewport selection would jump it (see measure_around_entry)
         self.ensure_layout_cache(self.last_width);
         if !self.entry_overlaps_viewport(selected_idx) {
+            // New heights above the view move its content, so hold on to the row at the top while measuring
+            let anchor = self.row_anchor(self.scroll_offset);
             self.measure_around_entry(selected_idx, self.last_width);
+            if let Some(row) = anchor.and_then(|anchor| self.anchored_row(anchor)) {
+                self.scroll_offset = row.min(self.max_scroll_offset());
+            }
         }
 
-        // Margin only applies when there's content to show in that direction.
-        // At scroll edges, margin would just show empty space.
-        let max_scroll = self
-            .total_height
-            .saturating_sub(self.viewport_height as usize);
-        let at_top = self.scroll_offset == 0;
-        let at_bottom = self.scroll_offset >= max_scroll;
-        let top_margin = if at_top { 0 } else { base_margin };
-        let bottom_margin = if at_bottom { 0 } else { base_margin };
-
-        let Some(ref cache) = self.layout_cache else {
+        let Some((block, view, relative_prompts)) = self.block_and_view_rows(selected_idx) else {
             return;
         };
-
-        // Compute RELATIVE positions for the visible range.
-        // scroll_offset is relative to the start of visible_range, not entry 0.
-        let Some(&base_y) = cache.virtual_y.get(visible_range.start) else {
-            return;
-        };
-        let Some(&entry_y_abs) = cache.virtual_y.get(selected_idx) else {
-            return;
-        };
-        let Some(entry_info) = cache.entries.get(selected_idx) else {
-            return;
-        };
-        let entry_y = entry_y_abs - base_y;
-        let entry_height = entry_info.height;
-        let entry_bottom = entry_y + entry_height as usize;
-
-        // Build prompt descriptors relative to visible range (for sticky layout)
-        let relative_prompts = self.build_relative_prompt_descriptors(cache, &visible_range);
-
-        // Compute sticky header at current scroll position
-        let sticky =
-            compute_sticky_layout(self.scroll_offset, self.viewport_height, &relative_prompts);
-        let header_height = sticky.header_screen_rows();
-
-        // Content area bounds
-        let content_top = self.scroll_offset + header_height as usize;
-        let viewport_bottom = self.scroll_offset + self.viewport_height as usize;
-
-        // Effective bounds with margin
-        let effective_top = content_top + top_margin;
-        let effective_bottom = viewport_bottom.saturating_sub(bottom_margin);
-
-        // Check if entry is fully visible (with margin)
-        let is_fully_visible = entry_y >= effective_top && entry_bottom <= effective_bottom;
-
-        if is_fully_visible {
+        let content_height = view.end.saturating_sub(view.start);
+        let wanted = rows_to_show(&block, content_height, &direction);
+        if is_on_screen(&wanted, &view) {
             return; // No scroll needed
         }
 
-        // Check if entry fits in viewport content area
-        let content_height = self.viewport_height.saturating_sub(header_height);
-        let entry_fits = entry_height <= content_height;
+        // The margin gives way when the wanted rows nearly fill the view
+        let spare_rows = content_height.saturating_sub(wanted.len());
+        let margin = (self.appearance.scrollback.scroll.margin as usize).min(spare_rows / 2);
 
-        let old_scroll = self.scroll_offset;
-
-        if entry_y < effective_top {
-            // Entry top is clipped (or within margin): scroll up to show top with margin
-            let target_scroll = self.find_scroll_for_entry_at_content_top(
-                entry_y.saturating_sub(top_margin),
+        let target_scroll = if wanted.start < view.start {
+            self.find_scroll_for_entry_at_content_top(
+                wanted.start.saturating_sub(margin),
                 &relative_prompts,
-            );
-            self.scroll_offset = target_scroll;
-            self.follow_mode = false;
-        } else if entry_bottom > effective_bottom {
-            // Entry bottom is clipped (or within margin)
-            if entry_fits {
-                // Entry fits at current header height: try scrolling to show bottom with margin
-                let target_scroll =
-                    (entry_bottom + bottom_margin).saturating_sub(self.viewport_height as usize);
+            )
+        } else {
+            let target_scroll =
+                (wanted.end + margin).saturating_sub(self.viewport_height as usize);
 
-                // But check: at the new scroll position, will a sticky header appear that clips the entry's top?
-                let sticky_at_target =
-                    compute_sticky_layout(target_scroll, self.viewport_height, &relative_prompts);
-                let header_at_target = sticky_at_target.header_screen_rows();
-                let content_top_at_target = target_scroll + header_at_target as usize;
+            // At the new scroll position, will a sticky header appear that clips the wanted rows?
+            let sticky_at_target =
+                compute_sticky_layout(target_scroll, self.viewport_height, &relative_prompts);
+            let content_top_at_target =
+                target_scroll + sticky_at_target.header_screen_rows() as usize;
 
-                if entry_y >= content_top_at_target {
-                    // Entry top will still be visible after scroll: use this target
-                    self.scroll_offset = target_scroll;
-                } else {
-                    // Sticky header would clip the top: show top instead
-                    let target_scroll =
-                        self.find_scroll_for_entry_at_content_top(entry_y, &relative_prompts);
-                    self.scroll_offset = target_scroll;
-                }
+            if wanted.start >= content_top_at_target {
+                target_scroll
             } else {
-                // Entry doesn't fit: show top at content area top
-                let target_scroll =
-                    self.find_scroll_for_entry_at_content_top(entry_y, &relative_prompts);
-                self.scroll_offset = target_scroll;
+                self.find_scroll_for_entry_at_content_top(wanted.start, &relative_prompts)
             }
-            self.follow_mode = false;
-        }
-
-        // Apply minimum scroll: if we scrolled but less than min_scroll, use min_scroll. Only applies when. Entry fits in
-        // viewport (large entries must show their top exactly). Won't end at scroll edge (would create empty space).
-        let started_at_edge = at_top || at_bottom;
-        let new_at_top = self.scroll_offset == 0;
-        let new_at_bottom = self.scroll_offset >= max_scroll;
-        let ends_at_edge = new_at_top || new_at_bottom;
-        if min_scroll > 0
-            && entry_fits
-            && !started_at_edge
-            && !ends_at_edge
-            && self.scroll_offset != old_scroll
-        {
-            let actual_scroll = self.scroll_offset.abs_diff(old_scroll);
-
-            if actual_scroll > 0 && actual_scroll < min_scroll {
-                // Scroll more to meet minimum
-                let max_scroll = self
-                    .total_height
-                    .saturating_sub(self.viewport_height as usize);
-                if self.scroll_offset > old_scroll {
-                    // Scrolling down: add more
-                    self.scroll_offset = (old_scroll + min_scroll).min(max_scroll);
-                } else {
-                    // Scrolling up: subtract more
-                    self.scroll_offset = old_scroll.saturating_sub(min_scroll);
-                }
-            }
-        }
+        };
+        self.scroll_offset = target_scroll.min(self.max_scroll_offset());
+        self.follow_mode = false;
     }
 
     /// Build prompt descriptors relative to a visible range.
@@ -783,8 +999,18 @@ impl ScrollbackState {
         cache: &LayoutCache,
         visible_range: &Range<usize>,
     ) -> StickyHeaderLayout {
+        self.sticky_layout_at(cache, visible_range, self.scroll_offset)
+    }
+
+    /// The sticky header layout for a view scrolled to `scroll_offset`.
+    pub(super) fn sticky_layout_at(
+        &self,
+        cache: &LayoutCache,
+        visible_range: &Range<usize>,
+        scroll_offset: usize,
+    ) -> StickyHeaderLayout {
         let relative_prompts = self.build_relative_prompt_descriptors(cache, visible_range);
-        compute_sticky_layout(self.scroll_offset, self.viewport_height, &relative_prompts)
+        compute_sticky_layout(scroll_offset, self.viewport_height, &relative_prompts)
     }
 
     /// Scroll offset that puts `entry_y` (relative to the visible range's top) at the content-area top, below any

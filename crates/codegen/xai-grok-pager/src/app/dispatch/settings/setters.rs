@@ -1455,6 +1455,12 @@ pub(in crate::app::dispatch) fn set_timestamps(app: &mut AppView, new: bool) -> 
 pub(super) fn set_glass_inner(app: &mut AppView, new: bool) {
     app.current_ui.glass = Some(new);
     crate::theme::glass::set_enabled(new);
+    for agent in app.agents.values_mut() {
+        agent.scrollback.invalidate_heights();
+        for child in agent.subagent_views.values_mut() {
+            child.scrollback.invalidate_heights();
+        }
+    }
 }
 
 pub(in crate::app::dispatch) fn set_glass(app: &mut AppView, new: bool) -> Vec<Effect> {
@@ -2525,7 +2531,7 @@ pub(in crate::app::dispatch) fn save_default_thinking_level(
     }
     if changed {
         crate::app::dispatch::dispatch(
-            Action::SwitchModel(ModelChoice {
+            crate::app::actions::Action::SwitchModel(ModelChoice {
                 effort: Some(effort),
                 ..ModelChoice::new(model_id)
             }),

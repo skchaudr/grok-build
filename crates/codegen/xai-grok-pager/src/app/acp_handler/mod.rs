@@ -1554,8 +1554,14 @@ fn handle_interjection(notif: &acp::ExtNotification, app: &mut AppView) -> bool 
             }
             return false;
         }
+        agent.interjection_retry_images.remove(iid);
     }
-    agent.push_interjection_row(text);
+    if let Some(iid) = interjection_id {
+        crate::app::dispatch::queue::retire_optimistic_echo_for_agent(app, id, session_id, iid);
+    }
+    if let Some(agent) = app.agents.get_mut(&id) {
+        agent.push_interjection_row(text);
+    }
     is_active
 }
 fn handle_ext_method(ext: xai_acp_lib::AcpArgs<acp::ExtRequest>, app: &mut AppView) -> bool {

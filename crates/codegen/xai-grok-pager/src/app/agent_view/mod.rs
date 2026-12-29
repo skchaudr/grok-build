@@ -29,7 +29,8 @@
 //!       turn running, F2 cancel policy = Esc → CancelTurn (even with a draft;
 //!         the draft is preserved, unlike Ctrl+C's clear-first gesture)
 //!       otherwise, full-screen prompt pane → FocusScrollback (draft kept;
-//!         Ctrl+[ arrives as Esc, see `event_loop::ctrl_bracket_as_esc`)
+//!         Ctrl+[ switches session when nothing is waiting for Esc, and is
+//!         Esc otherwise, see `AppView::session_switch_ready`)
 //!       turn running, F2 cancel policy = Ctrl+C → Changed (swallow Esc, hint Ctrl+C)
 //!       turn cancelling → Changed (Ctrl+C escalates to Quit)
 //!       idle + non-empty prompt, minimal prompt only → ArmPending ClearPrompt (2× within 800ms, hint)
@@ -1376,9 +1377,8 @@ pub struct AgentView {
     /// Dismissed block-viewer resume state (upstream): entry/kind/selection/
     /// scroll/follow snapshot so the viewer can re-open where the user left off.
     pub(crate) block_viewer_resume: Option<BlockViewerResume>,
-    /// Set when Enter in the viewer handed focus to the prompt as a reply; the next
-    /// `FocusScrollback` consumes it and reopens the viewer at `block_viewer_resume`.
-    pub(crate) block_viewer_reply_return: bool,
+    /// Where the chat was when the keyboard left it, so Tab goes back to the same line.
+    pub(super) reading_place: Option<crate::scrollback::state::ReadingPlace>,
     /// Active scrollback search session. When `Some`, vim `/` (or `/find`) is
     /// searching the scrollback. Inert until input wiring opens it.
     pub(crate) scrollback_search: Option<ScrollbackSearchState>,
@@ -1637,6 +1637,9 @@ pub struct AgentView {
     pub display_name: Option<String>,
     /// Machine name from `--agent-choice`, shown in the session header.
     pub machine_name: Option<String>,
+    /// Set when this chat shows an agent that runs in another window: the id of its session.
+    /// `session.session_id` stays `None`, so nothing here ever loads or prompts it.
+    pub peer: Option<String>,
     /// Pi extension statuses (`pi/ui/status`), shown in the status bar.
     pub pi_statuses: std::collections::BTreeMap<String, String>,
     /// Pi extension widgets (`pi/ui/widget`), shown above the prompt.

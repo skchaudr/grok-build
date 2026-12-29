@@ -32,8 +32,8 @@ pub(super) fn dispatch_interject_on(
     dispatch_interject_on_inner(app, id, text, images, /* user_submit */ true)
 }
 
-/// Wait-start / Enter flush: same wire send, without submit side effects (voice stop, history, toast).
-pub(super) fn dispatch_interject_from_held_queue(
+/// Wait-start / Enter flush, and messages from other agents: same wire send, without submit side effects (voice stop, history, toast).
+pub(in crate::app) fn dispatch_interject_from_held_queue(
     app: &mut AppView,
     id: AgentId,
     text: String,
@@ -52,6 +52,7 @@ fn dispatch_interject_on_inner(
     // Voice is app-wide and bound to the focused composer
     // A /btw answer on another session must not commit interim text or kill dictation on the pane the user is actually talking into
     if user_submit && matches!(app.active_view, ActiveView::Agent(active) if active == id) {
+        app.peers.user_typed();
         // Hard-reset only; `text` may not be from the composer
         let _ = voice_stop_on_submit(app);
     }
@@ -98,7 +99,8 @@ fn dispatch_interject_on_inner(
     // no earlier steering row is already queued ahead of us in `shared_queue`.
     // When an earlier steer is still pending delivery, painting optimistically
     // here would place this newer steer ABOVE the earlier one in scrollback;
-    // instead let Pi's `x.ai/session/interjection` render both in delivery order.
+    // instead show it as an optimistic waiting row above the prompt and let
+    // Pi's `x.ai/session/interjection` render both in delivery order.
     let interjection_id = uuid::Uuid::new_v4().to_string();
     let has_earlier_steer = agent
         .shared_queue
@@ -118,7 +120,11 @@ fn dispatch_interject_on_inner(
     // The composer is NOT touched here: the producer that consumed composer text (the InterjectPrompt registry arm) clears it at the call site
     // Every other producer (Send now, edit-interject, plan review comments) carries non-composer text and must keep the user's draft/stash
     if user_submit {
-        agent.show_toast("Interjection sent");
+        agent.show_toast(if has_earlier_steer {
+            "Message waiting"
+        } else {
+            "Interjection sent"
+        });
     }
 
     // Image-bearing interjection: build text and image content blocks via the same helper as the queued-prompt drain path
@@ -135,6 +141,15 @@ fn dispatch_interject_on_inner(
             .extend(agent.skipped_image_send_notice(&build.skipped_display_numbers));
         Some(build.blocks)
     };
+
+    if has_earlier_steer {
+        let sid = session_id.0.to_string();
+        app.push_optimistic_prompt_echo(&sid, &interjection_id, &text, "steer");
+        let snapshot = app.shared_prompt_queue(&sid).cloned().unwrap_or_default();
+        if let Some(agent) = app.agents.get_mut(&id) {
+            agent.shared_queue = snapshot;
+        }
+    }
 
     vec![Effect::SendInterject {
         agent_id: id,
@@ -162,6 +177,7 @@ pub(super) fn dispatch_send_prompt_now(
     };
     let reconnect_pending = app.reconnect_pending;
     let external_agent = app.external_agent;
+    app.peers.user_typed();
     let Some(agent) = app.agents.get_mut(&id) else {
         return vec![];
     };

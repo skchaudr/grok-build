@@ -26,13 +26,17 @@ use crate::scrollback::blocks::tool::{
 /// before any registry lookup.
 const PARENT_TARGET: &str = "parent";
 
+/// How an MCP client names the `send_message` tool of the pager's own server (`mcp__agents__send_message`).
+const MCP_SEND_SUFFIX: &str = "__send_message";
+
 /// Unknown fields are ignored, so the direct input and the `variant`-tagged `ToolInput`
 /// envelope both parse.
 #[derive(Deserialize)]
 struct SentMessageWireInput {
     /// A missing id still renders the text; the row then names a bare `subagent`.
-    #[serde(default)]
+    #[serde(default, alias = "to")]
     subagent_id: Option<String>,
+    #[serde(alias = "message")]
     text: String,
     #[serde(default)]
     delivery: Option<serde_json::Value>,
@@ -58,7 +62,22 @@ impl SentMessageWireInput {
     }
 }
 
+/// The call is `send_message` of an MCP server, by its title or by the name Claude's adapter gives beside it.
+fn is_mcp_send(tool_call: &acp::ToolCall) -> bool {
+    tool_call.title.ends_with(MCP_SEND_SUFFIX)
+        || tool_call
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("claudeCode"))
+            .and_then(|claude| claude.get("toolName"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name.ends_with(MCP_SEND_SUFFIX))
+}
+
 pub(super) fn is_tool(tool_call: &acp::ToolCall) -> bool {
+    if is_mcp_send(tool_call) {
+        return true;
+    }
     match tool_call
         .meta
         .as_ref()
@@ -127,6 +146,12 @@ fn presentation(
                 reason: output.to_string(),
             },
         },
+        // Other agents' tools have no output of this kind; their status says whether the message went out.
+        None if tool_call.status == acp::ToolCallStatus::Completed
+            && (is_mcp_send(tool_call) || tool_call.raw_output.is_none()) =>
+        {
+            SentMessagePresentation::Sent
+        }
         None => SentMessagePresentation::Rejected {
             reason: content_text(tool_call).unwrap_or_else(|| {
                 "Message was not accepted or delivery details are unavailable.".to_owned()

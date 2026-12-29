@@ -1171,6 +1171,10 @@ pub enum Action {
     DashboardChangeLocation {
         input: String,
     },
+    /// `/agent-limit`: how many messages agents may send each other. `input` is what follows the command.
+    SetAgentLimit {
+        input: String,
+    },
     /// Confirm the dashboard worktree-label dialog: create the next dashboard agent in a fresh git worktree rooted at `app.cwd`.
     /// `label` names the worktree; `None` auto-generates one.
     /// Any prompt stashed when the dialog opened (a prompt-send) is replayed into the new agent.
@@ -1904,6 +1908,14 @@ pub enum Effect {
     /// This is the non-leader fallback for the FleetView roster.
     /// Issued while the dashboard is open and NOT in leader mode so the dashboard shows idle sessions instead of being empty.
     FetchDashboardSessions,
+    /// Read which agents run in other Grok windows and in plain terminals.
+    FetchPeers,
+    /// Send what the user typed in the chat of another window's agent to that window.
+    CallPeer {
+        agent_id: AgentId,
+        socket: std::path::PathBuf,
+        call: crate::app::peers::Call,
+    },
     /// Fetch the saved sessions of every project for the session list at the left of the chat.
     FetchSidebarSessions,
     /// Find the main repository of each of these session directories that is a worktree.
@@ -3136,6 +3148,16 @@ pub enum TaskResult {
     /// Saved sessions of every project, for the session list. `None` when the fetch failed: the list keeps what it has.
     SidebarSessionsLoaded {
         sessions: Option<Vec<crate::app::roster::RosterEntry>>,
+    },
+    /// The agents outside this window. `None` when they could not be read: the old ones stay.
+    PeersLoaded {
+        peers: Option<Vec<crate::app::peers::Peer>>,
+    },
+    /// What became of a message to another window's agent.
+    PeerCalled {
+        agent_id: AgentId,
+        text: String,
+        result: Result<(), String>,
     },
     /// Worktree directories and their main repository, `~`-shortened.
     SidebarProjectsResolved {

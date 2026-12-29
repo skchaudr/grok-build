@@ -41,13 +41,12 @@ fn utc_ms_to_local(ms: i64) -> DateTime<Local> {
         .map(|utc| utc.with_timezone(&Local))
         .unwrap_or_else(Local::now)
 }
-/// A replayed tool or thinking row starts at its transcript time, as messages do; live rows keep `Local::now()`.
+/// A replayed tool or thinking row starts at its transcript time (or `None` when absent); live rows keep `Local::now()`.
 fn stamp_replayed_row(scrollback: &mut ScrollbackState, id: EntryId, meta: &NotificationMeta) {
     if meta.is_replay
-        && let Some(ms) = meta.agent_timestamp_ms
         && let Some(entry) = scrollback.get_by_id_mut(id)
     {
-        entry.created_at = Some(utc_ms_to_local(ms));
+        entry.created_at = meta.agent_timestamp_ms.map(utc_ms_to_local);
     }
 }
 
@@ -1475,10 +1474,10 @@ impl AcpUpdateTracker {
             entry_id
         });
         if is_new
-            && let Some(ts_ms) = meta.agent_timestamp_ms
+            && (meta.is_replay || meta.agent_timestamp_ms.is_some())
             && let Some(entry) = scrollback.get_by_id_mut(id)
         {
-            entry.created_at = Some(utc_ms_to_local(ts_ms));
+            entry.created_at = meta.agent_timestamp_ms.map(utc_ms_to_local);
         }
         if meta.is_replay {
             scrollback.push_chunk_to_agent_deferred(id, &text)
@@ -1933,6 +1932,16 @@ impl AcpUpdateTracker {
         scrollback: &mut ScrollbackState,
     ) -> bool {
         let text = extract_text_from_content(&chunk.content);
+        if chunk_meta_flag(&chunk, super::claude_subagents::AGENT_MESSAGE_META) {
+            // It arrives while tools run, so they stay as they are; text after it starts a new row.
+            if let Some(agent_id) = self.current_agent_msg.take() {
+                scrollback.finish_running(agent_id);
+            }
+            scrollback.push_block(RenderBlock::UserPrompt(
+                crate::scrollback::blocks::UserPromptBlock::interjection(text),
+            ));
+            return true;
+        }
         if self.skip_next_skill_body {
             self.skip_next_skill_body = false;
             return false;
@@ -1970,7 +1979,7 @@ impl AcpUpdateTracker {
                 .is_replay
                 .then(|| meta.turn_start_ms.or(meta.agent_timestamp_ms))
                 .flatten();
-            if prompt_index.is_some() || replay_ts.is_some() {
+            if prompt_index.is_some() || meta.is_replay {
                 for idx in (0..scrollback.len()).rev() {
                     if let Some(entry) = scrollback.get_mut(idx)
                         && let RenderBlock::UserPrompt(ref mut block) = entry.block
@@ -1983,8 +1992,8 @@ impl AcpUpdateTracker {
                         {
                             block.prompt_index = Some(pi);
                         }
-                        if let Some(ms) = replay_ts {
-                            entry.created_at = Some(utc_ms_to_local(ms));
+                        if meta.is_replay {
+                            entry.created_at = replay_ts.map(utc_ms_to_local);
                         }
                         break;
                     }
@@ -2084,10 +2093,10 @@ impl AcpUpdateTracker {
         block.prompt_index = prompt_index;
         let entry_id = scrollback.push_block(RenderBlock::UserPrompt(block));
         let ts_ms = meta.turn_start_ms.or(meta.agent_timestamp_ms);
-        if let Some(ms) = ts_ms
+        if (meta.is_replay || ts_ms.is_some())
             && let Some(entry) = scrollback.get_by_id_mut(entry_id)
         {
-            entry.created_at = Some(utc_ms_to_local(ms));
+            entry.created_at = ts_ms.map(utc_ms_to_local);
         }
         true
     }

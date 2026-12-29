@@ -408,26 +408,12 @@ pub(in crate::app::dispatch) fn dispatch_new_session_from_tab(app: &mut AppView)
     let mut effects = dispatch_new_session_inner(app, None);
     effects
 }
-/// Sibling that returns the new `AgentId` alongside the effects.
-/// Used by `dispatch_dashboard_dispatch` so it doesn't rely on the (correct-but-brittle) `app.agents.last()` lookup.
-pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
+/// Add an empty chat in `cwd` to the app. It has no session yet, and it is not brought on screen.
+pub(in crate::app) fn insert_agent(
     app: &mut AppView,
-    model_id: Option<acp::ModelId>,
-    stay_on_welcome: bool,
-) -> (AgentId, Vec<Effect>) {
-    let (previous_session_id, effective_cwd, inherit_worktree) = match get_active_agent(app) {
-        Some(a) => (
-            a.session.session_id.clone(),
-            a.session.cwd.clone(),
-            a.session.is_worktree,
-        ),
-        None => (None, app.cwd.clone(), false),
-    };
-    let mut effects = unregister_session_effect(previous_session_id);
-    // Drop the unused home husk before creating the real agent: a husk the
-    // user never typed into must not survive a New Agent from the dashboard.
-    effects.extend(abandon_unused_home_session(app));
-    reseed_tip_for_new_session(app);
+    cwd: std::path::PathBuf,
+    is_worktree: bool,
+) -> AgentId {
     let agent_id = AgentId(app.next_agent_id);
     app.next_agent_id += 1;
     let mut scrollback = ScrollbackState::new();
@@ -441,8 +427,8 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
             models: app.models.clone(),
             state: AgentState::Idle,
             tracker: AcpUpdateTracker::new(),
-            cwd: effective_cwd.clone(),
-            is_worktree: inherit_worktree,
+            cwd,
+            is_worktree,
             forked_from: None,
             pending_prompts: std::collections::VecDeque::new(),
             next_queue_id: 0,
@@ -478,8 +464,7 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
     );
     app.agents.insert(agent_id, agent);
     configure_agent_composer(app, agent_id);
-    {
-        let agent = app.agents.get_mut(&agent_id).unwrap();
+    if let Some(agent) = app.agents.get_mut(&agent_id) {
         // Pi seam: the composer's @-file-search starts hidden for external
         // profiles (Pi owns its own tool surface). `configure_agent_composer`
         // above carries the stock-Grok composer defaults.
@@ -493,6 +478,29 @@ pub(in crate::app::dispatch) fn dispatch_new_session_inner_with_id(
         agent.apply_credit_balance(app.credit_balance.clone(), app.auto_topup.clone());
         agent.active_pane = ActivePane::Prompt;
     }
+    agent_id
+}
+/// Sibling that returns the new `AgentId` alongside the effects.
+/// Used by `dispatch_dashboard_dispatch` so it doesn't rely on the (correct-but-brittle) `app.agents.last()` lookup.
+pub(in crate::app) fn dispatch_new_session_inner_with_id(
+    app: &mut AppView,
+    model_id: Option<acp::ModelId>,
+    stay_on_welcome: bool,
+) -> (AgentId, Vec<Effect>) {
+    let (previous_session_id, effective_cwd, inherit_worktree) = match get_active_agent(app) {
+        Some(a) => (
+            a.session.session_id.clone(),
+            a.session.cwd.clone(),
+            a.session.is_worktree,
+        ),
+        None => (None, app.cwd.clone(), false),
+    };
+    let mut effects = unregister_session_effect(previous_session_id);
+    // Drop the unused home husk before creating the real agent: a husk the
+    // user never typed into must not survive a New Agent from the dashboard.
+    effects.extend(abandon_unused_home_session(app));
+    reseed_tip_for_new_session(app);
+    let agent_id = insert_agent(app, effective_cwd.clone(), inherit_worktree);
     if stay_on_welcome {
         app.home_session_agent = Some(agent_id);
         app.optimistic_home_husk = Some(agent_id);
@@ -600,28 +608,84 @@ pub(crate) fn dispatch_prewarm_welcome_session(app: &mut AppView) -> Vec<Effect>
     app.welcome_prewarm_agent = Some(agent_id);
     effects
 }
-/// When `pi_keep_multi_agent` is off (default), `/new` fully replaces the
+/// When `pi_keep_multi_agent` is off (default), `/new` in grok-pi fully replaces the
 /// **current** session: the active agent tab is dropped (its Pi session is
 /// abandoned — Pi switches to the fresh session). Other idle agent tabs in
 /// the dashboard are left untouched. Returns the unregister effect for the
 /// dropped session. When the toggle is on this is a no-op (the current agent
 /// is preserved so the dashboard can switch back to it).
 fn drop_active_agent_for_replacement(app: &mut AppView) -> Vec<Effect> {
-    if app.current_ui.pi_keep_multi_agent {
+    // Only a host with one session has to give the old chat up; pi-acp keeps it and its running turn.
+    let label = app.agent_label(app.active_view.agent_id());
+    if app.current_ui.pi_keep_multi_agent
+        || !crate::slash::external_common::is_single_session_host(label)
+    {
         return vec![];
     }
     // Only the currently active agent is replaced. Agents sitting idle in
     // other dashboard tabs stay alive so the user can still switch to them.
-    let id = match app.active_view {
-        ActiveView::Agent(id) => id,
-        _ => return vec![],
-    };
-    let Some(agent) = app.agents.shift_remove(&id) else {
+    let Some((agent, effects)) = take_active_agent(app) else {
         return vec![];
     };
-    let effects = unregister_session_effect(agent.session.session_id);
+    drop(agent);
     if !effects.is_empty() {
         crate::memory_release::release_retained_memory("new-replace-agent");
+    }
+    effects
+}
+
+/// Take the chat on screen out of the app, with the effect that unregisters its session.
+fn take_active_agent(app: &mut AppView) -> Option<(AgentView, Vec<Effect>)> {
+    let ActiveView::Agent(id) = app.active_view else {
+        return None;
+    };
+    let agent = app.agents.shift_remove(&id)?;
+    let effects = unregister_session_effect(agent.session.session_id.clone());
+    Some((agent, effects))
+}
+
+/// Replace the empty chat on screen, or the unused session behind the welcome screen, with a new one in `app.cwd`.
+/// It runs the same kind of agent and keeps the text typed so far.
+pub(in crate::app::dispatch) fn restart_empty_chat(app: &mut AppView) -> Vec<Effect> {
+    let on_welcome = matches!(app.active_view, ActiveView::Welcome);
+    let prewarmed = on_welcome && app.welcome_prewarm_agent.is_some();
+    let replaced = if on_welcome {
+        app.welcome_prewarm_agent.or(app.home_session_agent)
+    } else {
+        app.active_view.agent_id()
+    };
+    // Without a session waiting behind it, the welcome screen starts the next one in `app.cwd` anyway.
+    let Some(replaced) = replaced.and_then(|id| app.agents.get(&id)) else {
+        return vec![];
+    };
+    let choice = replaced.machine_name.as_deref().and_then(|name| {
+        app.machine_picker
+            .as_ref()
+            .and_then(|picker| picker.choice_named(name))
+            .cloned()
+    });
+    let mut effects = Vec::new();
+    let mut old = None;
+    if on_welcome {
+        effects.extend(discard_welcome_prewarm(app));
+    } else if let Some((agent, dropped)) = take_active_agent(app) {
+        effects.extend(dropped);
+        old = Some(agent);
+    }
+    app.pending_session_agent = choice;
+    let (id, created) = dispatch_new_session_inner_with_id(app, None, on_welcome);
+    effects.extend(created);
+    if prewarmed {
+        app.home_session_agent = None;
+        app.optimistic_home_husk = None;
+        app.welcome_prewarm_agent = Some(id);
+    }
+    if let Some(mut old) = old
+        && let Some(agent) = app.agents.get_mut(&id)
+    {
+        std::mem::swap(&mut agent.prompt, &mut old.prompt);
+        agent.prompt.slash_controller.set_cwd(&app.cwd);
+        agent.prompt.file_search.retarget(&app.cwd);
     }
     effects
 }

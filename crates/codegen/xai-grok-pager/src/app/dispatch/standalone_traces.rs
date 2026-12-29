@@ -421,7 +421,26 @@ pub(crate) fn leave_view(app: &mut AppView) {
 }
 
 /// `v` in a trace view: back to the list, then the session's follow deck (calls, timings, hooks, stats).
+/// From a workflow hub transcript, open a deck-only modal over the transcript so `trace_return` stays parked.
 pub(crate) fn open_deck(app: &mut AppView, row: xai_grok_traces::SessionRow) {
+    let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
+    if agent.parked_hub().is_some() {
+        let index = xai_grok_traces::TraceIndex::open(&xai_grok_traces::default_db_path())
+            .map_err(|e| tracing::warn!(%e, "workflow hub: traces index open failed"))
+            .ok();
+        let found = index.as_ref().and_then(|idx| idx.session(&row.id).ok().flatten());
+        let (Some(index), Some(row)) = (index, found) else {
+            if let Some(controls) = agent.trace_controls.as_deref_mut() {
+                controls.set_status("no timings recorded for this agent yet");
+            }
+            return;
+        };
+        let mut state = crate::views::traces_modal::TracesModalState::open_with_hosts(Some(index), Vec::new());
+        state.deck_only = true;
+        state.open_follow_row(row);
+        agent.active_modal = Some(ActiveModal::Traces { state: Box::new(state) });
+        return;
+    }
     leave_view(app);
     let Some(agent) = super::ctx::get_active_agent_mut(app) else { return };
     agent.side_panel.open = false;

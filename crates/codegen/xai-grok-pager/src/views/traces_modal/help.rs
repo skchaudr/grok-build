@@ -114,16 +114,24 @@ pub(crate) fn trace_view_hints(lines: bool) -> Vec<HintItem> {
     hints
 }
 
-/// The same view opened from the workflow hub: Esc and Tab stay with the step, and there is no deck behind it.
+/// The same view opened from the workflow hub: Esc and Tab stay with the step, `v` opens the agent's timings,
+/// and `m` messages the running step.
 pub(crate) fn hub_view_hints(lines: bool) -> Vec<HintItem> {
     let mut hints = trace_view_hints(lines);
-    hints.retain(|h| h.label != "deck");
     for h in &mut hints {
         match h.label.as_ref() {
             "back" => h.description = Some("Back to the workflow, on the same step".into()),
             "next live" => h.description = Some("The step's next running agent (Shift+Tab: previous)".into()),
+            "deck" => h.description = Some("This agent's calls and timings (Esc: back here)".into()),
             _ => {}
         }
+    }
+    let mut message = HintItem::new(key!('m'), "message step");
+    message.description = Some("Message the running step".into());
+    if let Some(pos) = hints.iter().position(|h| h.label == "deck") {
+        hints.insert(pos + 1, message);
+    } else {
+        hints.push(message);
     }
     hints
 }

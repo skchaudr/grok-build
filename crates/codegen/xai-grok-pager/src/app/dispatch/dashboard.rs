@@ -796,7 +796,7 @@ fn location_picker_label(path: &std::path::Path) -> String {
 }
 /// Resolve a raw location-picker / `/cd` path string to an absolute path, expanding a leading `~` and joining relative paths against `cwd`.
 /// Returns `None` for empty input or when `~` can't be expanded. The caller validates that the result is a directory.
-pub(super) fn resolve_location_input(
+pub(in crate::app) fn resolve_location_input(
     input: &str,
     cwd: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
@@ -817,13 +817,21 @@ pub(super) fn resolve_location_input(
         Some(cwd.join(expanded))
     }
 }
+/// The folder of the chat on screen, else the one new chats start in.
+fn chat_folder(app: &AppView) -> std::path::PathBuf {
+    app.active_view
+        .agent_id()
+        .and_then(|id| app.agents.get(&id))
+        .map_or_else(|| app.cwd.clone(), |agent| agent.session.cwd.clone())
+}
 /// Open the dashboard's location picker.
 /// Seeds the candidate list with the current cwd (marked `(current)`) followed by recent project directories from session history.
 /// Idempotent: a no-op if the picker is already open or the dashboard isn't active.
 pub(super) fn dispatch_dashboard_open_location_picker(app: &mut AppView) -> Vec<Effect> {
     use crate::views::dashboard::{LocationCandidate, LocationPickerState};
     if !matches!(app.active_view, ActiveView::AgentDashboard) {
-        app.show_toast("Open the dashboard (/dashboard) to change location");
+        let folder = crate::recent_dirs::display_path(&chat_folder(app));
+        app.show_toast(&format!("{folder}. Change it with /cd <folder>"));
         return vec![];
     }
     if app
@@ -878,9 +886,51 @@ pub(super) fn dispatch_dashboard_open_location_picker(app: &mut AppView) -> Vec<
 /// Resolves and validates the path; on success updates `app.cwd` and the process cwd (so newly dispatched sessions spawn there) and closes the modal.
 /// On failure the modal stays open with an inline error and the cwd is unchanged.
 pub(super) fn dispatch_dashboard_change_location(app: &mut AppView, input: String) -> Vec<Effect> {
+    /// `/cd <folder>` in a chat or on the welcome screen: an empty chat moves there, a started one stays.
+    fn change_chat_location(app: &mut AppView, input: &str) -> Vec<Effect> {
+        let Some(path) =
+            resolve_location_input(input, &chat_folder(app)).filter(|path| path.is_dir())
+        else {
+            app.show_toast(&format!("Not a folder: {}", input.trim()));
+            return vec![];
+        };
+        let started = app
+            .active_view
+            .agent_id()
+            .and_then(|id| app.agents.get(&id))
+            .is_some_and(|agent| {
+                agent.peer.is_some()
+                    || super::scrollback_has_user_messages(&agent.scrollback)
+                    || agent.session.loading_replay
+                    || !agent.session.pending_prompts.is_empty()
+                    || agent.session.state.is_busy()
+            });
+        if started {
+            app.show_toast("This chat has started. Open a new one, then use /cd");
+            return vec![];
+        }
+        let has_git = path.ancestors().any(|p| p.join(".git").exists());
+        app.cwd = path.clone();
+        app.cwd_has_git_ancestor = has_git;
+        crate::git_info::populate_from_cwd_async(path.clone());
+        if let Some(d) = app.dashboard.as_mut() {
+            d.cwd = path.clone();
+            d.cwd_has_git_ancestor = has_git;
+            d.dispatch.slash_controller.set_cwd(&path);
+            d.dispatch.file_search.retarget(&path);
+            if !has_git {
+                d.dispatch_worktree = false;
+            }
+        }
+        let display = crate::recent_dirs::display_path(&path);
+        let mut effects = vec![Effect::SetWorkingDir { path }];
+        effects.extend(super::session::lifecycle::restart_empty_chat(app));
+        app.show_toast(&format!("\u{2192} {display}"));
+        effects
+    }
+
     if !matches!(app.active_view, ActiveView::AgentDashboard) {
-        app.show_toast("Open the dashboard (/dashboard) to change location");
-        return vec![];
+        return change_chat_location(app, &input);
     }
     let path = match resolve_location_input(&input, &app.cwd).filter(|p| p.is_dir()) {
         Some(p) => p,
@@ -998,13 +1048,22 @@ pub(super) fn dispatch_dashboard_confirm_worktree(
     );
     effects
 }
-/// Cycle the dashboard overlay to the prev (-1) / next (+1) agent in the visible row order, wrapping at the ends.
-/// Attaches overlay chrome on the first cycle from a session not opened via the dashboard.
+/// Switch to the prev (-1) / next (+1) session, wrapping at the ends.
+/// A chat not opened from the dashboard walks the session list's rows, saved sessions included.
+/// Otherwise this cycles the dashboard overlay in the visible row order, and attaches overlay chrome on the first cycle
+/// from a session not opened via the dashboard.
 pub(super) fn dispatch_dashboard_overlay_cycle(app: &mut AppView, delta: i32) -> Vec<Effect> {
     use crate::views::dashboard::DashboardRowId;
     let ActiveView::Agent(current) = app.active_view else {
         return vec![];
     };
+    let from_dashboard = app
+        .dashboard
+        .as_ref()
+        .is_some_and(|d| d.attached_agent == Some(current));
+    if app.session_sidebar_available() && !from_dashboard {
+        return super::session_sidebar::cycle(app, delta);
+    }
     if app.agents.len() <= 1 {
         return vec![];
     }
@@ -1106,10 +1165,12 @@ pub(super) fn dispatch_dashboard_dispatch(
         }
         return vec![];
     }
-    // One Pi RPC host owns one mutable active session. Starting another while a
+    // A grok-pi RPC host owns one mutable active session. Starting another while a
     // local turn is running would retarget later events/prompts to the new Pi
-    // context, so fail closed until the current turn settles.
-    let pi_host = app.external_agent && crate::slash::external_common::is_pi_label(app.agent_label(None));
+    // context, so fail closed until the current turn settles. pi-acp starts one Pi
+    // per session and needs none of this.
+    let pi_host = app.external_agent
+        && crate::slash::external_common::is_single_session_host(app.agent_label(None));
     if pi_host
         && app
             .agents
@@ -1148,6 +1209,7 @@ pub(super) fn dispatch_dashboard_dispatch(
             )
         });
     let (prompt_text, mut pasted_images, chip_elements) = prompt_state.into_submission();
+    app.peers.user_typed();
     log_dashboard_launched("prompt");
     // Pi's headless RPC process is a single-session host. Keep exactly one live
     // local AgentView before issuing `new_session`; completed sessions remain in
@@ -1911,6 +1973,10 @@ pub(super) fn dispatch_dashboard_stop(app: &mut AppView) -> Vec<Effect> {
                     app.show_toast("Session is no longer in the list");
                     vec![]
                 }
+                Some(e) if e.origin.kind == crate::app::peers::PEER_ORIGIN => {
+                    app.show_toast("This session is running in another window");
+                    vec![]
+                }
                 Some(e) if e.origin.kind == "conversation" => {
                     app.show_toast("Deleting chat conversations isn't supported yet");
                     vec![]
@@ -2142,6 +2208,10 @@ fn delete_dashboard_row(
                 app.show_toast("Session is no longer in the list");
                 return vec![];
             };
+            if entry.origin.kind == crate::app::peers::PEER_ORIGIN {
+                app.show_toast("This session is running in another window");
+                return vec![];
+            }
             if entry.origin.kind == "conversation" {
                 app.show_toast("Deleting chat conversations isn't supported yet");
                 return vec![];

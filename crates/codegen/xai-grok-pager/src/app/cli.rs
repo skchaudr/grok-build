@@ -8,6 +8,9 @@ use std::path::PathBuf;
 pub enum Command {
     /// Run Grok without the interactive UI
     Agent(Box<AgentArgs>),
+    /// Reach the other agents in the user's Grok (run by agents)
+    #[command(hide = true)]
+    Agents(crate::app::agent_tools::AgentsArgs),
     /// Show the configuration Grok discovers for this directory
     Inspect {
         /// Emit machine-readable JSON output.

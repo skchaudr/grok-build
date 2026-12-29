@@ -1073,7 +1073,7 @@ pub fn set_tool_card_click_action(value: ToolCardClickAction) {
 // -- Transcript navigation ---------------------------------------------------
 
 thread_local! {
-    static TRANSCRIPT_NAVIGATION_CURRENT: Cell<TranscriptNavigation> = const { Cell::new(TranscriptNavigation::Lines) };
+    static TRANSCRIPT_NAVIGATION_CURRENT: Cell<TranscriptNavigation> = const { Cell::new(TranscriptNavigation::Blocks) };
     static TRANSCRIPT_NAVIGATION_LOADED: Cell<bool> = const { Cell::new(false) };
 }
 

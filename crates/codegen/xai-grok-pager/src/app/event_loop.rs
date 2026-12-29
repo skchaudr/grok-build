@@ -1210,6 +1210,7 @@ pub(crate) async fn run(
     // `leader_mode` only controls whether we additionally poll the leader roster (see the roster-poll arm below)
     app.leader_mode = connection.leader_status_rx.is_some();
     app.session_sidebar.open = crate::views::session_sidebar::load_persisted_open();
+    let mut peer_rx = app.start_peers();
     app.external_agent = args.launches_external_agent();
     app.agent_info = connection.agent_info.clone();
     // acpx mode: `grok-acpx-acp` reports itself as `acpx`; flow steps get the taller subagent preview.
@@ -2458,6 +2459,7 @@ pub(crate) async fn run(
                 None => std::future::pending().await,
             }
         };
+        let peers_wake = sleep_until(Instant::from_std(app.peers_deadline()));
         let sidebar_wake_at = app.session_sidebar_deadline().map(Instant::from_std);
         let sidebar_wake = async move {
             match sidebar_wake_at {
@@ -2960,15 +2962,39 @@ pub(crate) async fn run(
                 }
             }
 
-            // Session list: load the chat the cursor rests on, or read the saved sessions again
+            // Session list: read the saved sessions again
             _ = sidebar_wake => {
-                let shown = app.active_view;
                 let effects = app.wake_session_sidebar();
                 if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
                     break;
                 }
-                if app.active_view != shown {
-                    presenter.request(false);
+            }
+
+            // Announce this window's chats, and read the other windows while their agents are on screen
+            _ = peers_wake => {
+                let effects = app.wake_peers();
+                if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                    break;
+                }
+            }
+
+            // A request of another window or of an agent's tools
+            incoming = async {
+                match peer_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match incoming {
+                    Some(incoming) => {
+                        let effects = app.answer_call(incoming);
+                        if process_effects(effects, &mut tasks, &mut app, &progress_tx) {
+                            break;
+                        }
+                        schedule_tick(&mut animation_tick_at, &app, tick_interval);
+                        presenter.request(false);
+                    }
+                    None => peer_rx = None,
                 }
             }
 
@@ -3635,10 +3661,10 @@ struct RoutedInputEvent {
 fn tty_suspend_armed(app: &AppView) -> bool {
     app.pending_editor.is_some() || app.pending_pager_path.is_some()
 }
-/// Ctrl+[ is Esc, as in a terminal without the Kitty protocol and in vim.
-/// With `DISAMBIGUATE_ESCAPE_CODES` pushed it arrives as its own key, so map it back here,
-/// before any view sees it; that keeps Esc reachable when a host app (dictation) swallows Esc.
-fn ctrl_bracket_as_esc(event: Event) -> Event {
+/// Ctrl+[ as Esc, as in a terminal without the Kitty protocol and in vim.
+/// With `DISAMBIGUATE_ESCAPE_CODES` pushed it arrives as its own key. `AppView` calls this when the chord does not
+/// switch session, before any view sees it; that keeps Esc reachable when a host app (dictation) swallows Esc.
+pub(super) fn ctrl_bracket_as_esc(event: Event) -> Event {
     match event {
         Event::Key(key)
             if key.code == KeyCode::Char('[') && key.modifiers == KeyModifiers::CONTROL =>
@@ -3653,12 +3679,12 @@ fn ctrl_bracket_as_esc(event: Event) -> Event {
     }
 }
 
+/// Leaves Ctrl+[ alone: `AppView` decides whether it switches session or is Esc.
 fn normalize_input_event(
     timed: TimedInputEvent,
     live_input_started_at: std::time::Instant,
 ) -> RoutedInputEvent {
     let TimedInputEvent { event, arrived_at } = timed;
-    let event = ctrl_bracket_as_esc(event);
     let is_startup_replay = arrived_at < live_input_started_at;
     #[cfg(target_os = "linux")]
     {
@@ -4634,20 +4660,24 @@ fn traces_state_mut(app: &mut AppView) -> Option<&mut crate::views::traces_modal
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Ctrl+[ reaches every view as a bare Esc (the Kitty protocol reports it as its own key); other Ctrl chords and a plain `[` pass through.
+    /// Input normalization leaves Ctrl+[ alone, so `AppView` can switch session with it.
+    #[test]
+    fn ctrl_bracket_survives_normalization() {
+        let at = std::time::Instant::now();
+        let key = KeyEvent::new(KeyCode::Char('['), KeyModifiers::CONTROL);
+        let routed = normalize_input_event(
+            TimedInputEvent {
+                event: Event::Key(key),
+                arrived_at: at,
+            },
+            at,
+        );
+        assert_eq!(routed.event, Event::Key(key));
+    }
+    /// When it does not switch session, Ctrl+[ becomes a bare Esc (the Kitty protocol reports it as its own key); other Ctrl chords and a plain `[` pass through.
     #[test]
     fn ctrl_bracket_is_esc() {
-        let at = std::time::Instant::now();
-        let routed = |key: KeyEvent| {
-            normalize_input_event(
-                TimedInputEvent {
-                    event: Event::Key(key),
-                    arrived_at: at,
-                },
-                at,
-            )
-            .event
-        };
+        let routed = |key: KeyEvent| ctrl_bracket_as_esc(Event::Key(key));
         assert_eq!(
             routed(KeyEvent::new(KeyCode::Char('['), KeyModifiers::CONTROL)),
             Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))

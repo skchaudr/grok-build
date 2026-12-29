@@ -18,19 +18,25 @@ const MARKER: &str = "\u{25B8}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     label: &'static str,
-    /// The keys the screen receives, in order.
+    /// The keys the screen receives, in order. Empty for a non-selectable section heading.
     keys: Vec<KeyCode>,
     /// The current value of a setting; choosing it keeps the menu open.
     value: Option<String>,
+    /// True when this row is a non-selectable section heading.
+    section: bool,
 }
 
 impl MenuItem {
+    pub fn section(label: &'static str) -> Self {
+        Self { label, keys: Vec::new(), value: None, section: true }
+    }
+
     pub fn action(label: &'static str, key: KeyCode) -> Self {
         Self::sequence(label, vec![key])
     }
 
     pub fn sequence(label: &'static str, keys: Vec<KeyCode>) -> Self {
-        Self { label, keys, value: None }
+        Self { label, keys, value: None, section: false }
     }
 
     pub fn toggle(label: &'static str, key: KeyCode, on: bool) -> Self {
@@ -38,7 +44,11 @@ impl MenuItem {
     }
 
     pub fn setting(label: &'static str, key: KeyCode, value: &str) -> Self {
-        Self { label, keys: vec![key], value: Some(value.to_string()) }
+        Self { label, keys: vec![key], value: Some(value.to_string()), section: false }
+    }
+
+    fn is_selectable(&self) -> bool {
+        !self.section
     }
 
     fn hint(&self) -> String {
@@ -71,13 +81,35 @@ pub struct ActionMenu {
 
 impl ActionMenu {
     pub fn new(title: impl Into<String>, items: Vec<MenuItem>) -> Self {
-        Self { title: title.into(), items, selected: 0 }
+        let selected = items.iter().position(MenuItem::is_selectable).unwrap_or(0);
+        Self { title: title.into(), items, selected }
     }
 
     /// Fresh values after a setting changed; the selection stays on the same row.
     pub fn set_items(&mut self, items: Vec<MenuItem>) {
         self.selected = self.selected.min(items.len().saturating_sub(1));
+        if items.get(self.selected).is_some_and(|i| !i.is_selectable()) {
+            self.selected = items.iter().position(MenuItem::is_selectable).unwrap_or(0);
+        }
         self.items = items;
+    }
+
+    fn step_selectable(&self, forward: bool) -> usize {
+        let len = self.items.len();
+        if len == 0 {
+            return 0;
+        }
+        for step in 1..=len {
+            let idx = if forward {
+                (self.selected + step) % len
+            } else {
+                (self.selected + len - step) % len
+            };
+            if self.items[idx].is_selectable() {
+                return idx;
+            }
+        }
+        self.selected
     }
 
     pub fn handle_key(&mut self, key: &KeyEvent) -> MenuOutcome {
@@ -86,14 +118,17 @@ impl ActionMenu {
         {
             return MenuOutcome::Unchanged;
         }
-        let last = self.items.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | 'g') => MenuOutcome::Close,
-            KeyCode::Down | KeyCode::Char('j') => self.select(if self.selected >= last { 0 } else { self.selected + 1 }),
-            KeyCode::Up | KeyCode::Char('k') => self.select(if self.selected == 0 { last } else { self.selected - 1 }),
+            KeyCode::Down | KeyCode::Char('j') => self.select(self.step_selectable(true)),
+            KeyCode::Up | KeyCode::Char('k') => self.select(self.step_selectable(false)),
             KeyCode::Enter | KeyCode::Char(' ') => self.choose(self.selected),
             code => {
-                match self.items.iter().position(|item| item.keys == [code]) {
+                match self
+                    .items
+                    .iter()
+                    .position(|item| item.is_selectable() && item.keys == [code])
+                {
                     Some(index) => {
                         self.selected = index;
                         self.choose(index)
@@ -114,11 +149,11 @@ impl ActionMenu {
 
     fn choose(&self, index: usize) -> MenuOutcome {
         match self.items.get(index) {
-            Some(item) => MenuOutcome::Choose {
+            Some(item) if item.is_selectable() => MenuOutcome::Choose {
                 keys: item.keys.iter().map(|code| KeyEvent::new(*code, KeyModifiers::NONE)).collect(),
                 stay: item.value.is_some(),
             },
-            None => MenuOutcome::Close,
+            _ => MenuOutcome::Close,
         }
     }
 
@@ -153,6 +188,19 @@ impl ActionMenu {
         let value_x = hint_x - VALUE_W;
         for (offset, (index, item)) in self.items.iter().enumerate().skip(first).take(rows).enumerate() {
             let row = y + 2 + offset as u16;
+            if item.section {
+                let heading = format!("── {} ", item.label);
+                let pad = inner.saturating_sub(heading.width() + 3);
+                let full = format!("{heading}{}", "─".repeat(pad));
+                buf.set_stringn(
+                    x + 2,
+                    row,
+                    full,
+                    inner.saturating_sub(2),
+                    Style::default().fg(theme.gray).add_modifier(Modifier::BOLD),
+                );
+                continue;
+            }
             let selected = index == self.selected;
             let label = if selected {
                 buf.set_string(x + 2, row, MARKER, Style::default().fg(theme.accent_assistant));

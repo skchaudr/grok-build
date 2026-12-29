@@ -964,6 +964,7 @@ impl WorkbenchState {
             Route::Library => {
                 let mut items = Vec::new();
                 let selected = self.library.selected_entry().is_some();
+                items.push(MenuItem::section("Workflow"));
                 if self.can_open() {
                     items.push(MenuItem::action("Open", KeyCode::Enter));
                 }
@@ -974,16 +975,15 @@ impl WorkbenchState {
                     items.push(MenuItem::action("Duplicate", ch('d')));
                     items.push(MenuItem::action("Delete", ch('X')));
                 }
-                items.push(MenuItem::action("Filter the list", ch('/')));
+                items.push(MenuItem::section("Go to"));
                 items.push(MenuItem::action("Latest run", ch('l')));
                 items.push(MenuItem::action("All runs", ch('a')));
                 items.push(MenuItem::action("Sessions", ch('s')));
-                items.push(MenuItem::action("Refresh", ch('r')));
                 items.push(MenuItem::action("Go to the chat (alt+w returns)", ch('t')));
+                items.push(MenuItem::section("View"));
+                items.push(MenuItem::action("Filter the list", ch('/')));
+                items.push(MenuItem::action("Refresh", ch('r')));
                 items.push(MenuItem::action("Panels and theme", ch('c')));
-                for (index, spec) in self.panels.specs().iter().enumerate() {
-                    items.push(MenuItem::toggle(spec.label, ch(spec.key), self.panels.is_on(index)));
-                }
                 items.push(MenuItem::action("Every key", ch('?')));
                 items
             }

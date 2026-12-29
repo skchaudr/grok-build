@@ -109,7 +109,7 @@ impl AgentView {
         None
     }
 
-    fn child_composer_owns_keys(&self) -> bool {
+    pub(super) fn child_composer_owns_keys(&self) -> bool {
         self.composer_route() == ComposerRoute::ChildSession
             && self.active_subagent.is_none()
             && self.active_pane == AgentPane::Prompt
@@ -367,7 +367,14 @@ impl AgentView {
         {
             hints.push(HintItem::new(def.default_key, "steer"));
         }
-        hints.push(HintItem::new(key!(Esc), "transcript"));
+        hints.push(HintItem::new(
+            key!(Esc),
+            if self.prompt.text().is_empty() {
+                "back"
+            } else {
+                "transcript"
+            },
+        ));
         Some(hints)
     }
 }

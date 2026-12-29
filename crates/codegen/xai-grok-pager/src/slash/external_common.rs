@@ -52,6 +52,16 @@ pub fn is_claude_label(label: Option<&str>) -> bool {
     })
 }
 
+/// True when the agent's process holds one active session: `grok-pi` (grok-pi-acp). `pi` (pi-acp) starts one Pi per session.
+pub fn is_single_session_host(label: Option<&str>) -> bool {
+    label.is_some_and(|l| {
+        l.rsplit('/')
+            .next()
+            .unwrap_or(l)
+            .eq_ignore_ascii_case("grok-pi")
+    })
+}
+
 /// True when an external-agent label names Pi: `pi` (pi-acp, and Pi's own session info) or `grok-pi` (grok-pi-acp).
 pub fn is_pi_label(label: Option<&str>) -> bool {
     label.is_some_and(|l| {

@@ -14,7 +14,7 @@ mod types;
 pub mod verb_group;
 
 pub use layout::compute_paint_window;
-pub use line_nav::{LineNavRows, LinePage};
+pub use line_nav::{LineNavRows, LinePage, ReadingPlace, SelectKind, SelectMotion};
 pub use timeline::{TimelineEntry, TimelineMarker, TimelineMarkerKind, TimelineTool};
 pub(crate) use timeline::TimelineFileSummary;
 pub use types::*;
@@ -204,6 +204,10 @@ pub struct ScrollbackState {
     /// Frame tick counter for animations (increments each render tick).
     tick: u64,
 
+    /// A key jump whose painted offset is still catching up with `scroll_offset`.
+    /// See [`painted_scroll_offset`](Self::painted_scroll_offset).
+    glide: Option<nav::Glide>,
+
     // Appearance
     /// Current appearance configuration (hot-reloadable).
     appearance: AppearanceConfig,
@@ -308,6 +312,7 @@ impl ScrollbackState {
             structural_scroll_anchor: None,
             thinking_display_mode: DisplayMode::Collapsed,
             tick: 0,
+            glide: None,
             appearance: AppearanceConfig::default(),
             batch_depth: 0,
             gaps_may_be_dirty: false,
@@ -475,13 +480,15 @@ impl ScrollbackState {
         self.tick
     }
 
-    /// A redraw is requested only when an animated entry (running wave accent or unexpired finish-flash) is actually
-    /// inside the viewport window. Redrawing an otherwise static screen at ~30fps is pure waste: the frame diff would
-    /// be empty.
+    /// A redraw is requested only while a glide runs, or when an animated entry (running wave accent or unexpired
+    /// finish-flash) is actually inside the viewport window. Redrawing an otherwise static screen at ~30fps is pure
+    /// waste: the frame diff would be empty.
     pub fn tick(&mut self) -> bool {
         self.tick = self.tick.wrapping_add(1);
 
-        let mut needs_redraw = !self.running.is_empty() && self.any_running_in_viewport();
+        let gliding = self.step_glide();
+        let mut needs_redraw =
+            gliding || (!self.running.is_empty() && self.any_running_in_viewport());
 
         // Finish-flash: O(flashing) over recently-finished entries, not O(entries) over the whole scrollback. Emit one
         // final redraw when a flash expires so the accent repaints in its static state. Otherwise the last-painted bright
@@ -534,10 +541,10 @@ impl ScrollbackState {
         self.tick
     }
 
-    /// Check if animation ticks are needed. Off-screen running entries don't need ticks. Finish-flashes deliberately do
-    /// not demand ticks: they animate opportunistically while ticks flow for other reasons.
+    /// Check if animation ticks are needed: a glide always needs them, off-screen running entries don't. Finish-flashes
+    /// deliberately do not demand ticks: they animate opportunistically while ticks flow for other reasons.
     pub fn needs_animation(&self) -> bool {
-        !self.running.is_empty() && self.any_running_in_viewport()
+        self.glide.is_some() || (!self.running.is_empty() && self.any_running_in_viewport())
     }
 
     /// Whether an expanded Edit/Write diff is currently inside the viewport.
@@ -2005,6 +2012,7 @@ impl ScrollbackState {
     }
 
     pub fn restore_viewport_snapshot(&mut self, snap: ViewportSnapshot) {
+        self.glide = None;
         self.scroll_offset = snap.scroll_offset;
         self.follow_mode = snap.follow_mode;
         self.follow_preserve_scroll = snap.follow_preserve_scroll;
@@ -2031,6 +2039,7 @@ impl ScrollbackState {
     ///
     /// Clamps to `[0, max_offset]` and disables follow mode since the user is explicitly positioning the viewport.
     pub fn set_scroll_offset(&mut self, offset: usize) {
+        self.glide = None;
         let max_offset = self
             .total_height
             .saturating_sub(self.viewport_height as usize);

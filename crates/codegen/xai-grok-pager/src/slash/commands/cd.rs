@@ -1,7 +1,8 @@
-//! `/cd [path]`: change the working directory new dashboard sessions spawn in.
+//! `/cd [path]`: change the folder agents start in.
 //!
-//! With no argument it opens the dashboard's location picker; with a path it changes directly.
-//! Both only work on the dashboard: anywhere else the dispatcher prints a toast pointing the user at `/dashboard`.
+//! On the dashboard, no argument opens the location picker and a path changes directly.
+//! In a chat without messages and on the welcome screen, a path moves the chat there and no argument shows the folder.
+//! A chat that has started stays where it is.
 //! See `dispatch_dashboard_open_location_picker` and `dispatch_dashboard_change_location`.
 
 use crate::app::actions::Action;
@@ -12,13 +13,10 @@ pub struct CdCommand;
 impl SlashCommand for CdCommand {
     slash_meta! {
         name: "cd",
-        description: "Change the working directory for new agents",
-        usage: "/cd [path]",
+        description: "Change the folder of a new chat",
+        usage: "/cd [folder]",
         takes_args: true,
-        // `/cd` only makes sense on the dashboard (it changes where the dashboard dispatches new agents).
-        // Hide it from completion everywhere else (the agent view and the welcome screen)
-        dashboard_only: true,
-        arg_placeholder: "path",
+        arg_placeholder: "folder",
     }
 
     fn run(&self, _ctx: &mut CommandExecCtx, args: &str) -> CommandResult {

@@ -277,7 +277,8 @@ impl UserPromptBlock {
         }
     }
 
-    /// Prefix/body/skill styles. Bold only when `terminal_native` (minimal mode).
+    /// Prefix/body/skill styles. Bold when `terminal_native` (minimal mode) or
+    /// when `bg_light` is `Reset` (no prompt band, e.g. glass).
     /// Cyan pointer when `accent_user` is Reset so OSC 12 leaves the host cursor alone.
     fn prompt_styles(theme: &Theme, terminal_native: bool) -> (Style, Style, Style) {
         let prefix_color = match theme.accent_user {
@@ -287,7 +288,7 @@ impl UserPromptBlock {
         let mut prefix_style = theme.fg(prefix_color);
         let mut text_style = theme.fg(theme.text_primary);
         let mut skill_style = theme.fg(theme.accent_skill);
-        if terminal_native {
+        if terminal_native || theme.bg_light == ratatui::style::Color::Reset {
             prefix_style = prefix_style.add_modifier(Modifier::BOLD);
             text_style = text_style.add_modifier(Modifier::BOLD);
             skill_style = skill_style.add_modifier(Modifier::BOLD);

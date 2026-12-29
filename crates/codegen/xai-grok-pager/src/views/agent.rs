@@ -1482,8 +1482,8 @@ pub(crate) fn build_hints(
             }
             if vim_mode
                 && let (Some(h), Some(l)) = (
-                    registry.key_for(ActionId::PrevTurn),
-                    registry.key_for(ActionId::NextTurn),
+                    registry.key_for(ActionId::PrevResponse),
+                    registry.key_for(ActionId::NextResponse),
                 )
             {
                 hints.push(HintItem::paired(l, h, "turn").pinned());

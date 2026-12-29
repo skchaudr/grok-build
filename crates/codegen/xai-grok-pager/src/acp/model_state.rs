@@ -101,9 +101,9 @@ pub struct ModelState {
     /// `initialize` reported `agentCapabilities.promptCapabilities.image`.
     /// External agents (Claude) advertise this instead of per-model `acceptsImages`.
     agent_prompt_images: bool,
-    /// Config id of a category-`model` select the agent advertised in place of `models`.
-    /// `/model` then sends `session/set_config_option`. `None` keeps `session/set_model`
-    /// (native Grok, pi-acp, claude-acp 0.16.2).
+    /// Config id of a category-`model` select the agent advertised in place of (or alongside)
+    /// `models`. `/model` then sends `session/set_config_option`. `None` keeps `session/set_model`
+    /// (native Grok, claude-acp 0.16.2).
     pub model_config_id: Option<String>,
     /// Config id of the standard agent-level thought-level select, when advertised.
     pub thought_level_config_id: Option<String>,
@@ -657,16 +657,42 @@ const THOUGHT_LEVEL_CONFIG_ID_META: &str = "x.ai/thoughtLevelConfigId";
 /// The advertised option list itself, so the settings rows see options the model catalog does not use.
 const CONFIG_OPTIONS_META: &str = "x.ai/configOptions";
 
-/// Standard ACP agents may advertise models only as a `model`-category select config option (Codex, DSH, claude-agent-acp).
-/// Use the explicit `models` state when present; otherwise build one from the first model-category option (id may differ).
+/// Standard ACP agents may advertise models as a `model`-category select config option (Codex, DSH, claude-agent-acp),
+/// or advertise both explicit `models` and a matching `model`-category config option (pi-acp).
+/// Use the explicit `models` state when present (attaching config-option metadata when the model-category select lists
+/// the same model ids); otherwise build one from the first model-category option (id may differ).
 pub fn models_or_config_option(
     models: Option<acp::SessionModelState>,
     config_options: Option<&[acp::SessionConfigOption]>,
 ) -> Option<acp::SessionModelState> {
-    if models.is_some() {
-        return models;
+    if let Some(mut state) = models {
+        if let Some(options) = config_options
+            && let Some(option) = advertised_model_option(options)
+            && let acp::SessionConfigKind::Select(select) = &option.kind
+            && let Some(entries) = config_select_entries(select)
+            && !entries.is_empty()
+        {
+            let explicit_ids: std::collections::HashSet<&str> = state
+                .available_models
+                .iter()
+                .map(|m| m.model_id.0.as_ref())
+                .collect();
+            let option_ids: std::collections::HashSet<&str> =
+                entries.iter().map(|o| o.value.0.as_ref()).collect();
+            if explicit_ids == option_ids {
+                let meta = state.meta.get_or_insert_default();
+                attach_config_option_meta(
+                    meta,
+                    &mut state.available_models,
+                    option.id.0.to_string(),
+                    options,
+                );
+            }
+        }
+        return Some(state);
     }
-    let option = config_options.and_then(advertised_model_option)?;
+    let options = config_options?;
+    let option = advertised_model_option(options)?;
     let acp::SessionConfigKind::Select(select) = &option.kind else {
         return None;
     };
@@ -685,44 +711,48 @@ pub fn models_or_config_option(
         available.insert(0, acp::ModelInfo::new(current.clone(), current.clone()));
     }
     let mut meta = acp::Meta::new();
+    attach_config_option_meta(&mut meta, &mut available, option.id.0.to_string(), options);
+    Some(acp::SessionModelState::new(current, available).meta(meta))
+}
+
+fn attach_config_option_meta(
+    meta: &mut acp::Meta,
+    available: &mut [acp::ModelInfo],
+    model_config_id: String,
+    config_options: &[acp::SessionConfigOption],
+) {
     meta.insert(
         MODEL_CONFIG_ID_META.to_string(),
-        serde_json::Value::String(option.id.0.to_string()),
+        serde_json::Value::String(model_config_id),
     );
-    if let Some(options) = config_options
-        && let Ok(value) = serde_json::to_value(options)
-    {
+    if let Ok(value) = serde_json::to_value(config_options) {
         meta.insert(CONFIG_OPTIONS_META.to_string(), value);
     }
-    if let Some(thought) = config_options.and_then(advertised_thought_level_option)
+    if let Some(thought) = advertised_thought_level_option(config_options)
         && let acp::SessionConfigKind::Select(select) = &thought.kind
-        && let Some(options) = thought_level_effort_options(select)
+        && let Some(effort_options) = thought_level_effort_options(select)
+        && let Ok(effort_options_value) = serde_json::to_value(&effort_options)
     {
         meta.insert(
             THOUGHT_LEVEL_CONFIG_ID_META.to_string(),
             serde_json::Value::String(thought.id.0.to_string()),
         );
         let current_effort = parse_canonical_effort_token(select.current_value.0.as_ref());
-        for model in &mut available {
-            let mut model_meta = acp::Meta::new();
+        for model in available {
+            let model_meta = model.meta.get_or_insert_default();
             model_meta.insert(
                 "supportsReasoningEffort".to_owned(),
                 serde_json::Value::Bool(true),
             );
-            model_meta.insert(
-                "reasoningEfforts".to_owned(),
-                serde_json::to_value(&options).expect("reasoning effort options serialize"),
-            );
+            model_meta.insert("reasoningEfforts".to_owned(), effort_options_value.clone());
             if let Some(effort) = current_effort {
                 model_meta.insert(
                     REASONING_EFFORT_META_KEY.to_owned(),
                     reasoning_effort_meta_value(effort),
                 );
             }
-            model.meta = Some(model_meta);
         }
     }
-    Some(acp::SessionModelState::new(current, available).meta(meta))
 }
 
 fn advertised_model_option(
@@ -985,6 +1015,91 @@ mod tests {
         .category(acp::SessionConfigOptionCategory::Model);
         let got = models_or_config_option(Some(explicit), Some(&[option])).unwrap();
         assert_eq!(got.current_model_id.0.as_ref(), "x");
+    }
+
+    #[test]
+    fn explicit_models_with_same_config_option_ids_use_config_option_switch() {
+        let mut model_meta = acp::Meta::new();
+        model_meta.insert("custom".to_owned(), serde_json::Value::Bool(true));
+        let mut m2 = acp::ModelInfo::new("m2", "Explicit Two");
+        m2.meta = Some(model_meta);
+        let explicit = acp::SessionModelState::new(
+            "m2",
+            vec![m2, acp::ModelInfo::new("m1", "Explicit One")],
+        );
+        let option = acp::SessionConfigOption::select(
+            "model",
+            "Model",
+            "m1",
+            vec![
+                acp::SessionConfigSelectOption::new("m1", "One"),
+                acp::SessionConfigSelectOption::new("m2", "Two"),
+            ],
+        )
+        .category(acp::SessionConfigOptionCategory::Model);
+        let got = models_or_config_option(Some(explicit), Some(&[option])).unwrap();
+        let names: Vec<&str> = got
+            .available_models
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Explicit Two", "Explicit One"]);
+        assert_eq!(
+            got.available_models[0]
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("custom")),
+            Some(&serde_json::Value::Bool(true))
+        );
+        let model_id = got.current_model_id.clone();
+        let state: ModelState = Some(got).into();
+        assert_eq!(state.model_config_id.as_deref(), Some("model"));
+        assert_eq!(state.current_model_name().as_deref(), Some("Explicit Two"));
+        assert_eq!(state.config_options.len(), 1);
+        let wire = model_switch_wire(
+            acp::SessionId::new("s1"),
+            &model_id,
+            None,
+            None,
+            state.model_config_id.as_deref(),
+            state.thought_level_config_id.as_deref(),
+        );
+        assert!(matches!(wire, ModelSwitchWire::SetConfigOption(_)));
+    }
+
+    #[test]
+    fn explicit_models_with_different_config_option_ids_keep_set_model() {
+        let explicit = acp::SessionModelState::new(
+            "m1",
+            vec![
+                acp::ModelInfo::new("m1", "Explicit One"),
+                acp::ModelInfo::new("m2", "Explicit Two"),
+            ],
+        );
+        let option = acp::SessionConfigOption::select(
+            "model",
+            "Model",
+            "m1",
+            vec![
+                acp::SessionConfigSelectOption::new("m1", "One"),
+                acp::SessionConfigSelectOption::new("m3", "Three"),
+            ],
+        )
+        .category(acp::SessionConfigOptionCategory::Model);
+        let got = models_or_config_option(Some(explicit), Some(&[option])).unwrap();
+        let model_id = got.current_model_id.clone();
+        let state: ModelState = Some(got).into();
+        assert!(state.model_config_id.is_none());
+        assert_eq!(state.current_model_name().as_deref(), Some("Explicit One"));
+        let wire = model_switch_wire(
+            acp::SessionId::new("s1"),
+            &model_id,
+            None,
+            None,
+            state.model_config_id.as_deref(),
+            state.thought_level_config_id.as_deref(),
+        );
+        assert!(matches!(wire, ModelSwitchWire::SetModel(_)));
     }
 
     #[test]

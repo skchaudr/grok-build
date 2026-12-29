@@ -70,6 +70,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
         Some(Command::Agent(_)) => return None,
         Some(Command::Dashboard) | Some(Command::Traces { .. }) => return None,
         Some(Command::Live) => (Entrypoint::Cli, Interactivity::Interactive),
+        Some(Command::Agents(_)) => (Entrypoint::Cli, Interactivity::Unattended),
         #[cfg(feature = "stock-agent")]
         Some(Command::Login { .. }) => (Entrypoint::Cli, Interactivity::Interactive),
         #[cfg(feature = "stock-mcp")]
@@ -135,6 +136,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Version { .. }
             | Command::Completions { .. }
             | Command::Live
+            | Command::Agents(_)
             | Command::Traces { .. }
             | Command::DiskUsage(_),
         ) => false,
@@ -2422,6 +2424,10 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 return xai_grok_pager::models::list_available_models(&agent_config).await;
+            }
+            Command::Agents(agents_args) => {
+                // No tracing here: stdout belongs to the MCP client.
+                return xai_grok_pager::app::agent_tools::run(agents_args).await;
             }
             Command::Leader(leader_args) => {
                 init_tracing_simple("cli");

@@ -783,7 +783,7 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         ),
 
         TaskResult::RosterLoaded { sessions } => {
-            app.leader_roster = sessions;
+            app.leader_roster = app.with_peers(sessions);
             app.dashboard_sessions_loading = false;
             vec![]
         }
@@ -793,7 +793,7 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             vec![]
         }
         TaskResult::DashboardSessionsLoaded { sessions } => {
-            app.dashboard_local_sessions = sessions;
+            app.dashboard_local_sessions = app.with_peers(sessions);
             app.dashboard_sessions_loading = false;
             vec![]
         }
@@ -801,6 +801,18 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             Some(sessions) => app.set_session_sidebar_roster(sessions),
             None => vec![],
         },
+        TaskResult::PeersLoaded { peers } => match peers {
+            Some(peers) => app.set_peers(peers),
+            None => vec![],
+        },
+        TaskResult::PeerCalled {
+            agent_id,
+            text,
+            result,
+        } => {
+            app.peer_called(agent_id, &text, result);
+            vec![]
+        }
         TaskResult::SidebarProjectsResolved { projects } => {
             app.session_sidebar.projects.extend(projects);
             app.refresh_session_sidebar(true);
@@ -2279,6 +2291,21 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             error,
             remaining,
         } => {
+            let session_id = app
+                .agents
+                .get(&agent_id)
+                .and_then(|agent| agent.session.session_id.as_ref())
+                .map(|sid| sid.0.to_string());
+            if let Some(sid) = session_id.as_deref() {
+                for (_, interjection_id, _) in &remaining {
+                    crate::app::dispatch::queue::retire_optimistic_echo_for_agent(
+                        app,
+                        agent_id,
+                        sid,
+                        interjection_id,
+                    );
+                }
+            }
             if let Some(agent) = app.agents.get_mut(&agent_id) {
                 for (text, interjection_id, _blocks) in remaining.into_iter().rev() {
                     agent.self_interjection_ids.remove(&interjection_id);
@@ -2311,7 +2338,9 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
                             steer: false,
                         });
                 }
-                agent.show_toast(&format!("Interjection failed. Requeued: {error}"));
+                agent.show_toast(&format!(
+                    "Message not sent: {error}. It is back in the queue."
+                ));
             }
             vec![]
         }

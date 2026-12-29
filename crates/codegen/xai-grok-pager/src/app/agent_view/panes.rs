@@ -41,22 +41,26 @@ impl AgentView {
                 self.set_active_pane(AgentPane::Prompt, false);
                 return InputOutcome::Changed;
             }
-            if key.code == KeyCode::Tab
-                && self.dock_shown
+            // Shift+Tab goes to the panes below the chat; Tab alone always goes back to the prompt
+            if !key.modifiers.contains(KeyModifiers::SHIFT) || key.code != KeyCode::Tab {
+                return InputOutcome::Action(Action::FocusPrompt);
+            }
+        }
+        if !viewer_has_input
+            && (key.code == KeyCode::BackTab
+                || (key.code == KeyCode::Tab && key.modifiers == KeyModifiers::SHIFT))
+        {
+            if self.dock_shown
                 && !self.dock_hidden
                 && self.set_active_pane(AgentPane::Dock, false)
             {
                 self.dock_cursor = 0;
                 return InputOutcome::Changed;
             }
-            if key.code == KeyCode::Tab
-                && self.tasks.overlay.visible
-                && self.set_active_pane(AgentPane::Tasks, false)
-            {
+            if self.tasks.overlay.visible && self.set_active_pane(AgentPane::Tasks, false) {
                 self.tasks.overlay.focused = true;
                 return InputOutcome::Changed;
             }
-            return InputOutcome::Action(Action::FocusPrompt);
         }
         if key!(Enter).matches(key)
             && let Some(target) = self.highlighted_link_target().cloned()
@@ -75,6 +79,13 @@ impl AgentView {
         let action = registry.lookup_with_mode(key, When::ScrollbackFocused, self.vim_mode);
         if action == Some(ActionId::OpenBlockViewer) && self.try_open_child_from_selected_row() {
             return InputOutcome::Changed;
+        }
+        // Enter replies to the block; the viewer's other key still opens it
+        if action == Some(ActionId::OpenBlockViewer)
+            && key!(Enter).matches(key)
+            && let Some(outcome) = self.reply_from_chat()
+        {
+            return outcome;
         }
         if self.vim_mode
             && key!('x').matches(key)

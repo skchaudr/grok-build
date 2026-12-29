@@ -541,6 +541,14 @@ impl AgentView {
 
         // Traces: sub-views and editors own Esc; the ledger's Esc closes.
         if let ActiveModal::Traces { state } = modal {
+            if state.deck_only
+                && state.on_deck()
+                && key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('v'))
+            {
+                self.active_modal = None;
+                return InputOutcome::Changed;
+            }
             let top = !crate::views::traces_modal::wants_esc(state);
             // `grok traces` has no prompt behind the modal: leaving the ledger leaves the process.
             if top
@@ -557,8 +565,14 @@ impl AgentView {
             return crate::views::traces_modal::handle_traces_key(state, key);
         }
 
-        // Acpx: the screens own Esc until the ledger has nothing left to clear.
+        // Acpx: the screens own Esc until the ledger has nothing left to clear; F4 toggles it closed.
         if let ActiveModal::Acpx { state } = modal {
+            if key.code == KeyCode::F(4) && key.modifiers.is_empty() {
+                return acpx_outcome(
+                    crate::views::acpx_modal::AcpxOutcome::Close,
+                    &mut self.active_modal,
+                );
+            }
             if key.code == KeyCode::Esc && !state.wants_esc() {
                 self.active_modal = None;
                 return InputOutcome::Changed;
@@ -566,8 +580,14 @@ impl AgentView {
             return acpx_outcome(state.handle_key(key), &mut self.active_modal);
         }
 
-        // Workbench: it owns Esc (return stack) and every text input inside it.
+        // Workbench: it owns Esc (return stack) and every text input inside it; OpenWorkflows (Alt+W / F5) toggles it closed.
         if let ActiveModal::Workbench { state } = modal {
+            if registry.matches_id(crate::actions::ActionId::OpenWorkflows, key) {
+                return workbench_outcome(
+                    crate::views::workflow_workbench::WorkbenchOutcome::Close,
+                    &mut self.active_modal,
+                );
+            }
             return workbench_outcome(state.handle_key(key), &mut self.active_modal);
         }
 
@@ -1435,40 +1455,9 @@ impl AgentView {
                                     .to_string();
 
                                 if trimmed == "resume" {
-                                    let prev = {
-                                        let ActiveModal::CommandPalette { entries, state, .. } =
-                                            self.active_modal.as_ref().unwrap()
-                                        else {
-                                            unreachable!()
-                                        };
-                                        Some(crate::views::modal::PaletteSnapshot {
-                                            entries: entries.clone(),
-                                            state: state.clone(),
-                                        })
-                                    };
-                                    self.active_modal = Some(ActiveModal::SessionPicker {
-                                        state: crate::views::picker::PickerState::default(),
-                                        entries: None,
-                                        loading: true,
-                                        lanes: Default::default(),
-                                        previous_palette: prev,
-                                        window: crate::views::modal_window::ModalWindowState::new(),
-                                        content_results: None,
-                                        content_loading: false,
-                                        generation: 0,
-                                        detail_seq: 0,
-                                        deep_search_seq: 0,
-                                        entries_query: None,
-                                        source_filter:
-                                            crate::views::session_picker::SourceFilter::default(),
-                                        pending_delete: None,
-                                        preview_scroll: 0,
-                                        search_mode: false,
-                                        preview_mode: false,
-                                        preview_messages: None,
-                                    });
-
-                                    return InputOutcome::Action(Action::FetchSessionList);
+                                    // Same path as typing `/resume`: the session list, or the picker where it cannot show.
+                                    self.active_modal = None;
+                                    return InputOutcome::Action(Action::ShowSessionPicker);
                                 }
 
                                 let is_picker =

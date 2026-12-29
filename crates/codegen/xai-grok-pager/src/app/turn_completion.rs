@@ -593,6 +593,18 @@ pub(super) fn finalize_child_view_turn(
     {
         return false;
     }
+    let idle = !child.session.state.is_busy() && child.session.current_prompt_id.is_none();
+    let has_nameless_close = child.unidentified_child_turn_closed_ms.is_some()
+        || child.unidentified_child_turn_closed_prompt.is_some();
+    // First named ending after a nameless close while idle belongs to that same turn.
+    // A stale duplicate of an already-ended prompt must not consume the nameless close.
+    if let Some(pid) = signal_pid.filter(|_| idle && has_nameless_close) {
+        if child.ended_child_prompt_ids.insert(pid.to_string()) {
+            child.unidentified_child_turn_closed_ms = None;
+            child.unidentified_child_turn_closed_prompt = None;
+        }
+        return false;
+    }
     let mut other_prompt = false;
     if let Some(pid) = signal_pid.filter(|pid| {
         let current = child.session.current_prompt_id.as_deref();
@@ -610,8 +622,7 @@ pub(super) fn finalize_child_view_turn(
     }) {
         return false;
     }
-    if !other_prompt && !child.session.state.is_busy() && child.session.current_prompt_id.is_none()
-    {
+    if !other_prompt && idle {
         return false;
     }
 

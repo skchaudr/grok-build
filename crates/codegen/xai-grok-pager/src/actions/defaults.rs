@@ -291,8 +291,8 @@ pub(super) fn default_actions(
             id: ActionId::ToggleFold,
             label: "fold",
             description: "Expand / collapse",
-            default_key: key!('e'),
-            alt_keys: vec![],
+            default_key: key!('z'),
+            alt_keys: vec![key!('e')],
             category: Category::ConversationAction,
             context: When::ScrollbackFocused,
             hint_priority: Some(3),
@@ -314,7 +314,7 @@ pub(super) fn default_actions(
             hint_key_display: None,
             requires_confirmation: false,
             long_help: Some(
-                "Folds or unfolds every scrollback entry at once, unlike e which toggles only the selected row.\nCollapse a long transcript to scan headers, then expand it all back.\nThinking blocks have their own toggle, Ctrl+E.",
+                "Folds or unfolds every scrollback entry at once, unlike z which toggles only the selected row.\nCollapse a long transcript to scan headers, then expand it all back.\nThinking blocks have their own toggle, Ctrl+E.",
             ),
         },
         ActionDef {
@@ -397,8 +397,9 @@ pub(super) fn default_actions(
             id: ActionId::OpenBlockViewer,
             label: "view",
             description: "Open in viewer",
-            default_key: key!(Enter),
-            alt_keys: vec![key!('f', CONTROL)],
+            // Enter replies in a chat; it only opens group headers, subagents and blocks of a Traces view
+            default_key: key!('f', CONTROL),
+            alt_keys: vec![key!(Enter)],
             category: Category::ConversationAction,
             context: When::ScrollbackFocused,
             hint_priority: None,
@@ -794,7 +795,7 @@ pub(super) fn default_actions(
             hint_key_display: None,
             requires_confirmation: false,
             long_help: Some(
-                "Turns auto-approve (YOLO) on or off for this session.\nWhile on, the agent runs every tool call (edits, shell, deletes) with no per-action confirmation.\nThis is a permission policy, separate from Shift+Tab thinking-level cycling; use with care.",
+                "Turns auto-approve (YOLO) on or off for this session.\nWhile on, the agent runs every tool call (edits, shell, deletes) with no per-action confirmation.\nThis is a permission policy, separate from Shift+Tab thinking-level cycling; use with care.\nWith the keyboard in the conversation, Ctrl+O opens every tool call instead.",
             ),
         },
         ActionDef {
@@ -989,7 +990,7 @@ pub(super) fn default_actions(
             hint_key_display: Some("F6"),
             requires_confirmation: false,
             long_help: Some(
-                "Opens a slim list of your sessions, grouped by project, at the left of the chat.\n↑/↓ show each session's chat as you stop on it, Enter gives that chat the keyboard, Esc returns to the chat you came from.\nPress it again in the list to close it; from the chat it takes you back to the list.",
+                "Opens a slim list of your sessions, grouped by project, at the left of the chat.\n↑/↓ choose a session, Enter opens it, / searches older sessions, Esc goes back.\nPress it again in the list to close it; from the chat it takes you back to the list.",
             ),
         },
         // Register all in-dashboard shortcuts through the registry under `When::DashboardFocused`
@@ -1248,13 +1249,13 @@ pub(super) fn default_actions(
             id: ActionId::DashboardOverlayPrev,
             label: "prev session",
             description: "Previous session",
-            // Not Ctrl+[: that is Esc everywhere (see `event_loop::normalize_input_event`)
+            // Ctrl+[ is handled in `AppView::handle_input_at_with_paste_provenance`: it is Esc while something is open
             default_key: key!(PageUp, CONTROL),
             alt_keys: vec![],
             category: Category::Dashboard,
             context: When::DashboardOverlay,
             hint_priority: None,
-            hint_key_display: Some("Ctrl+PgUp"),
+            hint_key_display: Some("Ctrl+["),
             requires_confirmation: false,
             long_help: None,
         },
@@ -1267,7 +1268,7 @@ pub(super) fn default_actions(
             category: Category::Dashboard,
             context: When::DashboardOverlay,
             hint_priority: None,
-            hint_key_display: Some("Ctrl+PgDn"),
+            hint_key_display: Some("Ctrl+]"),
             requires_confirmation: false,
             long_help: None,
         },

@@ -474,21 +474,23 @@ impl AgentView {
             return InputOutcome::Changed;
         }
 
-        // 0c2. Left on an empty prompt opens the Agent Dashboard, the same as Ctrl+\ (an empty composer has no cursor motion to fall back to).
-        // Inside the dashboard overlay it backs out to the list, as Ctrl+\ does there. Vim normal mode lives on the scrollback pane and never reaches here.
+        // 0c2. Left on an empty prompt moves focus into the left session sidebar (or backs out of the dashboard overlay).
         if self.prompt_mode == PromptMode::Normal
             && self.prompt_input_mode == PromptInputMode::Normal
             && self.prompt.text().is_empty()
             && !self.prompt.file_search_visible()
             && !self.prompt.slash_open()
             && key!(Left).matches(key)
-            && registry.find(ActionId::OpenDashboard).is_some()
         {
-            return InputOutcome::Action(if self.in_dashboard_overlay {
-                Action::DashboardOverlayExit
-            } else {
-                Action::OpenDashboard
-            });
+            if self.in_dashboard_overlay && registry.find(ActionId::OpenDashboard).is_some() {
+                return InputOutcome::Action(Action::DashboardOverlayExit);
+            }
+            if registry.find(ActionId::ToggleSessionSidebar).is_some() {
+                return InputOutcome::Action(Action::ToggleSessionSidebar);
+            }
+            if registry.find(ActionId::OpenDashboard).is_some() {
+                return InputOutcome::Action(Action::OpenDashboard);
+            }
         }
 
         // 0d. Bash mode activation: `!` on empty prompt enters bash mode.

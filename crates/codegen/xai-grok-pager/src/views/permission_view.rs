@@ -754,7 +754,12 @@ fn render_pattern_editor_line(
     let caret_style = if theme.is_bandless() {
         theme.block_cursor_over(theme.bg_light)
     } else {
-        Style::default().fg(theme.bg_light).bg(theme.accent_user)
+        let caret_fg = if theme.bg_light == ratatui::style::Color::Reset {
+            theme.canvas()
+        } else {
+            theme.bg_light
+        };
+        Style::default().fg(caret_fg).bg(theme.accent_user)
     };
 
     let end = (start + window).min(chars.len());

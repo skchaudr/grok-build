@@ -661,24 +661,24 @@ impl BenchState {
         }
         let ch = KeyCode::Char;
         let mut items = Vec::new();
+        items.push(MenuItem::section("Workflow"));
         if !self.steps.is_empty() {
-            items.push(MenuItem::action("Step settings", KeyCode::Enter));
             items.push(MenuItem::action("Run this workflow", ch('r')));
+            items.push(MenuItem::action("Step settings", KeyCode::Enter));
         }
         items.push(MenuItem::action("Add a step", ch('+')));
         if !self.steps.is_empty() {
             items.push(MenuItem::action("Remove this step", ch('-')));
         }
+        items.push(MenuItem::action("Design with an agent", ch('e')));
+        items.push(MenuItem::section("Manage"));
         items.push(MenuItem::action("Duplicate this workflow", ch('d')));
         items.push(MenuItem::action("Rename this workflow", ch('R')));
         items.push(MenuItem::action("Delete this workflow", ch('X')));
-        items.push(MenuItem::action("Design with an agent", ch('e')));
+        items.push(MenuItem::section("Go to & View"));
         items.push(MenuItem::action("All runs", ch('a')));
         items.push(MenuItem::action("Sessions", ch('s')));
         items.push(MenuItem::action("Panels and theme", ch('c')));
-        for (index, spec) in self.panels.specs().iter().enumerate() {
-            items.push(MenuItem::toggle(spec.label, ch(spec.key), self.panels.is_on(index)));
-        }
         items.push(MenuItem::action("Every key", ch('?')));
         Some(items)
     }

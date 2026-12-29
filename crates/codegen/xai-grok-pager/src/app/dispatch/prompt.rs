@@ -352,6 +352,10 @@ fn try_dispatch_external_pi_child_steer(
 }
 
 pub(super) fn dispatch_send_prompt(app: &mut AppView, text: String) -> Vec<Effect> {
+    app.note_user_prompt(&text);
+    if let Some(session_id) = app.peer_for_prompt(&text) {
+        return app.message_peer(&session_id, text);
+    }
     crate::unified_log::info(
         "prompt.enqueue",
         None,

@@ -25,7 +25,7 @@ pub(crate) fn run_screen(modal: &ActiveModal) -> Option<&AcpxModalState> {
     }
 }
 
-fn run_screen_mut(modal: &mut ActiveModal) -> Option<&mut AcpxModalState> {
+pub(crate) fn run_screen_mut(modal: &mut ActiveModal) -> Option<&mut AcpxModalState> {
     match modal {
         ActiveModal::Acpx { state } => Some(state.as_mut()),
         ActiveModal::Workbench { state } => state.run_screen_mut(),

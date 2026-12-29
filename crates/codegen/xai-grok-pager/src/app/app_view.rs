@@ -936,6 +936,8 @@ pub struct AppView {
     pub dashboard_sessions_loading: bool,
     /// The session list at the left of the chat (F6).
     pub(crate) session_sidebar: crate::views::session_sidebar::SessionSidebar,
+    /// The agents of other Grok windows, and the messages between agents.
+    pub(crate) peers: crate::app::peer_hub::PeerState,
     pub(crate) workspace_membership: crate::app::workspace_membership::WorkspaceMembership,
     /// Server-authoritative shared prompt queues, keyed by `sessionId`.
     /// Reconciled from `x.ai/queue/changed` broadcasts so every client renders the same ordered queue (including prompts queued by other clients).
@@ -1960,6 +1962,7 @@ impl AppView {
             dashboard_local_sessions: Vec::new(),
             dashboard_sessions_loading: false,
             session_sidebar: Default::default(),
+            peers: Default::default(),
             workspace_membership: Default::default(),
             shared_prompt_queues: std::collections::HashMap::new(),
             optimistic_prompt_echoes: std::collections::HashMap::new(),
@@ -2443,14 +2446,14 @@ impl AppView {
                 .collect();
             // RosterEntry is not PartialEq; always replace and clear loading so
             // open/poll paths never stick on the spinner.
-            self.dashboard_local_sessions = sessions;
+            self.dashboard_local_sessions = self.with_peers(sessions);
             self.dashboard_sessions_loading = false;
             changed = true;
         }
 
         // The session list beside the chat. Its own request must not open the welcome picker below.
         let for_sidebar = scope == "all" && self.session_sidebar.catalog_asked;
-        if scope == "all" && self.session_sidebar.open {
+        if for_sidebar || (scope == "all" && self.session_sidebar.open) {
             self.session_sidebar.catalog_asked = false;
             let sessions = entries
                 .iter()
@@ -3720,6 +3723,31 @@ impl AppView {
     pub fn handle_input(&mut self, ev: &Event) -> InputOutcome {
         self.handle_input_at_with_paste_provenance(ev, Instant::now(), PasteProvenance::Terminal)
     }
+    /// Whether Ctrl+[ and Ctrl+] switch session right now: the session list has the keyboard, or nothing in the open chat is waiting for Esc.
+    /// Otherwise Ctrl+[ is Esc.
+    fn session_switch_ready(&self) -> bool {
+        if !self.session_sidebar_available()
+            || self
+                .machine_picker
+                .as_ref()
+                .is_some_and(|picker| picker.is_open())
+            || self.external_ui.remote_tui_id.is_some()
+            || self.esc_owned_before_agent()
+        {
+            return false;
+        }
+        if self.session_sidebar_visible() && self.session_sidebar.focused {
+            return true;
+        }
+        let ActiveView::Agent(id) = self.active_view else {
+            return false;
+        };
+        self.agents.get(&id).is_some_and(|agent| {
+            agent.active_subagent.is_none()
+                && agent.pi_shortcut_manager.is_none()
+                && agent.esc_is_free()
+        })
+    }
     pub(crate) fn handle_input_at_with_paste_provenance(
         &mut self,
         ev: &Event,
@@ -3730,7 +3758,24 @@ impl AppView {
             matches!(ev, Event::Paste(_)) || paste_provenance == PasteProvenance::Terminal,
             "non-paste events cannot carry paste provenance"
         );
-        let normalized = self.keyboard_normalizer.rescue(ev);
+        let normalized = self.keyboard_normalizer.rescue(ev).into_owned();
+        if let Event::Key(key) = &normalized
+            && key.kind != KeyEventKind::Release
+            && key.modifiers == crossterm::event::KeyModifiers::CONTROL
+        {
+            let switch = match key.code {
+                crossterm::event::KeyCode::Char('[') => Some(Action::DashboardOverlayPrev),
+                crossterm::event::KeyCode::Char(']') => Some(Action::DashboardOverlayNext),
+                _ => None,
+            };
+            if let Some(action) = switch
+                && self.session_switch_ready()
+            {
+                return InputOutcome::Action(action);
+            }
+        }
+        // Not a switch, so Ctrl+[ closes or clears whatever is open.
+        let normalized = super::event_loop::ctrl_bracket_as_esc(normalized);
         let ev: &Event = &normalized;
         if let Event::Resize(cols, rows) = ev
             && (!self.external_agent || (*cols > 0 && *rows > 0))
@@ -5452,31 +5497,27 @@ fn handle_welcome_input(ev: &Event, ctx: &mut WelcomeInputCtx<'_>) -> InputOutco
             if key!('w', CONTROL).matches(key) && ctx.cwd_has_git_ancestor && !hide_worktree {
                 return InputOutcome::Action(Action::OpenNewWorktreeDialog);
             }
-            // Left on an empty prompt opens the Agent Dashboard, as it does in a session.
+            // Left on an empty prompt moves focus into the left session sidebar (falling back to dashboard).
             if key!(Left).matches(key)
                 && ctx.prompt.text().is_empty()
                 && !ctx.prompt.file_search_visible()
                 && !ctx.prompt.slash_open()
-                && ctx.registry.find(ActionId::OpenDashboard).is_some()
             {
-                return InputOutcome::Action(Action::OpenDashboard);
+                if ctx.registry.find(ActionId::ToggleSessionSidebar).is_some() {
+                    return InputOutcome::Action(Action::ToggleSessionSidebar);
+                }
+                if ctx.registry.find(ActionId::OpenDashboard).is_some() {
+                    return InputOutcome::Action(Action::OpenDashboard);
+                }
             }
             if ctx.registry.matches_id(ActionId::OpenSessions, key) {
-                return InputOutcome::Action(if ctx.external_agent {
-                    Action::ShowSessionPicker
-                } else {
-                    Action::FetchSessionList
-                });
+                return InputOutcome::Action(Action::ShowSessionPicker);
             }
             if ctx.registry.matches_id(ActionId::OpenWorkflows, key) {
                 return InputOutcome::Action(Action::OpenWorkbench { run: None });
             }
             if key!(F(3)).matches(key) {
-                return InputOutcome::Action(if ctx.external_agent {
-                    Action::ShowSessionPicker
-                } else {
-                    Action::FetchSessionList
-                });
+                return InputOutcome::Action(Action::ShowSessionPicker);
             }
             if ctx.registry.matches_id(ActionId::CommandPalette, key)
                 && !crate::input::key::is_text_input_key(key)
@@ -5949,7 +5990,7 @@ fn dispatch_menu_action(
     has_claude_import: bool,
     show_changelog_action: bool,
     changelog_md: Option<&str>,
-    external_agent: bool,
+    _external_agent: bool,
 ) -> InputOutcome {
     let menu_policy = crate::views::welcome::logo::welcome_menu_override();
     let hide_worktree = menu_policy.is_some_and(|m| m.hide_new_worktree);
@@ -5966,12 +6007,8 @@ fn dispatch_menu_action(
         next += 1;
     }
     if index == next {
-        // External (Pi): same path as `/resume`. Stock Grok: welcome inline list.
-        return InputOutcome::Action(if external_agent {
-            Action::ShowSessionPicker
-        } else {
-            Action::FetchSessionList
-        });
+        // Same path as `/resume`: the session list, or the picker where the list cannot show.
+        return InputOutcome::Action(Action::ShowSessionPicker);
     }
     next += 1;
     if index == next {
@@ -6225,6 +6262,8 @@ impl AppView {
         let ask_slot_model = self.current_ui.traces_ask_model.clone();
         let sidebar_visible = self.session_sidebar_visible();
         let sidebar_focused = sidebar_visible && self.session_sidebar.focused;
+        let sidebar_available = self.session_sidebar_available();
+        let sidebar_closed = sidebar_available && !self.session_sidebar.open;
         let Self {
             active_view,
             agents,
@@ -6575,15 +6614,25 @@ impl AppView {
                             } else {
                                 None
                             };
+                            let hint_row = ratatui::layout::Rect {
+                                x: view_area.x + 2,
+                                y: view_area.bottom().saturating_sub(1),
+                                width: view_area.width.saturating_sub(2),
+                                height: 1,
+                            };
                             if sidebar_focused {
-                                let row = ratatui::layout::Rect {
-                                    x: view_area.x + 2,
-                                    y: view_area.bottom() - 1,
-                                    width: view_area.width.saturating_sub(2),
-                                    height: 1,
-                                };
-                                self.session_sidebar
-                                    .draw_footer(row, f.buffer_mut(), registry, pending_hint);
+                                self.session_sidebar.draw_footer(
+                                    hint_row,
+                                    f.buffer_mut(),
+                                    registry,
+                                    pending_hint,
+                                );
+                            } else if sidebar_closed {
+                                crate::views::session_sidebar::SessionSidebar::draw_closed_hint(
+                                    hint_row,
+                                    f.buffer_mut(),
+                                    registry,
+                                );
                             }
                             if let Some(fps) = &fps_overlay {
                                 fps.render(full_area, f.buffer_mut());
@@ -6710,6 +6759,11 @@ impl AppView {
                                 } else {
                                     0
                                 };
+                                let session_hints = if sidebar_available {
+                                    crate::views::session_sidebar::SessionSidebar::chat_hints(registry)
+                                } else {
+                                    Vec::new()
+                                };
                                 let result = agent.draw(
                                     view_area,
                                     f.buffer_mut(),
@@ -6746,6 +6800,7 @@ impl AppView {
                                             self.timeline_host.as_deref(),
                                         )),
                                         overlay_stop_label: None,
+                                        session_hints: &session_hints,
                                     },
                                 );
                                 // The panel's Ask page left room for the answer: the Ask session's current turn goes there.
@@ -6760,6 +6815,12 @@ impl AppView {
                                         f.buffer_mut(),
                                         registry,
                                         pending_hint,
+                                    );
+                                } else if sidebar_closed {
+                                    crate::views::session_sidebar::SessionSidebar::draw_closed_hint(
+                                        agent.footer_area(),
+                                        f.buffer_mut(),
+                                        registry,
                                     );
                                 }
                                 if let Some(modal) = self.import_claude_modal.as_mut() {

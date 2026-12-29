@@ -490,20 +490,6 @@ impl WorkflowConfigEditor {
                 return Err(format!("Required: {} (press e and add it to the JSON)", spec.key));
             }
         }
-        if self.from_code {
-            let names: Vec<&str> = self
-                .accepted
-                .iter()
-                .map(|spec| spec.key.as_str())
-                .chain(self.in_json.iter().map(|spec| spec.key.as_str()))
-                .collect();
-            if !names.is_empty() && names.iter().all(|name| unset(name)) {
-                return Err(format!(
-                    "Nothing is set. This workflow reads input.{}",
-                    names.join(", input.")
-                ));
-            }
-        }
         Ok(())
     }
 
@@ -520,10 +506,21 @@ impl WorkflowConfigEditor {
 
     fn review_lines(&self, styles: &WorkflowConfigStyles) -> Vec<(String, Style)> {
         let mut lines = Vec::new();
+        let has_required = self.accepted.iter().any(|s| s.required)
+            || self.in_json.iter().any(|s| s.required);
         if self.accepted.is_empty() && self.in_json.is_empty() {
             lines.push((
-                "This workflow declares no selectable inputs. Press e to edit the JSON.".to_owned(),
-                styles.dim,
+                "No inputs needed — press Enter to launch, or e to pass custom JSON.".to_owned(),
+                styles.accent,
+            ));
+        } else if self.accepted.is_empty() && !has_required {
+            let opt: Vec<&str> = self.in_json.iter().map(|s| s.key.as_str()).collect();
+            lines.push((
+                format!(
+                    "No required inputs — press Enter to launch now (optional: {}; press e for JSON).",
+                    opt.join(", ")
+                ),
+                styles.accent,
             ));
         } else if !self.accepted.is_empty() {
             lines.push(("Inputs this workflow accepts".to_owned(), styles.title));
@@ -546,12 +543,12 @@ impl WorkflowConfigEditor {
             }
         }
         if !self.in_json.is_empty() {
-            if !self.accepted.is_empty() {
+            if !lines.is_empty() {
                 lines.push((String::new(), styles.base));
             }
-            lines.push(("Inputs set in the JSON (press e)".to_owned(), styles.title));
+            lines.push(("Optional / JSON inputs (press e to edit)".to_owned(), styles.title));
             for spec in &self.in_json {
-                let required = if spec.required { " (required)" } else { "" };
+                let required = if spec.required { " (required)" } else { " (optional)" };
                 let shape = spec.shape.as_deref().map(|s| format!(", {s}")).unwrap_or_default();
                 let value = match self.input.get(&spec.key) {
                     Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "?".to_owned()),
@@ -560,10 +557,12 @@ impl WorkflowConfigEditor {
                 lines.push((format!("  {}{required}{shape}: {value}", spec.key), styles.base));
             }
         }
-        lines.push((String::new(), styles.base));
-        lines.push(("Input JSON".to_owned(), styles.title));
-        for line in self.pretty_input().lines() {
-            lines.push((format!("  {line}"), styles.base));
+        if !self.input.is_empty() {
+            lines.push((String::new(), styles.base));
+            lines.push(("Input JSON".to_owned(), styles.title));
+            for line in self.pretty_input().lines() {
+                lines.push((format!("  {line}"), styles.base));
+            }
         }
         lines.push((String::new(), styles.base));
         let undeclared = self.undeclared_keys();

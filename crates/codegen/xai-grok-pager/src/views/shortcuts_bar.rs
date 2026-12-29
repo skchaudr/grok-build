@@ -324,6 +324,23 @@ fn paint_hint_keys(
     x
 }
 
+/// Set the right end of `area` aside for the last of `right` that fit in a third of it.
+/// Returns what is left for the other hints, and the hints with their place.
+pub(crate) fn reserve_right<'h>(area: Rect, right: &'h [HintItem]) -> (Rect, Option<(Rect, &'h [HintItem])>) {
+    const GAP: u16 = 2;
+    for start in 0..right.len() {
+        let hints = &right[start..];
+        let keys: usize = hints.iter().map(|h| h.bar_key_display().width() + 1 + h.label.width()).sum();
+        let width = (keys + (hints.len() - 1) * 5) as u16;
+        if width <= area.width / 3 {
+            let rest = Rect { width: area.width - width - GAP, ..area };
+            let place = Rect { x: area.right() - width, width, ..area };
+            return (rest, Some((place, hints)));
+        }
+    }
+    (area, None)
+}
+
 /// Without `compact`: returns every hint from the input slice. With `compact`: pinned hints are
 /// always included; the remaining `max_visible − pinned_count` slots take unpinned hints in their
 /// original order.

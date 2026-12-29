@@ -168,9 +168,9 @@ impl ScrollbackPane {
         }
 
         // Get scroll info for Viewport to render scrollbar
-        let (scroll_offset, viewport_height, total_height) = state.scroll_info();
+        let (_, viewport_height, total_height) = state.scroll_info();
         let scroll_info = ScrollInfo {
-            scroll_offset,
+            scroll_offset: state.painted_scroll_offset(),
             viewport_height,
             total_height,
         };
@@ -331,7 +331,7 @@ impl ScrollbackPane {
             && !state.appearance().prompt.compact
             && !state.suppress_sticky_headers();
         let sticky = if use_sticky {
-            compute_sticky_layout(state.scroll_offset(), area.height, &prompts)
+            compute_sticky_layout(state.painted_scroll_offset(), area.height, &prompts)
         } else {
             StickyHeaderLayout::default()
         };
@@ -486,7 +486,7 @@ impl ScrollbackPane {
             let visible_range = entry_range.clone();
 
             // Use the sticky layout's scroll_for_content() which maintains bottom line continuity.
-            let scroll_for_content = sticky.scroll_for_content(state.scroll_offset());
+            let scroll_for_content = sticky.scroll_for_content(state.painted_scroll_offset());
 
             // Get the entry index shown in the pinned header (to avoid duplicate selection)
             let pinned_entry_idx = sticky.pinned_entry_idx();
@@ -1000,9 +1000,18 @@ impl ScrollbackPane {
                 .entry(selected_abs)
                 .is_some_and(|e| e.display_mode == DisplayMode::Collapsed);
 
-            if (sel_range.len() > 1 || is_header_style_block) && is_collapsed {
+            // Under glass the row stays unpainted, and the frame of the selected block marks it.
+            if (sel_range.len() > 1 || is_header_style_block)
+                && is_collapsed
+                && !crate::theme::glass::enabled()
+            {
                 let highlight_area = selected.area;
-                let bg_style = Style::default().bg(theme.bg_dark);
+                let highlight_bg = if theme.bg_dark == ratatui::style::Color::Reset {
+                    theme.bg_hover
+                } else {
+                    theme.bg_dark
+                };
+                let bg_style = Style::default().bg(highlight_bg);
 
                 let (hl_x, hl_width) = if display_cfg.highlight_overlays_border {
                     (highlight_area.x, highlight_area.width)
