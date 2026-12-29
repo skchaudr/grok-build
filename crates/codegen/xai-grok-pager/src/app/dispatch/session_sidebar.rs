@@ -69,13 +69,43 @@ pub(super) fn dispatch_session_sidebar(app: &mut AppView, action: SidebarAction)
         SidebarAction::Open if app.session_sidebar.toggle_more() => vec![],
         SidebarAction::Open if app.session_sidebar.selected().is_none() => new_agent(app),
         SidebarAction::Open => {
+            app.session_sidebar.preview_at = None;
             let mut effects = show_selected(app);
             effects.extend(release(app));
             focus_composer(app);
             effects
         }
+        SidebarAction::Preview => preview_selected(app),
         SidebarAction::Back => back(app),
     }
+}
+
+/// Immediately switch for already-open chats and local-JSONL peers; debounce unloaded saved
+/// sessions by 280ms so rapid ↑/↓ browsing never spawns subprocesses for rows you pass over.
+fn preview_selected(app: &mut AppView) -> Vec<Effect> {
+    let Some(item) = app.session_sidebar.selected().cloned() else {
+        app.session_sidebar.preview_at = None;
+        return vec![];
+    };
+    let instant = match &item.id {
+        DashboardRowId::TopLevel(_) => true,
+        DashboardRowId::Roster { session_id } | DashboardRowId::Workspace { session_id } => {
+            app.is_peer(session_id)
+        }
+    };
+    if instant {
+        app.session_sidebar.preview_at = None;
+        show_selected(app)
+    } else {
+        app.session_sidebar.preview_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(280));
+        vec![]
+    }
+}
+
+/// Called by [`AppView::wake_session_sidebar`] once the 280ms preview settle timer expires.
+pub(in crate::app) fn preview_ready(app: &mut AppView) -> Vec<Effect> {
+    show_selected(app)
 }
 
 /// Show the chat under the cursor, loading it when it is only saved. Its replay arrives on its own afterwards.
@@ -143,6 +173,7 @@ fn keep_empty_home(
 /// Give the keyboard to the chat on screen. The list stays open.
 pub(in crate::app) fn release(app: &mut AppView) -> Vec<Effect> {
     app.session_sidebar.focused = false;
+    app.session_sidebar.preview_at = None;
     if let Some(origin) = app.session_sidebar.origin.take()
         && origin.overlay
         && origin.view == app.active_view

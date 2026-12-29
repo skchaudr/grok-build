@@ -41,10 +41,90 @@ const NEW_AGENT_LABEL: &str = "+ New Agent";
 pub enum SidebarAction {
     /// Show the chat under the cursor and give it the keyboard, or start a session from `+ New Agent`.
     Open,
+    /// Immediately preview/switch to the chat under the cursor while keeping focus in the sidebar.
+    Preview,
     /// Return to the chat the list was opened from.
     Back,
     /// Leave the list for the full-screen picker, which searches older sessions.
     Search,
+}
+
+/// Where a session runs and whether Grok can interact with it directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ItemSource {
+    /// Open in this window or resumable from disk (interactive / viable).
+    #[default]
+    Local,
+    /// Live in another Grok window reachable over its peer socket (interactive / viable).
+    PeerWindow,
+    /// Plain Claude CLI running in its own terminal (view full transcript read-only).
+    ExternalReadOnly,
+}
+
+/// Grouping and filter mode cycled by `Ctrl+G` (Codex Command Center style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SidebarMode {
+    /// All sessions grouped by project, viable sessions first.
+    #[default]
+    ByProject,
+    /// Only viable interactive sessions (excludes read-only external terminals), grouped by project.
+    Viable,
+    /// Only Claude sessions (viable and external read-only clearly labeled), grouped by project.
+    Claude,
+    /// All sessions in flat chronological order, newest first.
+    Recent,
+    /// Live / working / needs-you / open sessions only, newest first.
+    Active,
+}
+
+impl SidebarMode {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::ByProject => Self::Viable,
+            Self::Viable => Self::Claude,
+            Self::Claude => Self::Recent,
+            Self::Recent => Self::Active,
+            Self::Active => Self::ByProject,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ByProject => "by Project",
+            Self::Viable => "Viable",
+            Self::Claude => "Claude",
+            Self::Recent => "Recent",
+            Self::Active => "Active",
+        }
+    }
+
+    pub(crate) fn pill_label(self) -> &'static str {
+        match self {
+            Self::ByProject => "All",
+            Self::Viable => "Viable",
+            Self::Claude => "Claude",
+            Self::Recent => "Recent",
+            Self::Active => "Active",
+        }
+    }
+
+    pub(crate) fn is_grouped(self) -> bool {
+        matches!(self, Self::ByProject | Self::Viable | Self::Claude)
+    }
+
+    fn matches(self, item: &Item) -> bool {
+        match self {
+            Self::ByProject | Self::Recent => true,
+            Self::Viable => item.is_viable(),
+            Self::Claude => item.is_claude(),
+            Self::Active => {
+                item.is_live()
+                    || item.running
+                    || item.background
+                    || matches!(item.id, DashboardRowId::TopLevel(_))
+            }
+        }
+    }
 }
 
 /// One session line.
@@ -64,11 +144,23 @@ pub(crate) struct Item {
     pub running: bool,
     /// Subagents or commands it started still run although its turn ended.
     pub background: bool,
+    /// Whether this session is local/resumable, another Grok window, or a read-only external terminal.
+    pub source: ItemSource,
+    /// Short agent family name ("Claude", "Grok", "Pi", etc.) for filtering and labeling.
+    pub agent_kind: String,
 }
 
 impl Item {
     fn is_live(&self) -> bool {
         matches!(self.state, RowState::Working | RowState::NeedsInput)
+    }
+
+    pub(crate) fn is_viable(&self) -> bool {
+        !matches!(self.source, ItemSource::ExternalReadOnly)
+    }
+
+    pub(crate) fn is_claude(&self) -> bool {
+        self.agent_kind.eq_ignore_ascii_case("claude")
     }
 
     /// A saved session keeps its place in the list when loading it changes its row id.
@@ -127,6 +219,8 @@ pub(crate) struct SessionSidebar {
     pub poll_at: Option<Instant>,
     /// When rows held back by the rebuild throttle are due.
     pub recheck_at: Option<Instant>,
+    /// When an unloaded saved session under the cursor auto-opens after the user pauses on it.
+    pub preview_at: Option<Instant>,
     pub built_at: Option<Instant>,
     /// Saved sessions of every project.
     pub roster: Vec<RosterEntry>,
@@ -138,10 +232,14 @@ pub(crate) struct SessionSidebar {
     pub projects: HashMap<PathBuf, String>,
     /// A left press began on the list, so its drag and release are not the chat's.
     pub pressed: bool,
+    /// Full unfiltered items so `Ctrl+G` switches views immediately without waiting for a refresh.
+    all_items: Vec<Item>,
     items: Vec<Item>,
     headers: Vec<String>,
+    mode: SidebarMode,
     folders: folders::Folders,
     cursor: Cursor,
+    hovered: Option<usize>,
     scroll: usize,
     /// Bring the cursor into view at the next draw; while the chat has the keyboard, the open chat's row.
     follow: bool,
@@ -167,6 +265,7 @@ impl Default for SessionSidebar {
             held_home: None,
             poll_at: None,
             recheck_at: None,
+            preview_at: None,
             built_at: None,
             roster: Vec::new(),
             loaded: false,
@@ -174,10 +273,13 @@ impl Default for SessionSidebar {
             catalog_asked: false,
             projects: HashMap::new(),
             pressed: false,
+            all_items: Vec::new(),
             items: Vec::new(),
             headers: Vec::new(),
+            mode: SidebarMode::ByProject,
             folders: folders::Folders::default(),
             cursor: Cursor::New,
+            hovered: None,
             scroll: 0,
             follow: true,
             scrolled: false,
@@ -224,19 +326,61 @@ impl SessionSidebar {
             .is_some_and(|area| area.contains(Position::new(column, row)))
     }
 
+    /// True when a click at `(column, row)` landed on the `by Project ^g` filter badge in the header row.
+    pub(crate) fn hits_mode_toggle(&self, column: u16, row: u16) -> bool {
+        self.area.is_some_and(|area| {
+            row == area.y
+                && column >= area.x + NEW_AGENT_LABEL.len() as u16 + 2
+                && column < area.right().saturating_sub(1)
+        })
+    }
+
+    /// Update hovered stop index (from mouse motion). Returns whether the hovered row changed.
+    pub(crate) fn set_hovered(&mut self, index: Option<usize>) -> bool {
+        if self.hovered == index {
+            return false;
+        }
+        self.hovered = index;
+        true
+    }
+
+    /// Cycle grouping/filter mode (`by Project` → `Viable` → `Claude` → `Recent` → `Active`).
+    pub(crate) fn cycle_mode(&mut self) {
+        self.mode = self.mode.next();
+        self.rebuild_visible_items(false);
+        self.follow = true;
+        self.scrolled = false;
+    }
+
     /// Replace the rows. Newest first, by project and within one; while the list has the keyboard, rows already in it
     /// keep their places so none moves under the cursor.
     /// Returns whether anything on screen changed, and whether a session stopped working (its saved age is then stale).
     pub(crate) fn set_items(&mut self, items: Vec<Item>) -> (bool, bool) {
+        let stopped = self.all_items.iter().any(|old| {
+            old.is_live()
+                && items
+                    .iter()
+                    .any(|new| new.is_same(&old.id, old.session.as_deref()) && !new.is_live())
+        });
+        self.all_items = items;
+        let changed = self.rebuild_visible_items(self.focused);
+        (changed, stopped)
+    }
+
+    fn rebuild_visible_items(&mut self, keep_order: bool) -> bool {
         let old_cursor = self.cursor_index();
-        // A running session is the newest there is, however long ago its turn began; its project must not sink
-        // below others meanwhile.
         let now = SystemTime::now();
         let recency = |item: &Item| if item.running { now } else { item.changed };
-        let ranks: Vec<usize> = items
+        let filtered: Vec<Item> = self
+            .all_items
+            .iter()
+            .filter(|item| self.mode.matches(item))
+            .cloned()
+            .collect();
+        let ranks: Vec<usize> = filtered
             .iter()
             .map(|item| {
-                if !self.focused {
+                if !keep_order {
                     return usize::MAX;
                 }
                 self.items
@@ -245,41 +389,61 @@ impl SessionSidebar {
                     .unwrap_or(usize::MAX)
             })
             .collect();
-        let mut groups: HashMap<String, (usize, SystemTime)> = HashMap::new();
-        for (item, rank) in items.iter().zip(&ranks) {
-            let best = groups
-                .entry(item.project.clone())
-                .or_insert((*rank, recency(item)));
-            best.0 = best.0.min(*rank);
-            best.1 = best.1.max(recency(item));
-        }
-        let mut keyed: Vec<_> = items
-            .into_iter()
-            .zip(ranks)
-            .map(|(item, rank)| {
-                let (group_rank, group_changed) = groups
-                    .get(&item.project)
-                    .copied()
-                    .unwrap_or((rank, recency(&item)));
-                let key = (
-                    group_rank,
-                    std::cmp::Reverse(group_changed),
-                    item.project.clone(),
-                    rank,
-                    std::cmp::Reverse(recency(&item)),
-                );
-                (key, item)
-            })
-            .collect();
-        keyed.sort_by(|a, b| a.0.cmp(&b.0));
-        let items: Vec<Item> = keyed.into_iter().map(|(_, item)| item).collect();
 
-        let stopped = self.items.iter().any(|old| {
-            old.is_live()
-                && items
-                    .iter()
-                    .any(|new| new.is_same(&old.id, old.session.as_deref()) && !new.is_live())
-        });
+        let items: Vec<Item> = if self.mode.is_grouped() {
+            let mut groups: HashMap<String, (usize, bool, SystemTime)> = HashMap::new();
+            for (item, rank) in filtered.iter().zip(&ranks) {
+                let best = groups.entry(item.project.clone()).or_insert((
+                    *rank,
+                    item.is_viable(),
+                    recency(item),
+                ));
+                best.0 = best.0.min(*rank);
+                best.1 |= item.is_viable();
+                best.2 = best.2.max(recency(item));
+            }
+            let mut keyed: Vec<_> = filtered
+                .into_iter()
+                .zip(ranks)
+                .map(|(item, rank)| {
+                    let (group_rank, group_has_viable, group_changed) = groups
+                        .get(&item.project)
+                        .copied()
+                        .unwrap_or((rank, item.is_viable(), recency(&item)));
+                    // Within each project group, viable interactive sessions always sort above
+                    // read-only external terminals so resumable chats aren't buried behind them.
+                    let key = (
+                        group_rank,
+                        !group_has_viable,
+                        std::cmp::Reverse(group_changed),
+                        item.project.clone(),
+                        rank,
+                        !item.is_viable(),
+                        std::cmp::Reverse(recency(&item)),
+                    );
+                    (key, item)
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            keyed.into_iter().map(|(_, item)| item).collect()
+        } else {
+            let mut keyed: Vec<_> = filtered
+                .into_iter()
+                .zip(ranks)
+                .map(|(item, rank)| {
+                    let key = (
+                        rank,
+                        std::cmp::Reverse(recency(&item)),
+                        !item.is_viable(),
+                        item.project.clone(),
+                    );
+                    (key, item)
+                })
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            keyed.into_iter().map(|(_, item)| item).collect()
+        };
+
         let changed = items != self.items;
         if changed {
             self.headers = headers(&items);
@@ -295,7 +459,7 @@ impl SessionSidebar {
             };
             self.set_cursor_index(index);
         }
-        (changed, stopped)
+        changed
     }
 
     /// How many stops the cursor can rest on, besides `+ New Agent`.
@@ -456,7 +620,7 @@ impl SessionSidebar {
             self.follow = true;
         }
 
-        // `+ New Agent` stays in place while the sessions scroll under it.
+        // `+ New Agent` on the left and the active `Ctrl+G` filter badge (`by Project ^g`) on the right.
         let row = Rect {
             width: area.width - 1,
             height: 1,
@@ -470,25 +634,37 @@ impl SessionSidebar {
                 .fg(theme.accent_user)
                 .add_modifier(Modifier::BOLD),
         );
-        self.paint_highlight(buf, row, theme, matches!(self.cursor, Cursor::New), false);
-        self.hits.push((row.y, 0));
-
-        if self.items.is_empty() {
-            let text = if self.loaded {
-                "No sessions yet"
+        let mode_label = self.mode.label();
+        let mode_key = " ^g";
+        let mode_total_w = (mode_label.width() + mode_key.width()) as u16;
+        let left_end = row.x + 1 + NEW_AGENT_LABEL.width() as u16 + 1;
+        if row.right().saturating_sub(1) >= left_end + mode_total_w {
+            let mode_x = row.right() - 1 - mode_total_w;
+            let mode_style = if self.mode == SidebarMode::ByProject {
+                theme.muted()
             } else {
-                "Loading sessions…"
+                Style::new()
+                    .fg(theme.accent_user)
+                    .add_modifier(Modifier::BOLD)
             };
-            let width = usize::from(row.width) - 1;
-            buf.set_stringn(row.x + 1, row.y + 1, text, width, theme.dim());
-            return;
+            buf.set_string(mode_x, row.y, mode_label, mode_style);
+            buf.set_string(mode_x + mode_label.width() as u16, row.y, mode_key, theme.dim());
         }
+        self.paint_highlight(
+            buf,
+            row,
+            theme,
+            matches!(self.cursor, Cursor::New),
+            false,
+            self.hovered == Some(0),
+        );
+        self.hits.push((row.y, 0));
 
         let columns = self.alone.then(|| status::Columns::of(row)).flatten();
         let mut head = 1;
-        if area.height >= MIN_HEIGHT_FOR_COUNTS {
+        if area.height >= MIN_HEIGHT_FOR_COUNTS && (!self.all_items.is_empty() || self.loaded) {
             let counts = Rect { y: row.y + head, ..row };
-            status::draw_counts(buf, counts, theme, &self.items);
+            status::draw_counts(buf, counts, theme, self.mode, &self.items);
             head += 1;
             if let Some(columns) = columns {
                 columns.draw_titles(buf, Rect { y: row.y + head, ..row }, theme);
@@ -497,9 +673,29 @@ impl SessionSidebar {
             // Subtle divider between the sticky header and scrollable groups (Codex style).
             if row.width >= 4 && area.height > head + 1 {
                 let rule = "─".repeat(usize::from(row.width - 2));
-                buf.set_string(row.x + 1, row.y + head, rule, Style::new().fg(theme.panel_border_fg()));
+                buf.set_string(
+                    row.x + 1,
+                    row.y + head,
+                    rule,
+                    Style::new().fg(theme.panel_border_fg()),
+                );
                 head += 1;
             }
+        }
+
+        if self.items.is_empty() {
+            let text = if !self.loaded {
+                "Loading sessions…"
+            } else if !self.all_items.is_empty() {
+                "No matches (^g to switch)"
+            } else {
+                "No sessions yet"
+            };
+            let width = usize::from(row.width).saturating_sub(2);
+            if area.y + head < area.bottom() {
+                buf.set_stringn(row.x + 1, area.y + head, text, width, theme.dim());
+            }
+            return;
         }
 
         let lines = self.lines();
@@ -572,24 +768,28 @@ impl SessionSidebar {
                         continue;
                     };
                     let is_open = self.is_open_line(line, open);
+                    let is_hovered = self.hovered == Some(stop);
                     self.paint_item_top(buf, row, theme, item, is_open, columns);
-                    self.paint_highlight(buf, row, theme, is_cursor, is_open);
+                    self.paint_highlight(buf, row, theme, is_cursor, is_open, is_hovered);
                 }
                 Line::RowSub(i) => {
                     let Some(item) = self.items.get(*i) else {
                         continue;
                     };
                     let is_open = self.is_open_line(line, open);
-                    self.paint_item_sub(buf, row, theme, item, is_open);
-                    self.paint_highlight(buf, row, theme, is_cursor, is_open);
+                    let is_hovered = stop > 0 && self.hovered == Some(stop);
+                    let project_label = self.headers.get(*i).map(String::as_str);
+                    self.paint_item_sub(buf, row, theme, item, is_open, project_label);
+                    self.paint_highlight(buf, row, theme, is_cursor, is_open, is_hovered);
                 }
                 Line::More { hidden, .. } => {
                     let text = match hidden {
                         0 => "show fewer".to_owned(),
                         hidden => format!("{hidden} more"),
                     };
+                    let is_hovered = self.hovered == Some(stop);
                     buf.set_string(row.x + 4, row.y, text, theme.dim());
-                    self.paint_highlight(buf, row, theme, is_cursor, false);
+                    self.paint_highlight(buf, row, theme, is_cursor, false, is_hovered);
                 }
             }
         }
@@ -608,23 +808,23 @@ impl SessionSidebar {
         }
         let enter = match self.more_hint() {
             Some(hint) => hint,
-            None if self.selected().is_some() => "open",
+            None if self.selected().is_some() => "focus chat",
             None => "new agent",
         };
         let mut hints = vec![
-            HintItem::paired(key!(Up), key!(Down), "choose"),
-            HintItem::new(key!(Enter), enter),
-            HintItem::paired(key!(Right), key!(Esc), "back"),
-            HintItem::new(key!('/'), "search older"),
+            HintItem::paired(key!(Up), key!(Down), "preview"),
+            HintItem::new(key!('g', CONTROL), "filter"),
+            HintItem::paired(key!(Enter), key!(Right), enter),
+            HintItem::new(key!(Esc), "back"),
+            HintItem::new(key!('/'), "search"),
         ];
         if let Some(toggle) = registry.key_for(ActionId::ToggleSessionSidebar) {
-            hints.push(HintItem::new(toggle, "close list"));
+            hints.push(HintItem::new(toggle, "close"));
         }
-        if self.selected().is_some() || self.more_hint().is_some() {
+        if self.mode.is_grouped() && (self.selected().is_some() || self.more_hint().is_some()) {
             hints.push(HintItem::new(key!(' '), "all/fewer"));
         }
         hints.push(HintItem::paired(key!(PageUp), key!(PageDown), "page"));
-        hints.push(HintItem::paired(key!(Home), key!(End), "top/btm"));
         ShortcutsBar::new(&hints)
             .with_pending(pending)
             .render(row, buf);
@@ -670,7 +870,7 @@ impl SessionSidebar {
         ShortcutsBar::new(&hints).render(area, buf);
     }
 
-    /// Line 1 of a 2-row session card: `  ◇ Full session title…` (with Status/Updated columns when full-width).
+    /// Line 1 of a 2-row session card: distinct colored state/source icon + title.
     fn paint_item_top(
         &self,
         buf: &mut Buffer,
@@ -680,10 +880,26 @@ impl SessionSidebar {
         is_open: bool,
         columns: Option<status::Columns>,
     ) {
-        let mark = state_icon(item.state, self.spinner_frame * SPINNER_DIVISOR);
-        let mark_color = match item.state {
-            RowState::Idle => theme.accent_success,
-            state => state_color(state, theme),
+        let (mark, mark_color) = match item.state {
+            RowState::NeedsInput => ("◉", theme.warning),
+            RowState::Working => (
+                state_icon(RowState::Working, self.spinner_frame * SPINNER_DIVISOR),
+                theme.accent_running,
+            ),
+            RowState::Failed => ("✕", theme.accent_error),
+            RowState::Blocked => ("⊘", theme.warning),
+            _ => match item.source {
+                ItemSource::ExternalReadOnly => ("◫", theme.gray),
+                ItemSource::PeerWindow => ("◈", theme.link_fg),
+                ItemSource::Local => match item.state {
+                    RowState::Idle | RowState::Completed => ("●", theme.link_fg),
+                    RowState::Inactive => ("○", theme.accent_success),
+                    state => (
+                        state_icon(state, self.spinner_frame * SPINNER_DIVISOR),
+                        state_color(state, theme),
+                    ),
+                },
+            },
         };
         buf.set_string(row.x + 2, row.y, mark, Style::new().fg(mark_color));
         let name_end = if let Some(columns) = columns {
@@ -703,6 +919,8 @@ impl SessionSidebar {
             RowState::NeedsInput => theme.warning,
             RowState::Working => theme.text_primary,
             _ if is_open => theme.text_primary,
+            _ if matches!(item.source, ItemSource::ExternalReadOnly) => theme.gray,
+            RowState::Idle | RowState::Completed => theme.text_primary,
             _ => theme.text_secondary,
         };
         let mut style = Style::new().fg(color);
@@ -714,7 +932,7 @@ impl SessionSidebar {
         buf.set_string(name_x, row.y, truncate_str(&item.name, name_w), style);
     }
 
-    /// Line 2 of a 2-row session card: indented dim status and age (`    Ready · 7m`).
+    /// Line 2 of a 2-row session card: indented status, source/read-only label, and age.
     fn paint_item_sub(
         &self,
         buf: &mut Buffer,
@@ -722,11 +940,13 @@ impl SessionSidebar {
         theme: &Theme,
         item: &Item,
         is_open: bool,
+        project_label: Option<&str>,
     ) {
-        let text = status::subtitle(item);
+        let text = status::subtitle(item, self.mode, project_label);
         let style = match item.state {
             RowState::NeedsInput => Style::new().fg(theme.warning),
             RowState::Working => Style::new().fg(theme.accent_running),
+            _ if matches!(item.source, ItemSource::ExternalReadOnly) => theme.dim(),
             _ if is_open => Style::new().fg(theme.text_secondary),
             _ => theme.dim(),
         };
@@ -743,11 +963,12 @@ impl SessionSidebar {
         theme: &Theme,
         cursor: bool,
         is_open: bool,
+        hovered: bool,
     ) {
         let cursor = cursor && self.focused;
         if cursor || (is_open && !self.focused) {
             buf.set_style(row, theme.selection_overlay());
-        } else if is_open {
+        } else if is_open || hovered {
             buf.set_style(row, theme.hover_overlay());
         }
         // The open chat keeps its mark while the keyboard is in the chat, or on another row.

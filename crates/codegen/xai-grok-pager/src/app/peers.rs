@@ -33,6 +33,8 @@ const MAX_FILE: u64 = 1024 * 1024;
 const MAX_REQUEST: usize = 256 * 1024;
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
 const TRANSCRIPT_TAIL: u64 = 256 * 1024;
+const FULL_TRANSCRIPT_TAIL: u64 = 2 * 1024 * 1024;
+const FULL_TRANSCRIPT_MAX_MESSAGES: usize = 120;
 const WAITING_CALLS: usize = 16;
 const READ_TIME: Duration = Duration::from_secs(5);
 const ANSWER_TIME: Duration = Duration::from_secs(10);
@@ -486,8 +488,21 @@ fn scan_claude(claude: &Path, mut announced: BTreeSet<String>) -> Vec<Peer> {
         .collect()
 }
 
-/// The newest message a Claude session wrote, from the end of its transcript.
-fn transcript(claude: &Path, cwd: &str, session_id: &str) -> Option<String> {
+/// Role of a parsed message in an external Claude Code JSONL transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptRole {
+    User,
+    Assistant,
+}
+
+/// One readable user or assistant message from an external Claude Code JSONL transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscriptMessage {
+    pub role: TranscriptRole,
+    pub text: String,
+}
+
+fn claude_transcript_path(claude: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
     // The id becomes part of a path.
     if !session_id
         .chars()
@@ -499,10 +514,139 @@ fn transcript(claude: &Path, cwd: &str, session_id: &str) -> Option<String> {
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
-    let path = claude
-        .join("projects")
-        .join(project)
-        .join(format!("{session_id}.jsonl"));
+    Some(
+        claude
+            .join("projects")
+            .join(project)
+            .join(format!("{session_id}.jsonl")),
+    )
+}
+
+/// Load the recent conversation turns of an external Claude Code session from `~/.claude/projects/.../<id>.jsonl`.
+pub(crate) fn claude_transcript_messages(cwd: &str, session_id: &str) -> Vec<TranscriptMessage> {
+    let Some(home) = xai_dirs::home_dir() else {
+        return Vec::new();
+    };
+    claude_transcript_messages_in(&home.join(".claude"), cwd, session_id)
+}
+
+fn claude_transcript_messages_in(
+    claude: &Path,
+    cwd: &str,
+    session_id: &str,
+) -> Vec<TranscriptMessage> {
+    let Some(path) = claude_transcript_path(claude, cwd, session_id) else {
+        return Vec::new();
+    };
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let start = len.saturating_sub(FULL_TRANSCRIPT_TAIL);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(FULL_TRANSCRIPT_TAIL)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if start > 0 {
+        match text.split_once('\n') {
+            Some((_, rest)) => rest,
+            None => return Vec::new(),
+        }
+    } else {
+        &text
+    };
+    let mut messages: Vec<TranscriptMessage> = Vec::new();
+    for line in text.lines() {
+        let Some(msg) = transcript_line(line) else {
+            continue;
+        };
+        if let Some(last) = messages.last_mut()
+            && last.role == msg.role
+            && msg.role == TranscriptRole::Assistant
+        {
+            last.text.push_str("\n\n");
+            last.text.push_str(&msg.text);
+        } else {
+            messages.push(msg);
+        }
+    }
+    if messages.len() > FULL_TRANSCRIPT_MAX_MESSAGES {
+        let drop_count = messages.len() - FULL_TRANSCRIPT_MAX_MESSAGES;
+        messages.drain(..drop_count);
+    }
+    messages
+}
+
+fn transcript_line(line: &str) -> Option<TranscriptMessage> {
+    let entry: Value = serde_json::from_str(line).ok()?;
+    if entry.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let kind = entry.get("type").and_then(Value::as_str)?;
+    match kind {
+        "user" => {
+            let content = entry.pointer("/message/content")?;
+            let text = match content {
+                Value::String(s) => s.trim().to_owned(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => return None,
+            };
+            if text.is_empty()
+                || text.starts_with("<local-command-")
+                || text.starts_with("<command-name>")
+            {
+                return None;
+            }
+            Some(TranscriptMessage {
+                role: TranscriptRole::User,
+                text,
+            })
+        }
+        "assistant" => {
+            let text = entry
+                .pointer("/message/content")?
+                .as_array()?
+                .iter()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                return None;
+            }
+            Some(TranscriptMessage {
+                role: TranscriptRole::Assistant,
+                text,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The newest message a Claude session wrote, from the end of its transcript.
+fn transcript(claude: &Path, cwd: &str, session_id: &str) -> Option<String> {
+    let path = claude_transcript_path(claude, cwd, session_id)?;
     let mut file = fs::File::open(path).ok()?;
     let start = file.metadata().ok()?.len().saturating_sub(TRANSCRIPT_TAIL);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -766,5 +910,53 @@ mod tests {
         assert_eq!(tail("  añb→c ", 3), "b→c");
         assert_eq!(tail("ab", 3), "ab");
         assert_eq!(tail("", 3), "");
+    }
+
+    #[test]
+    fn claude_transcript_messages_loads_multi_turn_and_skips_tool_results() {
+        let folder = Folder::new();
+        fs::create_dir_all(folder.0.join("projects/-work-my-app")).unwrap();
+        fs::write(
+            folder.0.join("projects/-work-my-app/abc-2.jsonl"),
+            concat!(
+                r#"{"type":"user","message":{"content":"First question"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"First answer"}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Continued answer"}]}}"#,
+                "\n",
+                r#"{"type":"user","isMeta":true,"message":{"content":"meta noise"}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"text","text":"Follow-up"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Final reply"}]}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let msgs = claude_transcript_messages_in(&folder.0, "/work/my.app", "abc-2");
+        assert_eq!(
+            msgs,
+            vec![
+                TranscriptMessage {
+                    role: TranscriptRole::User,
+                    text: "First question".to_owned(),
+                },
+                TranscriptMessage {
+                    role: TranscriptRole::Assistant,
+                    text: "First answer\n\nContinued answer".to_owned(),
+                },
+                TranscriptMessage {
+                    role: TranscriptRole::User,
+                    text: "Follow-up".to_owned(),
+                },
+                TranscriptMessage {
+                    role: TranscriptRole::Assistant,
+                    text: "Final reply".to_owned(),
+                },
+            ]
+        );
     }
 }

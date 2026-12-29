@@ -19,7 +19,7 @@ use crate::views::dashboard::{
     DashboardRowId, Filter, Grouping, RowState, build_rows_with_roster, render::cached_home,
     row::RowBadge, state::compact_cwd,
 };
-use crate::views::session_sidebar::{Item, SessionSidebar, SidebarAction, WIDTH};
+use crate::views::session_sidebar::{Item, ItemSource, SessionSidebar, SidebarAction, WIDTH};
 
 /// Rows are rebuilt at most this often, however fast a chat streams.
 const REBUILD_EVERY: Duration = Duration::from_millis(250);
@@ -245,6 +245,25 @@ impl AppView {
                     )
                 });
             let project = self.session_sidebar_project(&row.id, &row.cwd);
+            let peer_info = row
+                .session_id
+                .as_deref()
+                .and_then(|sid| self.peer_route_and_agent(sid));
+            let source = match &peer_info {
+                Some((true, _)) => ItemSource::ExternalReadOnly,
+                Some((false, _)) => ItemSource::PeerWindow,
+                None => ItemSource::Local,
+            };
+            let agent_kind = if let Some((_, agent)) = peer_info {
+                agent
+            } else {
+                infer_agent_kind(
+                    entry.and_then(|e| e.model_id.as_deref()),
+                    self.external_agent
+                        .then(|| self.agent_label(None))
+                        .flatten(),
+                )
+            };
             Item {
                 id: row.id,
                 session: row.session_id,
@@ -257,6 +276,8 @@ impl AppView {
                 conversation: entry.is_some_and(|entry| entry.origin.kind == "conversation"),
                 running: live && !reading,
                 background,
+                source,
+                agent_kind,
             }
         })
         // Hide stale throwaway subdirectories under /tmp, /private/tmp, or /var/folders unless
@@ -304,6 +325,13 @@ impl AppView {
                 conversation: false,
                 running: false,
                 background: false,
+                source: ItemSource::Local,
+                agent_kind: infer_agent_kind(
+                    None,
+                    self.external_agent
+                        .then(|| self.agent_label(Some(*id)))
+                        .flatten(),
+                ),
             });
         }
 
@@ -362,16 +390,25 @@ impl AppView {
         }
         let sidebar = &self.session_sidebar;
         let poll = sidebar.poll_at.unwrap_or_else(Instant::now);
-        [Some(poll), sidebar.recheck_at].into_iter().flatten().min()
+        [Some(poll), sidebar.recheck_at, sidebar.preview_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// Read the saved sessions again when that is due.
+    /// Read the saved sessions again when that is due, and fire debounced sidebar previews.
     pub(crate) fn wake_session_sidebar(&mut self) -> Vec<Effect> {
         if !self.session_sidebar_visible() {
             return vec![];
         }
         let now = Instant::now();
         let mut effects = Vec::new();
+        if self.session_sidebar.preview_at.is_some_and(|at| at <= now) {
+            self.session_sidebar.preview_at = None;
+            if self.session_sidebar.focused {
+                effects.extend(super::dispatch::session_sidebar::preview_ready(self));
+            }
+        }
         if self.session_sidebar.poll_at.is_none_or(|at| at <= now) {
             let every = if self.external_agent {
                 EXTERNAL_POLL_EVERY
@@ -487,6 +524,10 @@ impl AppView {
             self.leave_session_sidebar_for(&pending.action);
             return SidebarInput::Done(InputOutcome::Action(pending.action));
         }
+        if key!('g', CONTROL).matches(key) {
+            self.session_sidebar.cycle_mode();
+            return SidebarInput::Done(InputOutcome::Changed);
+        }
         let page = self.session_sidebar.page();
         let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let delta = match key.code {
@@ -495,7 +536,18 @@ impl AppView {
                     SidebarAction::Open,
                 )));
             }
-            KeyCode::Esc | KeyCode::Right | KeyCode::Char('l') if plain => {
+            KeyCode::Right | KeyCode::Char('l') if plain => {
+                if self.session_sidebar.more_hint().is_some() && self.session_sidebar.unfold(true) {
+                    return SidebarInput::Done(InputOutcome::Changed);
+                }
+                let action = if self.session_sidebar.selected().is_some() {
+                    SidebarAction::Open
+                } else {
+                    SidebarAction::Back
+                };
+                return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(action)));
+            }
+            KeyCode::Esc if plain => {
                 return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
                     SidebarAction::Back,
                 )));
@@ -539,12 +591,44 @@ impl AppView {
             }
         };
         self.session_sidebar.step(delta);
-        SidebarInput::Done(InputOutcome::Changed)
+        if self.session_sidebar.selected().is_some() {
+            SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
+                SidebarAction::Preview,
+            )))
+        } else {
+            self.session_sidebar.preview_at = None;
+            SidebarInput::Done(InputOutcome::Changed)
+        }
     }
 
     fn session_sidebar_mouse(&mut self, mouse: &MouseEvent) -> SidebarInput {
         let on_list = self.session_sidebar.contains(mouse.column, mouse.row);
         match mouse.kind {
+            MouseEventKind::Moved if on_list => {
+                let hit = self.session_sidebar.hit(mouse.row);
+                let changed = self.session_sidebar.set_hovered(hit);
+                if self.session_sidebar.focused
+                    && changed
+                    && let Some(index) = hit
+                    && index > 0
+                {
+                    self.session_sidebar.set_cursor_index(index);
+                    if self.session_sidebar.selected().is_some() {
+                        return SidebarInput::Done(InputOutcome::Action(Action::SessionSidebar(
+                            SidebarAction::Preview,
+                        )));
+                    }
+                }
+                SidebarInput::Done(if changed {
+                    InputOutcome::Changed
+                } else {
+                    InputOutcome::Unchanged
+                })
+            }
+            MouseEventKind::Moved => {
+                self.session_sidebar.set_hovered(None);
+                SidebarInput::Pass
+            }
             MouseEventKind::ScrollUp if on_list => {
                 self.session_sidebar.scroll_by(-WHEEL_ROWS);
                 SidebarInput::Done(InputOutcome::Changed)
@@ -559,6 +643,10 @@ impl AppView {
             MouseEventKind::Down(MouseButton::Left) if on_list => {
                 self.pending_action = None;
                 self.session_sidebar.pressed = true;
+                if self.session_sidebar.hits_mode_toggle(mouse.column, mouse.row) {
+                    self.session_sidebar.cycle_mode();
+                    return SidebarInput::Done(InputOutcome::Changed);
+                }
                 let Some(index) = self.session_sidebar.hit(mouse.row) else {
                     return SidebarInput::Done(InputOutcome::Unchanged);
                 };
@@ -592,4 +680,32 @@ impl AppView {
             self.pending_effects.extend(effects);
         }
     }
+}
+
+fn infer_agent_kind(model_id: Option<&str>, fallback_label: Option<&str>) -> String {
+    if let Some(model) = model_id {
+        let lower = model.to_ascii_lowercase();
+        if lower.contains("claude")
+            || lower.contains("opus")
+            || lower.contains("sonnet")
+            || lower.contains("haiku")
+        {
+            return "Claude".to_owned();
+        }
+        if lower == "pi" || lower.starts_with("pi-") || lower.starts_with("pi ") {
+            return "Pi".to_owned();
+        }
+        if lower.contains("codex") || lower.contains("gpt") {
+            return "Codex".to_owned();
+        }
+    }
+    if let Some(label) = fallback_label {
+        if crate::slash::external_common::is_claude_label(Some(label)) {
+            return "Claude".to_owned();
+        }
+        if crate::slash::external_common::is_pi_label(Some(label)) {
+            return "Pi".to_owned();
+        }
+    }
+    "Grok".to_owned()
 }

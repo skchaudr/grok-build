@@ -27,8 +27,21 @@ impl Folders {
 
 impl SessionSidebar {
     /// The visual lines under `+ New Agent`: spacer, each project's header with count, 2-line session cards, and the line for the rest.
+    /// In flat modes (`Recent` / `Active`), emits 2-line cards directly without project headers or folding.
     pub(super) fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::with_capacity(self.items.len().min(200) * 3);
+        let push_card = |lines: &mut Vec<Line>, idx: usize, alone: bool| {
+            lines.push(Line::RowTop(idx));
+            if !alone {
+                lines.push(Line::RowSub(idx));
+            }
+        };
+        if !self.mode.is_grouped() {
+            for idx in 0..self.items.len() {
+                push_card(&mut lines, idx, self.alone);
+            }
+            return lines;
+        }
         let mut start = 0;
         let mut first_group = true;
         for run in self.items.chunk_by(|a, b| a.project == b.project) {
@@ -49,20 +62,14 @@ impl SessionSidebar {
                 .map(|(at, _)| start + at)
                 .collect();
             let hidden = run.len() - shown.len();
-            let push_card = |lines: &mut Vec<Line>, idx: usize| {
-                lines.push(Line::RowTop(idx));
-                if !self.alone {
-                    lines.push(Line::RowSub(idx));
-                }
-            };
             // One session takes no more room than the line that would stand for it.
             if hidden <= 1 {
                 for idx in start..start + run.len() {
-                    push_card(&mut lines, idx);
+                    push_card(&mut lines, idx, self.alone);
                 }
             } else {
                 for idx in shown {
-                    push_card(&mut lines, idx);
+                    push_card(&mut lines, idx, self.alone);
                 }
                 lines.push(Line::More { at: start, hidden });
             }
@@ -133,7 +140,7 @@ impl SessionSidebar {
     }
 
     /// Hint for Enter on the line that stands for a project's other sessions; `None` on any other line.
-    pub(super) fn more_hint(&self) -> Option<&'static str> {
+    pub(crate) fn more_hint(&self) -> Option<&'static str> {
         let Cursor::More { project } = &self.cursor else {
             return None;
         };
@@ -155,6 +162,9 @@ impl SessionSidebar {
 
     /// Toggle showing all sessions vs only the newest for the project under the cursor.
     pub(crate) fn toggle_project_fold(&mut self) -> bool {
+        if !self.mode.is_grouped() {
+            return false;
+        }
         let Some((project, _)) = self.cursor_project() else {
             return false;
         };
@@ -164,6 +174,9 @@ impl SessionSidebar {
 
     /// Show every session of the project under the cursor, or only its newest. True when that changed the list.
     pub(crate) fn unfold(&mut self, unfold: bool) -> bool {
+        if !self.mode.is_grouped() {
+            return false;
+        }
         let Some((project, on_more)) = self.cursor_project() else {
             return false;
         };

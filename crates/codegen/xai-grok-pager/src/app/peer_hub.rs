@@ -19,7 +19,7 @@ use super::dispatch::{
 };
 use super::peers::{
     self, Call, Delivery, Incoming, MAX_REPLY_CHARS, PEER_ORIGIN, Peer, PeerActivity, PeerHost,
-    PeerRoute, PeerSession, Request,
+    PeerRoute, PeerSession, Request, TranscriptRole,
 };
 use super::roster::RosterEntry;
 use crate::scrollback::block::RenderBlock;
@@ -541,6 +541,15 @@ impl AppView {
         self.peers.find(session_id).is_some()
     }
 
+    /// `(is_readonly, agent_name)` when `session_id` is a live peer in another window or plain terminal.
+    pub(crate) fn peer_route_and_agent(&self, session_id: &str) -> Option<(bool, String)> {
+        let peer = self.peers.find(session_id)?;
+        Some((
+            matches!(peer.route, PeerRoute::ReadOnly(_)),
+            peer.session.agent.clone(),
+        ))
+    }
+
     /// One row for an agent of another window, also while its chat is open here.
     pub(crate) fn place_peer_rows(&self, items: Vec<Item>) -> Vec<Item> {
         let open: HashMap<&str, AgentId> = self
@@ -597,14 +606,44 @@ impl AppView {
                 let session = peer.session;
                 let id = insert_agent(self, PathBuf::from(&session.cwd), false);
                 if let Some(agent) = self.agents.get_mut(&id) {
-                    agent.peer = Some(session.session_id);
+                    agent.peer = Some(session.session_id.clone());
                     agent.display_name = Some(session.title);
-                    agent.machine_name = Some(session.agent);
-                    if !session.last_reply.is_empty() {
+                    let is_readonly = matches!(peer.route, PeerRoute::ReadOnly(_));
+                    agent.machine_name = Some(if is_readonly {
+                        format!("{} · read-only", session.agent)
+                    } else {
+                        session.agent.clone()
+                    });
+                    let mut loaded_full = false;
+                    if is_readonly && session.agent.eq_ignore_ascii_case("claude") {
+                        let messages =
+                            peers::claude_transcript_messages(&session.cwd, &session.session_id);
+                        if !messages.is_empty() {
+                            loaded_full = true;
+                            for msg in messages {
+                                match msg.role {
+                                    TranscriptRole::User => {
+                                        agent.scrollback.push_block(RenderBlock::user_prompt(msg.text));
+                                    }
+                                    TranscriptRole::Assistant => {
+                                        show_reply(agent, &msg.text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !loaded_full && !session.last_reply.is_empty() {
                         show_reply(agent, &session.last_reply);
                     }
                     if let PeerRoute::ReadOnly(reason) = peer.route {
-                        show_note(agent, reason);
+                        if !loaded_full && session.last_reply.is_empty() {
+                            show_note(
+                                agent,
+                                "Read-only · No messages recorded in this terminal session yet. Reply in that terminal.",
+                            );
+                        } else {
+                            show_note(agent, &format!("Read-only · {reason}"));
+                        }
                     }
                 }
                 self.peers.chats.insert(

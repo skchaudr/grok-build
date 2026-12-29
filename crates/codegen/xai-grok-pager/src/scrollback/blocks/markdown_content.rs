@@ -8,6 +8,7 @@ use std::cell::RefCell;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 use crate::render::wrapping::word_wrap_lines_with_joiners;
 use crate::scrollback::types::{BlockLine, BlockOutput, Selectable};
@@ -16,8 +17,142 @@ use super::quote_bar::QuoteBarStrip;
 
 pub(crate) const MARKDOWN_BODY_RANGE: u16 = 0;
 use crate::syntax::get_syntect;
-use crate::theme::{ThemeKind, cache as theme_cache, md_style};
-use xai_grok_markdown::StreamingMarkdownRenderer;
+use crate::theme::{Theme, ThemeKind, cache as theme_cache, glass, md_style};
+use xai_grok_markdown::{CodeBlockSpan, StreamingMarkdownRenderer};
+
+/// Per-wrapped-row classification used when `/glass` frames fenced code blocks with rounded borders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlassCodeRow {
+    Plain,
+    /// Top (`╭──╮`) or bottom (`╰──╯`) border row — rendered as a non-selectable separator.
+    Border,
+    /// Framed code row (`│ code... │`) — spans `1..len-1` are selectable so copy excludes the borders.
+    Body,
+}
+
+/// Frame closed fenced code blocks in rounded borders (`╭──╮` / `│ ... │` / `╰──╯`) while keeping
+/// the interior transparent (for `/glass`). Returns wrapped lines, wrap joiners, and row kinds.
+fn wrap_lines_with_glass_code_borders(
+    lines: &[Line<'static>],
+    code_blocks: &[CodeBlockSpan],
+    width: usize,
+    border_style: Style,
+    label_style: Style,
+) -> (Vec<Line<'static>>, Vec<Option<String>>, Vec<GlassCodeRow>) {
+    if code_blocks.is_empty() || width < 6 {
+        let (wrapped, joiners) =
+            word_wrap_lines_with_joiners(apply_code_block_inset(lines.to_vec()), width);
+        let kinds = vec![GlassCodeRow::Plain; wrapped.len()];
+        return (wrapped, joiners, kinds);
+    }
+
+    let inner_width = width - 4; // "│ " on left + " │" on right
+    let mut out_lines = Vec::with_capacity(lines.len() + code_blocks.len() * 2);
+    let mut out_joiners = Vec::with_capacity(lines.len() + code_blocks.len() * 2);
+    let mut out_kinds = Vec::with_capacity(lines.len() + code_blocks.len() * 2);
+
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        if let Some(block) = code_blocks
+            .iter()
+            .find(|b| !b.output_line_range.is_empty() && b.output_line_range.start == idx)
+        {
+            // Top border: `╭─ lang ───╮` or `╭─────────╮`
+            let lang = block
+                .info
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim();
+            let top = if !lang.is_empty() {
+                let label = format!(" {lang} ");
+                let label_w = label.width();
+                if label_w + 4 <= width {
+                    let fill = width - 3 - label_w;
+                    Line::from(vec![
+                        Span::styled("╭─", border_style),
+                        Span::styled(label, label_style),
+                        Span::styled(format!("{}╮", "─".repeat(fill)), border_style),
+                    ])
+                } else {
+                    Line::from(Span::styled(
+                        format!("╭{}╮", "─".repeat(width - 2)),
+                        border_style,
+                    ))
+                }
+            } else {
+                Line::from(Span::styled(
+                    format!("╭{}╮", "─".repeat(width - 2)),
+                    border_style,
+                ))
+            };
+            out_lines.push(top);
+            out_joiners.push(None);
+            out_kinds.push(GlassCodeRow::Border);
+
+            let end = block.output_line_range.end.min(lines.len());
+            let body_slice: Vec<Line<'static>> = lines[idx..end]
+                .iter()
+                .map(|line| {
+                    let mut clean = line.clone();
+                    clean.style.bg = None;
+                    for span in &mut clean.spans {
+                        span.style.bg = None;
+                    }
+                    clean
+                })
+                .collect();
+            let (wrapped_body, body_joiners) =
+                word_wrap_lines_with_joiners(body_slice, inner_width);
+            for (mut line, joiner) in wrapped_body.into_iter().zip(body_joiners) {
+                let used: usize = line.spans.iter().map(|s| s.content.as_ref().width()).sum();
+                let pad = inner_width.saturating_sub(used);
+                let mut framed = Vec::with_capacity(line.spans.len() + 3);
+                framed.push(Span::styled("│ ", border_style));
+                if line.spans.is_empty() {
+                    framed.push(Span::raw(""));
+                } else {
+                    framed.extend(line.spans.drain(..));
+                }
+                framed.push(Span::styled(format!("{} │", " ".repeat(pad)), border_style));
+                line.spans = framed;
+                line.style.bg = None;
+                out_lines.push(line);
+                out_joiners.push(joiner);
+                out_kinds.push(GlassCodeRow::Body);
+            }
+
+            // Bottom border: `╰─────────╯`
+            out_lines.push(Line::from(Span::styled(
+                format!("╰{}╯", "─".repeat(width - 2)),
+                border_style,
+            )));
+            out_joiners.push(None);
+            out_kinds.push(GlassCodeRow::Border);
+
+            idx = end;
+        } else {
+            let next_block_start = code_blocks
+                .iter()
+                .filter(|b| !b.output_line_range.is_empty() && b.output_line_range.start > idx)
+                .map(|b| b.output_line_range.start)
+                .min()
+                .unwrap_or(lines.len())
+                .min(lines.len());
+            let (wrapped, joiners) = word_wrap_lines_with_joiners(
+                apply_code_block_inset(lines[idx..next_block_start].to_vec()),
+                width,
+            );
+            let n = wrapped.len();
+            out_lines.extend(wrapped);
+            out_joiners.extend(joiners);
+            out_kinds.extend(std::iter::repeat_n(GlassCodeRow::Plain, n));
+            idx = next_block_start;
+        }
+    }
+
+    (out_lines, out_joiners, out_kinds)
+}
 
 /// Prepend the one-column code-block inset to every bg-carrying line.
 ///
@@ -50,12 +185,14 @@ fn apply_code_block_inset(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
 #[derive(Debug, Clone)]
 struct RenderState {
     renderer: StreamingMarkdownRenderer,
-    /// Cached word-wrap result keyed on `(width, generation, theme)`.
+    /// Cached word-wrap result keyed on `(width, generation, theme, glass)`.
     cache_width: usize,
     cache_generation: u64,
     cache_theme: ThemeKind,
+    cache_glass: bool,
     cache_lines: Vec<Line<'static>>,
     cache_joiners: Vec<Option<String>>,
+    cache_glass_rows: Vec<GlassCodeRow>,
     /// Number of pre-wrap (renderer output) lines that were frozen at the time we last wrapped.
     /// Lines `0..frozen_pre_wrap_count` are stable and their wrapped output is cached in `cache_lines[0..frozen_wrapped_count]`.
     frozen_pre_wrap_count: usize,
@@ -120,8 +257,10 @@ impl MarkdownContent {
                 cache_width: 0,
                 cache_generation: 0,
                 cache_theme: theme_cache::current_kind(),
+                cache_glass: glass::enabled(),
                 cache_lines: Vec::new(),
                 cache_joiners: Vec::new(),
+                cache_glass_rows: Vec::new(),
                 frozen_pre_wrap_count: 0,
                 frozen_wrapped_count: 0,
             }),
@@ -138,8 +277,10 @@ impl MarkdownContent {
                 cache_width: 0,
                 cache_generation: 0,
                 cache_theme: theme_cache::current_kind(),
+                cache_glass: glass::enabled(),
                 cache_lines: Vec::new(),
                 cache_joiners: Vec::new(),
+                cache_glass_rows: Vec::new(),
                 frozen_pre_wrap_count: 0,
                 frozen_wrapped_count: 0,
             }),
@@ -276,6 +417,7 @@ impl MarkdownContent {
         }
         state.cache_lines = Vec::new();
         state.cache_joiners = Vec::new();
+        state.cache_glass_rows = Vec::new();
         state.cache_generation = u64::MAX; // force rebuild on next use
         state.frozen_pre_wrap_count = 0;
         state.frozen_wrapped_count = 0;
@@ -300,12 +442,15 @@ impl MarkdownContent {
     fn ensure_wrapped(&self, width: usize) {
         let mut state = self.state.borrow_mut();
         let current_theme = theme_cache::current_kind();
+        let current_glass = glass::enabled();
 
-        // If the theme changed, update the renderer's style so the re-render below picks up the new colors
-        // Resetting cache_generation forces the cache to rebuild even if width and content haven't changed
-        if state.cache_theme != current_theme {
+        // If the theme or glass mode changed, update the renderer's style so the re-render below
+        // picks up the new colors (including transparent code-block fills under `/glass`).
+        // Resetting cache_generation forces the cache to rebuild even if width and content haven't changed.
+        if state.cache_theme != current_theme || state.cache_glass != current_glass {
             state.renderer.set_style(md_style::style());
             state.cache_theme = current_theme;
+            state.cache_glass = current_glass;
             state.cache_generation = u64::MAX; // force cache miss
             // set_style resets renderer frozen state, so our tracking is stale
             state.frozen_pre_wrap_count = 0;
@@ -327,6 +472,32 @@ impl MarkdownContent {
         state.renderer.set_max_table_width(Some(width));
         state.renderer.render(Some(get_syntect()));
 
+        // Under `/glass`, wrap closed fenced code blocks in rounded borders (`╭──╮` / `│ ... │` / `╰──╯`).
+        if current_glass && !self.current_raw && !state.renderer.view().code_blocks.is_empty() {
+            let theme = Theme::current();
+            let border_style = Style::new().fg(theme.panel_border_fg());
+            let label_style = theme.dim();
+            let (wrapped, joiners, kinds) = {
+                let view = state.renderer.view();
+                wrap_lines_with_glass_code_borders(
+                    view.lines,
+                    view.code_blocks,
+                    width,
+                    border_style,
+                    label_style,
+                )
+            };
+            state.cache_lines = wrapped;
+            state.cache_joiners = joiners;
+            state.cache_glass_rows = kinds;
+            state.frozen_pre_wrap_count = 0;
+            state.frozen_wrapped_count = 0;
+            state.cache_width = width;
+            state.cache_generation = self.generation;
+            return;
+        }
+
+        state.cache_glass_rows.clear();
         let frozen_count = state.renderer.frozen_lines_count();
 
         // Only two ranges need wrapping. We clone the line slices we need *before* mutating
@@ -411,42 +582,65 @@ state
     pub fn output(&self, width: usize) -> BlockOutput {
         // Raw mode shows the source `>` markers verbatim; nothing to exclude
         let strip = QuoteBarStrip::new(!self.current_raw);
-        self.with_wrapped_lines(width, |wrapped| {
-            if wrapped.lines.is_empty() {
-                BlockOutput {
-                    lines: vec![Line::from("").into()],
-                }
-            } else {
-                BlockOutput {
-                    lines: wrapped
-                        .lines
-                        .iter()
-                        .zip(wrapped.joiners.iter())
-                        .map(|(line, joiner)| {
-                            let mut content = line.clone();
-                            let selectable = strip.selectable(&mut content);
-                            // For list/blockquote lines, even the first wrapped line includes the
-                            // "│ " prefix. Measure indent_width from the actual line content to
-                            // correctly exclude it from logical width calculations.
-                            let indent_width = compute_subsequent_indent_width(line);
-                            let mut block_line = BlockLine::styled(content)
-                                .with_selection_range(Some(MARKDOWN_BODY_RANGE))
-                                .with_joiner(joiner.clone());
-                            block_line.selectable = selectable;
-                            block_line.indent_width = indent_width;
-                            match line.style.bg {
-                                // Code-block row: the one-column inset was
-                                // already inserted at wrap time (see
-                                // `apply_code_block_inset`); copy purity is
-                                // handled by `derive_selection_text`.
-                                Some(bg) => block_line.with_background(bg),
-                                None => block_line,
-                            }
-                        })
-                        .collect(),
-                }
+        self.ensure_wrapped(width);
+        let state = self.state.borrow();
+        if state.cache_lines.is_empty() {
+            BlockOutput {
+                lines: vec![Line::from("").into()],
             }
-        })
+        } else {
+            BlockOutput {
+                lines: state
+                    .cache_lines
+                    .iter()
+                    .zip(state.cache_joiners.iter())
+                    .enumerate()
+                    .map(|(idx, (line, joiner))| {
+                        let glass_kind = state
+                            .cache_glass_rows
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(GlassCodeRow::Plain);
+                        match glass_kind {
+                            GlassCodeRow::Border => BlockLine::separator(line.clone()),
+                            GlassCodeRow::Body => {
+                                let span_count = line.spans.len();
+                                let mut block_line = BlockLine::styled(line.clone())
+                                    .with_selection_range(Some(MARKDOWN_BODY_RANGE))
+                                    .with_joiner(joiner.clone());
+                                block_line.selectable = if span_count >= 2 {
+                                    Selectable::Spans(1..span_count - 1)
+                                } else {
+                                    Selectable::All
+                                };
+                                block_line
+                            }
+                            GlassCodeRow::Plain => {
+                                let mut content = line.clone();
+                                let selectable = strip.selectable(&mut content);
+                                // For list/blockquote lines, even the first wrapped line includes the
+                                // "│ " prefix. Measure indent_width from the actual line content to
+                                // correctly exclude it from logical width calculations.
+                                let indent_width = compute_subsequent_indent_width(line);
+                                let mut block_line = BlockLine::styled(content)
+                                    .with_selection_range(Some(MARKDOWN_BODY_RANGE))
+                                    .with_joiner(joiner.clone());
+                                block_line.selectable = selectable;
+                                block_line.indent_width = indent_width;
+                                match line.style.bg {
+                                    // Code-block row: the one-column inset was
+                                    // already inserted at wrap time (see
+                                    // `apply_code_block_inset`); copy purity is
+                                    // handled by `derive_selection_text`.
+                                    Some(bg) => block_line.with_background(bg),
+                                    None => block_line,
+                                }
+                            }
+                        }
+                    })
+                    .collect(),
+            }
+        }
     }
 }
 
@@ -849,5 +1043,61 @@ mod tests {
             copy_text.starts_with("    indented_body"),
             "copy must keep the code's own indentation: {copy_text:?}"
         );
+    }
+
+    #[test]
+    fn glass_code_borders_wrap_with_rounded_frame_and_preserve_copy_purity() {
+        let mut renderer = StreamingMarkdownRenderer::new(md_style::style(), true);
+        renderer.push("Before\n\n```rust\nfn main() {}\n```\n\nAfter\n");
+        renderer.finish(Some(get_syntect()));
+        let view = renderer.view();
+        assert_eq!(view.code_blocks.len(), 1);
+
+        let width = 32;
+        let (lines, _joiners, kinds) = wrap_lines_with_glass_code_borders(
+            view.lines,
+            view.code_blocks,
+            width,
+            Style::default(),
+            Style::default(),
+        );
+
+        let top_idx = kinds
+            .iter()
+            .position(|k| *k == GlassCodeRow::Border)
+            .expect("top border row");
+        let top_text: String = lines[top_idx].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(top_text.starts_with("╭─ rust "));
+        assert!(top_text.ends_with('╮'));
+        assert_eq!(top_text.width(), width);
+
+        let body_idx = kinds
+            .iter()
+            .position(|k| *k == GlassCodeRow::Body)
+            .expect("code body row");
+        let body_line = &lines[body_idx];
+        let body_text: String = body_line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(body_text.starts_with("│ "));
+        assert!(body_text.ends_with(" │"));
+        assert_eq!(body_text.width(), width);
+
+        // Verify copy purity: Selectable::Spans(1..len-1) excludes both border spans.
+        let mut bl = BlockLine::styled(body_line.clone());
+        bl.selectable = Selectable::Spans(1..body_line.spans.len() - 1);
+        let copied = crate::scrollback::types::derive_selection_text(&bl);
+        assert_eq!(copied, "fn main() {}");
+
+        let bottom_idx = kinds
+            .iter()
+            .rposition(|k| *k == GlassCodeRow::Border)
+            .expect("bottom border row");
+        let bottom_text: String = lines[bottom_idx]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(bottom_text.starts_with('╰'));
+        assert!(bottom_text.ends_with('╯'));
+        assert_eq!(bottom_text.width(), width);
     }
 }
