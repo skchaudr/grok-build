@@ -1896,6 +1896,11 @@ pub(crate) async fn run(
     let ack_deadlines = crate::app::prompt_ack::PromptAckDeadlines::from_process_env();
     let mut gboom_keyboard_pushed = false;
     let mut cursor_color_on_wire = crate::theme::cursor_color_escape();
+    let mut glass_bg_on_wire = crate::theme::glass_bg_escape();
+    if let Some(escape) = &glass_bg_on_wire {
+        app.escape_writer.emit(escape.clone());
+        crate::theme::note_glass_bg_on_wire(true);
+    }
     const BILLING_POLL_INTERVAL: Duration = Duration::from_secs(30);
     let mut billing_poll_at: Option<Instant> = None;
     let mut status_line_refresh_interval: Option<Duration> =
@@ -2363,6 +2368,18 @@ pub(crate) async fn run(
             }
             crate::theme::note_cursor_color_on_wire(cursor_color_wanted.is_some());
             cursor_color_on_wire = cursor_color_wanted;
+        }
+        let glass_bg_wanted = crate::theme::glass_bg_escape();
+        if glass_bg_wanted != glass_bg_on_wire {
+            match &glass_bg_wanted {
+                Some(escape) => app.escape_writer.emit(escape.clone()),
+                None if glass_bg_on_wire.is_some() => app
+                    .escape_writer
+                    .emit(crate::theme::GLASS_BG_RESET_ESCAPE.to_string()),
+                None => {}
+            }
+            crate::theme::note_glass_bg_on_wire(glass_bg_wanted.is_some());
+            glass_bg_on_wire = glass_bg_wanted;
         }
         let dashboard_open = matches!(app.active_view, ActiveView::AgentDashboard);
         if !dashboard_open {
