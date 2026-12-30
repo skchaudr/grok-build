@@ -1,8 +1,10 @@
-//! Glass: page and panel backgrounds become `Color::Reset`, so a transparent or blurred terminal shows through.
+//! Glass: page, scrollback, tool-panel and code-block backgrounds become `Color::Reset`, so the terminal's
+//! own translucent/blurred backdrop shows through while each theme keeps tinted chrome (`bg_light`,
+//! selections, hover, pills, and softly accent-tinted borders/dividers) so themes stay visually distinct.
 //!
 //! [`Theme::current`] is the only place that applies it, clearing `bg_base`, `bg_terminal`, `scrollbar_bg`,
-//! `bg_light`, `bg_dark` and `md_code_bg`. Text, accents, selections (`bg_visual`), hover (`bg_hover`) and
-//! dividers (`bg_highlight`) keep the theme's colours. Three rules keep the rest of the program readable:
+//! `bg_dark` and `md_code_bg` while keeping `bg_light` and tinting chrome borders toward the theme's accents.
+//! Three rules keep the rest of the program readable:
 //!
 //! - Code that measures contrast, blends, or uses the page colour as ink asks for [`Theme::canvas`], which still
 //!   answers with the theme's own background.
@@ -22,15 +24,19 @@ use super::tokyonight::Theme;
 /// Off until the config is read; see `appearance::cache::prime`.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// The page and panel colours glass took out of the current palette.
+/// The page, panel, and border colours glass modified on the current palette.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Page {
     base: Color,
     terminal: Color,
     scrollbar: Color,
-    light: Color,
     dark: Color,
     md_code: Color,
+    prompt_border: Color,
+    prompt_border_active: Color,
+    selection_border: Color,
+    hover_border: Color,
+    scrollbar_fg: Color,
 }
 
 static PAGE: RwLock<Option<Page>> = RwLock::new(None);
@@ -95,20 +101,31 @@ pub(super) fn apply(theme: Theme) -> Theme {
         base: theme.bg_base,
         terminal: theme.bg_terminal,
         scrollbar: theme.scrollbar_bg,
-        light: theme.bg_light,
         dark: theme.bg_dark,
         md_code: theme.md_code_bg,
+        prompt_border: theme.prompt_border,
+        prompt_border_active: theme.prompt_border_active,
+        selection_border: theme.selection_border,
+        hover_border: theme.hover_border,
+        scrollbar_fg: theme.scrollbar_fg,
     }));
     if SOLID.with(Cell::get) {
         return theme;
     }
+    let tint = |base: Color, accent: Color, weight: f32| {
+        crate::render::color::blend_color(base, accent, weight).unwrap_or(base)
+    };
     Theme {
         bg_base: Color::Reset,
         bg_terminal: Color::Reset,
         scrollbar_bg: Color::Reset,
-        bg_light: Color::Reset,
         bg_dark: Color::Reset,
         md_code_bg: Color::Reset,
+        prompt_border: tint(theme.prompt_border, theme.accent_assistant, 0.30),
+        prompt_border_active: tint(theme.prompt_border_active, theme.accent_user, 0.45),
+        selection_border: tint(theme.selection_border, theme.accent_user, 0.40),
+        hover_border: tint(theme.hover_border, theme.accent_model, 0.28),
+        scrollbar_fg: tint(theme.scrollbar_fg, theme.accent_model, 0.35),
         ..theme
     }
 }
@@ -158,9 +175,13 @@ impl Theme {
                 bg_base: page.base,
                 bg_terminal: page.terminal,
                 scrollbar_bg: page.scrollbar,
-                bg_light: page.light,
                 bg_dark: page.dark,
                 md_code_bg: page.md_code,
+                prompt_border: page.prompt_border,
+                prompt_border_active: page.prompt_border_active,
+                selection_border: page.selection_border,
+                hover_border: page.hover_border,
+                scrollbar_fg: page.scrollbar_fg,
                 ..self
             },
             None => self,
@@ -227,7 +248,7 @@ mod tests {
         assert_eq!(cleared.bg_base, Color::Reset);
         assert_eq!(cleared.bg_terminal, Color::Reset);
         assert_eq!(cleared.scrollbar_bg, Color::Reset);
-        assert_eq!(cleared.bg_light, Color::Reset);
+        assert_eq!(cleared.bg_light, bg_light);
         assert_eq!(cleared.bg_dark, Color::Reset);
         assert_eq!(cleared.md_code_bg, Color::Reset);
         assert_eq!(cleared.bg_visual, bg_visual);
@@ -244,5 +265,7 @@ mod tests {
         assert_eq!(restored.bg_visual, bg_visual);
         assert_eq!(restored.bg_hover, bg_hover);
         assert_eq!(restored.bg_highlight, bg_highlight);
+        assert_eq!(restored.prompt_border, original.prompt_border);
+        assert_eq!(restored.prompt_border_active, original.prompt_border_active);
     }
 }

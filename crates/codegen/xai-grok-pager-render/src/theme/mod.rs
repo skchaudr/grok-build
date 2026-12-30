@@ -1036,58 +1036,6 @@ pub fn reset_cursor_color() {
     });
 }
 
-/// Gates OSC 111: only reset the terminal background if this session tinted it via OSC 11.
-static GLASS_BG_APPLIED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// The OSC 111 escape that resets the terminal background color to its default.
-pub const GLASS_BG_RESET_ESCAPE: &str = "\x1b]111\x07";
-
-/// When `/glass` is active on a theme with an RGB canvas color, emit OSC 11 so the terminal's
-/// translucent/blurred backdrop adopts that theme's tint instead of collapsing all themes onto one
-/// default background. Returns `None` when `/glass` is off or the theme's own canvas is `Reset`.
-pub fn glass_bg_escape() -> Option<String> {
-    if !glass::enabled() {
-        return None;
-    }
-    let theme = Theme::current();
-    let (r, g, b) = crate::render::color::resolve_to_rgb(theme.canvas())?;
-    Some(format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x07"))
-}
-
-/// Record whether an OSC 11 glass tint is currently live on the terminal wire, keeping
-/// [`GLASS_BG_APPLIED`] truthful for teardown.
-pub fn note_glass_bg_on_wire(applied: bool) {
-    GLASS_BG_APPLIED.store(applied, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Reset the terminal background color via OSC 111 if this session tinted it via OSC 11.
-/// Atomic swap, so panic- and signal-handler-safe.
-pub fn reset_glass_bg_if_applied() {
-    if GLASS_BG_APPLIED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        reset_glass_bg();
-    }
-}
-
-/// Reset the terminal background color to the terminal's default via OSC 111.
-pub fn reset_glass_bg() {
-    use std::io::Write;
-    xai_grok_shared::stderr::with_locked_stderr(|stderr| {
-        let _ = stderr.write_all(GLASS_BG_RESET_ESCAPE.as_bytes());
-        let _ = stderr.flush();
-    });
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn glass_bg_applied_for_test() -> bool {
-    GLASS_BG_APPLIED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_glass_bg_applied_for_test(v: bool) {
-    GLASS_BG_APPLIED.store(v, std::sync::atomic::Ordering::Relaxed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,33 +1057,6 @@ mod tests {
         let style = terminal.faint();
         assert_eq!(style.fg, None, "no hard colour on the bandless palette");
         assert!(style.add_modifier.contains(Modifier::DIM));
-    }
-
-    #[test]
-    fn glass_bg_escape_emits_distinct_osc11_per_theme_and_none_when_off_or_terminal() {
-        let _guard = cache::pin_theme();
-
-        glass::set_enabled(false);
-        assert_eq!(glass_bg_escape(), None, "glass off must not emit OSC 11");
-
-        glass::set_enabled(true);
-        cache::set(ThemeKind::GrokNight);
-        let grok = glass_bg_escape().expect("GrokNight under glass should emit OSC 11");
-        assert!(grok.starts_with("\x1b]11;rgb:") && grok.ends_with('\x07'));
-
-        cache::set(ThemeKind::TokyoNightDark);
-        let tokyo = glass_bg_escape().expect("TokyoNightDark under glass should emit OSC 11");
-        assert!(tokyo.starts_with("\x1b]11;rgb:") && tokyo.ends_with('\x07'));
-        assert_ne!(grok, tokyo, "distinct themes must produce distinct OSC 11 tints");
-
-        cache::set(ThemeKind::Terminal);
-        assert_eq!(
-            glass_bg_escape(),
-            None,
-            "Terminal theme has Reset canvas and must not emit OSC 11"
-        );
-
-        glass::set_enabled(false);
     }
 
     #[test]

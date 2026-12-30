@@ -386,9 +386,12 @@ impl Theme {
 
     /// Hairline fg for panel dividers/borders that RGB themes draw in the `bg_highlight` tone.
     /// On the bandless palette that would be a full-brightness line, so decoration falls back to bright black (`gray_dim`).
+    /// Over glass (`bg_base == Reset`), uses the theme's accent-tinted `prompt_border` so each theme keeps distinct chrome.
     pub const fn panel_border_fg(&self) -> Color {
         if self.is_bandless() {
             self.gray_dim
+        } else if matches!(self.bg_base, Color::Reset) {
+            self.prompt_border
         } else {
             self.bg_highlight
         }

@@ -455,7 +455,6 @@ pub fn reset_for_test() {
     // A test that painted an RGB cursor must not leak the latch into the
     // next test's zero-cursor-escape assertions.
     super::set_cursor_color_applied_for_test(false);
-    super::set_glass_bg_applied_for_test(false);
     *AUTO_THEME_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = None;
     super::glass::set_enabled(false);
     clear_custom();
