@@ -255,23 +255,21 @@ impl AgentView {
         true
     }
 
-    /// Enter in the chat: quote the selection, copy mode's line, or the selected block into the prompt, and go there to
-    /// write the reply. Nothing is sent. `None` leaves Enter to what it does on a group header or in a view opened from
-    /// Traces.
+    /// Enter in copy mode (or with a line selection): quote the selection or current line into the prompt and focus
+    /// the composer to draft a reply. Nothing is sent. Outside copy mode returns `None` so Enter opens the message
+    /// viewer (or group header / subagent row).
     pub(super) fn reply_from_chat(&mut self) -> Option<InputOutcome> {
         if !self.chat_keys_apply() {
             return None;
         }
         let copying = self.scrollback.in_copy_mode();
-        if !copying && !self.enter_replies_to_block() {
+        if !copying && !self.scrollback.has_line_selection() {
             return None;
         }
         let text = if self.scrollback.has_line_selection() {
             self.scrollback.selected_lines_text()
-        } else if copying {
-            self.scrollback.whole_lines_text()
         } else {
-            self.selected_block_text()
+            self.scrollback.whole_lines_text()
         };
         let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
             self.show_toast("No text to reply to");
@@ -301,31 +299,6 @@ impl AgentView {
             self.insert_quoted_reply(&quoted);
         }
         Some(InputOutcome::Changed)
-    }
-
-    /// Outside copy mode Enter opens a group header or a subagent's row, and the viewer where there is no composer.
-    fn enter_replies_to_block(&self) -> bool {
-        self.trace_return.is_none()
-            && !self.scrollback.is_selected_group_header()
-            && self.selected_child_session().is_none()
-            && self.composer_route() != ComposerRoute::Hidden
-    }
-
-    /// The text `y` copies for the selected block.
-    fn selected_block_text(&self) -> Option<String> {
-        let idx = self.scrollback.selected()?;
-        if self.scrollback.entry_content_hidden_by_group(idx) {
-            return None;
-        }
-        let entry = self.scrollback.entry(idx)?;
-        if let RenderBlock::BgTask(block) = &entry.block {
-            return self
-                .session
-                .bg_tasks
-                .get(&block.task_id)
-                .map(|task| task.stdout.clone());
-        }
-        entry.block.copy_text(entry.raw)
     }
 
     /// First Esc clears the selection, the next one leaves copy mode. After that, in lines navigation, Esc leaves the
@@ -569,7 +542,6 @@ impl AgentView {
         let lines = lines_mode();
         // In a view opened from Traces `v` opens the timings, and Enter keeps its own meaning there too
         let from_traces = self.trace_return.is_some();
-        let enter_replies = self.highlighted_link_idx.is_none() && self.enter_replies_to_block();
 
         let mut own = Vec::new();
         let mut replaced = vec![key!('V')];
@@ -580,7 +552,8 @@ impl AgentView {
         if !from_traces {
             replaced.push(key!('v'));
         }
-        if enter_replies {
+        let open_subagent = self.selected_child_session().is_some();
+        if open_subagent {
             replaced.push(key!(Enter));
         }
         own.extend(
@@ -588,9 +561,7 @@ impl AgentView {
                 .into_iter()
                 .filter(|hint| !hint.keys.iter().any(|key| replaced.contains(key))),
         );
-        if enter_replies {
-            own.push(HintItem::new(key!(Enter), "reply").pinned());
-        } else if self.selected_child_session().is_some() {
+        if open_subagent {
             own.push(HintItem::new(key!(Enter), "open subagent").pinned());
         }
         if !from_traces {

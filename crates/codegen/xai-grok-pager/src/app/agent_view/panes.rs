@@ -80,7 +80,8 @@ impl AgentView {
         if action == Some(ActionId::OpenBlockViewer) && self.try_open_child_from_selected_row() {
             return InputOutcome::Changed;
         }
-        // Enter replies to the block; the viewer's other key still opens it
+        // In copy mode or with a line selection, Enter drafts a quoted reply; in block mode,
+        // Enter falls through to OpenBlockViewer so long messages open in the message viewer.
         if action == Some(ActionId::OpenBlockViewer)
             && key!(Enter).matches(key)
             && let Some(outcome) = self.reply_from_chat()

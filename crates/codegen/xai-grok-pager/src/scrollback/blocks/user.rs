@@ -277,18 +277,40 @@ impl UserPromptBlock {
         }
     }
 
-    /// Prefix/body/skill styles. Bold when `terminal_native` (minimal mode) or
-    /// when `bg_light` is `Reset` (no prompt band, e.g. glass).
-    /// Cyan pointer when `accent_user` is Reset so OSC 12 leaves the host cursor alone.
-    fn prompt_styles(theme: &Theme, terminal_native: bool) -> (Style, Style, Style) {
-        let prefix_color = match theme.accent_user {
-            ratatui::style::Color::Reset => ratatui::style::Color::Cyan,
+    /// Distinct accent color for user turns (prefix arrow + left rail under glass).
+    /// Falls back to `accent_assistant` / `link_fg` when a theme sets `accent_user == text_primary`
+    /// (such as Rose Pine Moon) so user prompts still stand apart from assistant prose.
+    fn user_accent_color(theme: &Theme) -> ratatui::style::Color {
+        use ratatui::style::Color;
+        match theme.accent_user {
+            Color::Reset => Color::Cyan,
+            c if c == theme.text_primary => {
+                if theme.accent_assistant != theme.text_primary
+                    && theme.accent_assistant != Color::Reset
+                {
+                    theme.accent_assistant
+                } else if theme.link_fg != theme.text_primary && theme.link_fg != Color::Reset {
+                    theme.link_fg
+                } else {
+                    c
+                }
+            }
             c => c,
-        };
+        }
+    }
+
+    /// Prefix/body/skill styles. Bold when `terminal_native` (minimal mode),
+    /// when `bg_light` is `Reset` (no prompt band), or under `/glass` so user turns
+    /// remain scannable against assistant text.
+    fn prompt_styles(theme: &Theme, terminal_native: bool) -> (Style, Style, Style) {
+        let prefix_color = Self::user_accent_color(theme);
         let mut prefix_style = theme.fg(prefix_color);
         let mut text_style = theme.fg(theme.text_primary);
         let mut skill_style = theme.fg(theme.accent_skill);
-        if terminal_native || theme.bg_light == ratatui::style::Color::Reset {
+        if terminal_native
+            || theme.bg_light == ratatui::style::Color::Reset
+            || crate::theme::glass::enabled()
+        {
             prefix_style = prefix_style.add_modifier(Modifier::BOLD);
             text_style = text_style.add_modifier(Modifier::BOLD);
             skill_style = skill_style.add_modifier(Modifier::BOLD);
@@ -558,6 +580,9 @@ impl UserPromptBlock {
         let content_width = (ctx.width as usize).saturating_sub(prefix_width).max(1);
 
         let body = md.output(content_width);
+        let emphasize = terminal_native
+            || theme.bg_light == ratatui::style::Color::Reset
+            || crate::theme::glass::enabled();
         let mut out = Vec::with_capacity(body.lines.len());
         for (i, mut bl) in body.lines.into_iter().enumerate() {
             let line_prefix = if !show_prefix {
@@ -567,6 +592,11 @@ impl UserPromptBlock {
             } else {
                 &indent
             };
+            if emphasize {
+                for span in &mut bl.content.spans {
+                    span.style = span.style.add_modifier(Modifier::BOLD);
+                }
+            }
             if !line_prefix.is_empty() {
                 let mut spans = vec![Span::styled(line_prefix.to_string(), prefix_style)];
                 spans.extend(bl.content.spans.into_iter().map(|s| Span {
@@ -621,12 +651,11 @@ impl BlockContent for UserPromptBlock {
     }
 
     fn accent(&self, _ctx: &BlockContext) -> Option<AccentStyle> {
-        // In transparent themes (bg_base == Reset) user messages have no
-        // background fill, so we draw a left accent bar to keep them
-        // visually distinguishable from the page canvas. Glass keeps the fill, so it gets no bar.
+        // In transparent themes (bg_base == Reset) and under `/glass`, draw a
+        // themed left accent rail so user prompts stand apart from assistant prose.
         let theme = Theme::current();
-        if theme.canvas() == ratatui::style::Color::Reset {
-            Some(AccentStyle::static_color(theme.accent_user))
+        if theme.canvas() == ratatui::style::Color::Reset || crate::theme::glass::enabled() {
+            Some(AccentStyle::static_color(Self::user_accent_color(&theme)))
         } else {
             None
         }
