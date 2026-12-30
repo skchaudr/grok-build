@@ -66,16 +66,17 @@ impl<T: ListItem> StatefulWidget for ListPane<'_, T> {
             return;
         }
 
-        // Split off bottom row(s) when the input bar is open or a matcher is active
-        // `bottom_bar_height` returns 0 when no bar is shown, and the bar height (1, or up to 5 for multi-line comment mode) otherwise
+        // Split off bottom row(s) when the input bar is open or a matcher is active,
+        // plus 1 optional divider row above the bar when `reserve_bottom_divider` is set.
         let bar_height = state.bottom_bar_height(area.height);
+        let chrome_height = state.bottom_chrome_height(area.height);
         let (list_area, bottom_bar_area) = if bar_height > 0 {
             let list = Rect {
-                height: area.height.saturating_sub(bar_height),
+                height: area.height.saturating_sub(chrome_height),
                 ..area
             };
             let bar = Rect {
-                y: area.y + list.height,
+                y: area.y + area.height.saturating_sub(bar_height),
                 height: bar_height,
                 ..area
             };

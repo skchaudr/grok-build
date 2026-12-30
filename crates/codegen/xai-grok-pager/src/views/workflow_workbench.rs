@@ -54,11 +54,13 @@ const PANEL_MODELS: usize = 4;
 const PANEL_CHECK: usize = 5;
 
 /// Home's panels (docs/hub-panels.md).
+/// Default home view is a clean 2-panel layout: `1 Current run` (hero run + inline steps)
+/// beside `4 Workflows` (deduplicated runnable library). Extra panels remain toggleable via `c` or 2/3/5/6.
 static HOME_PANELS: [PanelSpec; 6] = [
-    PanelSpec { key: '1', id: "live", label: "Live / latest run", starts_on: true },
-    PanelSpec { key: '2', id: "steps", label: "Steps", starts_on: true },
-    PanelSpec { key: '3', id: "runs", label: "Past runs", starts_on: true },
-    PanelSpec { key: '4', id: "library", label: "Workflow library", starts_on: false },
+    PanelSpec { key: '1', id: "live", label: "Current run", starts_on: true },
+    PanelSpec { key: '2', id: "steps", label: "Steps", starts_on: false },
+    PanelSpec { key: '3', id: "runs", label: "Past runs", starts_on: false },
+    PanelSpec { key: '4', id: "library", label: "Workflows", starts_on: true },
     PanelSpec { key: '5', id: "models", label: "Models + harnesses", starts_on: false },
     PanelSpec { key: '6', id: "check", label: "Workflow check", starts_on: false },
 ];
@@ -631,7 +633,7 @@ impl WorkbenchState {
             notice: None,
             menu: None,
             is_home: false,
-            panels: Panels::new("home", &HOME_PANELS),
+            panels: Panels::new("home-v2", &HOME_PANELS),
             panel_store: None,
             focus: PANEL_LIVE,
             hub: Hub::default(),
@@ -2664,7 +2666,7 @@ impl WorkbenchState {
                     .iter()
                     .filter_map(|&at| self.hub.runs.get(at))
                     .any(|run| is_live(run, now_ms()));
-                if going { "Live" } else { "Latest run" }.to_string()
+                if going { "Current run · live" } else { "Current run · latest" }.to_string()
             }
             PANEL_STEPS | PANEL_MODELS if !self.hub.subject_name.is_empty() => {
                 format!("{label} · {}", self.hub.subject_name)
@@ -2682,8 +2684,10 @@ impl WorkbenchState {
         let rows = |count: usize| u16::try_from(count.max(1)).unwrap_or(u16::MAX);
         let steps = rows(self.hub.steps.len());
         let check = self.check_rows(usize::from(self.panels.inner_width(area)), theme).len();
+        let switcher = if self.hub.live.len() > 1 { self.hub.live.len().min(4) + 1 } else { 0 };
+        let live_hero = rows((switcher + 4 + self.hub.steps.len()).max(8));
         vec![
-            (PANEL_LIVE, rows(self.hub.live.len())),
+            (PANEL_LIVE, live_hero),
             (PANEL_STEPS, steps),
             (PANEL_RUNS, rows(self.hub.runs.len())),
             (PANEL_LIBRARY, rows(self.library.entries().len() + 1)),
@@ -2736,26 +2740,149 @@ impl WorkbenchState {
             .min((width as usize).saturating_sub(4))
     }
 
-    /// The running workflows, or the most recent run when none is running.
+    /// Hero panel: the active or latest run with prominent status, actionable callout, and inline
+    /// step timeline (with agent/model metadata). When multiple runs are live simultaneously,
+    /// renders a compact switcher at the top so ↑/↓ picks which run's steps are shown below.
     fn render_live_panel(&self, buf: &mut Buffer, area: Rect, theme: &Theme, focused: bool) {
+        let dim = Style::default().fg(theme.gray);
         if self.hub.live.is_empty() {
-            put(buf, area.x, area.y, area.width, "No runs yet.", Style::default().fg(theme.gray));
+            put(
+                buf,
+                area.x,
+                area.y,
+                area.width,
+                "No runs yet. Press Tab to pick a workflow and run it.",
+                dim,
+            );
             return;
         }
-        let rows = area.height as usize;
-        let first = (self.hub.live_selected + 1).saturating_sub(rows);
-        panels::more(buf, area, first, self.hub.live.len(), theme);
-        let name_w = self.run_name_width(area.width);
-        let runs = self.hub.live.iter().filter_map(|&index| self.hub.runs.get(index));
-        for (offset, (index, run)) in runs.enumerate().skip(first).take(rows).enumerate() {
-            let place = match (&run.waiting_on, &run.current_node) {
-                (Some(waiting), _) => format!("waits on {waiting}"),
-                (None, Some(node)) => node.clone(),
-                (None, None) => String::new(),
-            };
-            let look = RowLook { selected: index == self.hub.live_selected, focused, name_w };
-            run_row(buf, area, area.y + offset as u16, run, &place, look, theme);
+        let end_y = area.y + area.height;
+        let mut y = area.y;
+
+        // If more than one run is live, show a compact switcher strip at the top.
+        if self.hub.live.len() > 1 && area.height >= 6 {
+            let max_switch = self.hub.live.len().min(4).min(usize::from(area.height.saturating_sub(4)));
+            let first = (self.hub.live_selected + 1).saturating_sub(max_switch);
+            let name_w = self.run_name_width(area.width);
+            let runs = self.hub.live.iter().filter_map(|&index| self.hub.runs.get(index));
+            for (offset, (index, run)) in runs.enumerate().skip(first).take(max_switch).enumerate() {
+                let place = match (&run.waiting_on, &run.current_node) {
+                    (Some(waiting), _) => format!("waits on {waiting}"),
+                    (None, Some(node)) => node.clone(),
+                    (None, None) => String::new(),
+                };
+                let look = RowLook { selected: index == self.hub.live_selected, focused, name_w };
+                run_row(buf, area, y + offset as u16, run, &place, look, theme);
+            }
+            y += max_switch as u16;
+            if y < end_y {
+                let rule = "─".repeat(usize::from(area.width));
+                put(buf, area.x, y, area.width, &rule, Style::default().fg(theme.panel_border_fg()));
+                y += 1;
+            }
         }
+
+        let Some(run) = self.live_run() else {
+            return;
+        };
+        if y >= end_y {
+            return;
+        }
+
+        // Row 1: Hero run name + vivid status badge + date.
+        let (badge_label, badge_color) = match run.status {
+            bundle::RunStatus::Running => (" ● RUNNING ", theme.accent_running),
+            bundle::RunStatus::Waiting => (" ◉ WAITING ", theme.warning),
+            bundle::RunStatus::Completed => (" ✓ PASSED ", theme.accent_success),
+            bundle::RunStatus::Failed => (" ✗ FAILED ", theme.accent_error),
+            bundle::RunStatus::TimedOut => (" ✗ TIMED OUT ", theme.accent_error),
+            bundle::RunStatus::Unknown => (" · UNKNOWN ", theme.gray),
+        };
+        let date = workflow_library::short_date(run.started_ms);
+        let title_text = run_name(run);
+        let badge_w = badge_label.width();
+        let date_w = date.width();
+        let max_name = usize::from(area.width).saturating_sub(badge_w + date_w + 5);
+        let marker = if focused && self.hub.live.len() == 1 { "▸ " } else { "" };
+        let hero_name = format!("{marker}{}", truncate_str(title_text, max_name));
+        let name_style = Style::default()
+            .fg(theme.text_primary)
+            .add_modifier(Modifier::BOLD);
+        put(buf, area.x, y, area.width, &hero_name, name_style);
+        let badge_at = hero_name.width() + 2;
+        let badge_style = Style::default()
+            .fg(badge_color)
+            .bg(theme.bg_highlight)
+            .add_modifier(Modifier::BOLD);
+        put_at(buf, area, y, badge_at, badge_label, badge_style);
+        if usize::from(area.width) > date_w + badge_at + badge_w + 1 {
+            put_at(buf, area, y, usize::from(area.width) - date_w, &date, dim);
+        }
+        y += 1;
+
+        // Row 2: Actionable callout line (gate, failure, active node, or inspect hint).
+        if y < end_y {
+            let (callout, callout_style) = match run.status {
+                bundle::RunStatus::Waiting => {
+                    let gate = run
+                        .waiting_on
+                        .as_deref()
+                        .or(run.current_node.as_deref())
+                        .unwrap_or("gate");
+                    (
+                        format!("Waiting on {gate} · Enter to open and decide"),
+                        Style::default().fg(theme.warning).add_modifier(Modifier::BOLD),
+                    )
+                }
+                bundle::RunStatus::Failed => {
+                    let failed_node = self
+                        .hub
+                        .steps
+                        .iter()
+                        .rev()
+                        .find(|s| s.mark == StepMark::Failed)
+                        .map(|s| s.id.as_str())
+                        .or(run.current_node.as_deref());
+                    let msg = match failed_node {
+                        Some(node) => format!("Failed at {node} · Enter to inspect"),
+                        None => "Run failed · Enter to inspect".to_string(),
+                    };
+                    (msg, Style::default().fg(theme.accent_error))
+                }
+                bundle::RunStatus::Running => {
+                    let node = run.current_node.as_deref().unwrap_or("step");
+                    (
+                        format!("Running {node} · Enter to follow live"),
+                        Style::default().fg(theme.accent_running),
+                    )
+                }
+                bundle::RunStatus::Completed => (
+                    "Completed · Enter to inspect · Tab for workflows".to_string(),
+                    dim,
+                ),
+                bundle::RunStatus::TimedOut => (
+                    "Timed out · Enter to inspect".to_string(),
+                    Style::default().fg(theme.accent_error),
+                ),
+                bundle::RunStatus::Unknown => ("Enter to inspect run".to_string(), dim),
+            };
+            put(buf, area.x, y, area.width, &callout, callout_style);
+            y += 1;
+        }
+
+        // Row 3: Subtle divider before inline steps.
+        if y < end_y && !self.hub.steps.is_empty() {
+            let rule = "─".repeat(usize::from(area.width));
+            put(buf, area.x, y, area.width, &rule, Style::default().fg(theme.panel_border_fg()));
+            y += 1;
+        }
+
+        // Remaining rows: Inline steps timeline (status glyph + id + outcome + dim agent/model).
+        if y >= end_y {
+            return;
+        }
+        let steps_area = Rect::new(area.x, y, area.width, end_y - y);
+        self.render_steps_panel(buf, steps_area, theme);
     }
 
     /// One row per run, newest first.
@@ -2795,7 +2922,7 @@ impl WorkbenchState {
         (current + 1).saturating_sub(rows)
     }
 
-    /// The steps of the live or latest run, each with its mark.
+    /// The steps of the live or latest run, each with its mark, status, and agent/model when room allows.
     fn render_steps_panel(&self, buf: &mut Buffer, area: Rect, theme: &Theme) {
         let dim = Style::default().fg(theme.gray);
         if self.hub.steps.is_empty() {
@@ -2803,7 +2930,7 @@ impl WorkbenchState {
             return;
         }
         let rows = area.height as usize;
-        let id_w = column_width(self.hub.steps.iter().map(|step| step.id.as_str()), 8, 28);
+        let id_w = column_width(self.hub.steps.iter().map(|step| step.id.as_str()), 8, 24);
         let first = self.steps_window(rows);
         panels::more(buf, area, first, self.hub.steps.len(), theme);
         for (offset, step) in self.hub.steps.iter().skip(first).take(rows).enumerate() {
@@ -2811,19 +2938,35 @@ impl WorkbenchState {
             let (glyph, color) = match step.mark {
                 StepMark::Pending => ("·", theme.gray),
                 StepMark::Running => ("▶", theme.accent_running),
-                StepMark::Waiting => ("…", theme.warning),
+                StepMark::Waiting => ("◉", theme.warning),
                 StepMark::Done => ("✓", theme.accent_success),
                 StepMark::Failed => ("✗", theme.accent_error),
                 StepMark::Other => ("•", theme.text_secondary),
             };
-            let name = if step.mark == StepMark::Pending {
-                dim
-            } else {
-                Style::default().fg(theme.text_primary)
+            let name = match step.mark {
+                StepMark::Pending => dim,
+                StepMark::Running | StepMark::Waiting | StepMark::Failed => Style::default()
+                    .fg(theme.text_primary)
+                    .add_modifier(Modifier::BOLD),
+                _ => Style::default().fg(theme.text_primary),
             };
             put(buf, area.x, y, area.width, glyph, Style::default().fg(color));
             put_at(buf, area, y, 2, &truncate_str(&step.id, id_w), name);
-            put_at(buf, area, y, 2 + id_w + 2, &step.word, Style::default().fg(color));
+            let word_at = 2 + id_w + 2;
+            put_at(buf, area, y, word_at, &step.word, Style::default().fg(color));
+            let meta_at = word_at + 9;
+            if usize::from(area.width) > meta_at + 6 {
+                let meta = match (&step.harness, &step.model) {
+                    (Some(h), Some(m)) => format!("{h} · {m}"),
+                    (Some(h), None) => h.clone(),
+                    (None, Some(m)) => m.clone(),
+                    (None, None) => String::new(),
+                };
+                if !meta.is_empty() {
+                    let avail = usize::from(area.width).saturating_sub(meta_at);
+                    put_at(buf, area, y, meta_at, &truncate_str(&meta, avail), dim);
+                }
+            }
         }
     }
 

@@ -36,6 +36,7 @@ impl ListPaneState {
             height_cache: Vec::new(),
             height_cache_width: 0,
             config,
+            reserve_bottom_divider: false,
             input_mode: None,
             input_textarea: {
                 let mut ta = TextArea::new();
@@ -206,6 +207,11 @@ impl ListPaneState {
 
     /// Number of rows the bottom bar (editable input bar or accepted-matcher status) will occupy when
     /// this pane renders into the given height.
+    /// Reserve an extra row above the search/filter bottom bar for an external divider line.
+    pub fn set_reserve_bottom_divider(&mut self, reserve: bool) {
+        self.reserve_bottom_divider = reserve;
+    }
+
     pub fn bottom_bar_height(&self, area_height: u16) -> u16 {
         // Comment mode may need multiple rows for multi-line input; every other mode (and the accepted-matcher status line) uses a single row
         let bar_height = if matches!(self.input_mode, Some(InputBarMode::Comment)) {
@@ -219,6 +225,20 @@ impl ListPaneState {
         } else {
             0
         }
+    }
+
+    /// Rows carved off the bottom of the list viewport for the input bar plus its optional divider.
+    pub fn bottom_chrome_height(&self, area_height: u16) -> u16 {
+        let bar = self.bottom_bar_height(area_height);
+        if bar == 0 {
+            return 0;
+        }
+        let divider = if self.reserve_bottom_divider && area_height > bar + 1 {
+            1
+        } else {
+            0
+        };
+        bar + divider
     }
 
     /// Whether the "Copied!" toast should be displayed.
@@ -553,12 +573,9 @@ impl ListPaneState {
     /// tracking to avoid redundant work. Append only (same width, no filter change, count grew, Wrap
     /// mode): only new items get `desired_height`, growing the prefix-sum cache.
     pub fn prepare_layout<T: ListItem>(&mut self, items: &[T], width: u16, viewport_height: u16) {
-        // Reserve 1 row for the bottom bar when the input bar is open or a matcher is accepted (showing status)
-        self.viewport_height = if self.input_mode.is_some() || self.matcher.is_some() {
-            viewport_height.saturating_sub(1)
-        } else {
-            viewport_height
-        };
+        // Reserve rows for the bottom bar (plus optional divider) when open or when a matcher is accepted.
+        let old_vp = self.viewport_height;
+        self.viewport_height = viewport_height.saturating_sub(self.bottom_chrome_height(viewport_height));
 
         let filter_changed = self.filter_dirty;
         if filter_changed {
@@ -798,10 +815,11 @@ impl ListPaneState {
 
         self.clamp_scroll();
 
-        // Only when items SHRINK (eviction from the front), which shifts indices and can push the selection off-screen
-        // NOT on append (which just extends below); that would fight the user's click/scroll position via the margin
+        // Keep the selected line in view when items shrink OR when the viewport shrinks (e.g.
+        // entering visual mode / opening search bar reserves bottom chrome rows).
         let items_shrunk = vis_count < old_count;
-        if !self.follow_mode && items_shrunk {
+        let vp_shrank = old_vp > 0 && self.viewport_height < old_vp;
+        if !self.follow_mode && (items_shrunk || vp_shrank) {
             self.ensure_selected_visible();
         }
     }

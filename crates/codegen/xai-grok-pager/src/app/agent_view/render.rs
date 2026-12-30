@@ -4874,6 +4874,9 @@ impl AgentView {
             if !prepend_lines.is_empty() {
                 prepend_lines.push(ratatui::text::Line::from(""));
             }
+            let has_input_bar =
+                viewer.list_state.input_mode().is_some() || viewer.list_state.matcher().is_some();
+            let in_visual = viewer.list_state.visual_mode;
             let content_x = inner.x + h_pad;
             let content_top = inner.y + 1;
             let content_height = inner.height.saturating_sub(1);
@@ -4883,7 +4886,18 @@ impl AgentView {
                 width: content_w,
                 height: content_height,
             };
-            viewer.render_content(content_area, buf, &entry, true, &prepend_lines);
+            // In visual mode (without a search/filter input bar), reserve the bottom 2 rows
+            // before rendering the list so the divider + "Selected: N lines" bar never overwrite
+            // highlighted bottom lines of the message.
+            let list_content_area = if in_visual && !has_input_bar && content_area.height > 2 {
+                Rect {
+                    height: content_area.height - 2,
+                    ..content_area
+                }
+            } else {
+                content_area
+            };
+            viewer.render_content(list_content_area, buf, &entry, true, &prepend_lines);
             viewer.render_text_drag_overlay(buf);
             let mut image_escape_emitted = false;
             if !hide_read_image_for_resize
@@ -4897,7 +4911,7 @@ impl AgentView {
                     &img.bytes,
                     img.width,
                     img.height,
-                    content_area,
+                    list_content_area,
                     img.owner_id,
                 ) {
                     prompt_post_flush = Some(esc.into());
@@ -4914,11 +4928,13 @@ impl AgentView {
                     prompt_post_flush = Some(clear.into());
                 }
             }
-            let has_input_bar =
-                viewer.list_state.input_mode().is_some() || viewer.list_state.matcher().is_some();
-            let in_visual = viewer.list_state.visual_mode;
             if (has_input_bar || in_visual) && content_area.height > 2 {
-                let div_y = content_area.y + content_area.height - 2;
+                let bar_h = if has_input_bar {
+                    viewer.list_state.bottom_bar_height(content_area.height).max(1)
+                } else {
+                    1
+                };
+                let div_y = content_area.y + content_area.height.saturating_sub(bar_h + 1);
                 for x in inner.x..inner.x + inner.width {
                     if let Some(cell) = buf.cell_mut((x, div_y)) {
                         cell.reset();
@@ -4946,12 +4962,13 @@ impl AgentView {
             }
             if let Some(ref msg) = block_viewer_toast
                 && popup_area.height > 2
-                && let Some(toast_text) = fit_toast_text(msg, popup_area.width.saturating_sub(1))
+                && let Some(toast_text) = fit_toast_text(msg, popup_area.width.saturating_sub(4))
             {
-                let w = toast_text.chars().count() as u16;
+                let label = format!(" {toast_text} ");
+                let w = label.chars().count() as u16;
                 let tx = popup_area.right().saturating_sub(w + 2);
-                let ty = popup_area.bottom().saturating_sub(2);
-                for (i, ch) in toast_text.chars().enumerate() {
+                let ty = popup_area.bottom().saturating_sub(1);
+                for (i, ch) in label.chars().enumerate() {
                     if let Some(cell) = buf.cell_mut((tx + i as u16, ty)) {
                         cell.set_char(ch);
                         cell.fg = theme.accent_user;

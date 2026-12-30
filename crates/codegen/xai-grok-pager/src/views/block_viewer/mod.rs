@@ -298,6 +298,7 @@ impl BlockViewerPane {
         let mut list_state =
             ListPaneState::new_with_config(WrapMode::Wrap, entry.is_running, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let items = ContentLine::from_lines(&lines);
 
@@ -355,6 +356,7 @@ impl BlockViewerPane {
         let mut list_state =
             ListPaneState::new_with_config(WrapMode::Wrap, entry.is_running, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let theme = Theme::current();
         let items = Self::build_execute_items_with_trace(exec, &theme);
@@ -419,6 +421,7 @@ impl BlockViewerPane {
         };
         let mut list_state = ListPaneState::new_with_config(WrapMode::Wrap, false, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let items: Vec<ContentLine> = lines
             .into_iter()
@@ -438,7 +441,10 @@ impl BlockViewerPane {
             entry_id,
             kind,
             list_state,
-            list_style: ListPaneStyle::default(),
+            list_style: ListPaneStyle {
+                uniform_visual_bg: true,
+                ..ListPaneStyle::default()
+            },
             items,
             last_content_area: Rect::default(),
             edit_review: false,
@@ -934,6 +940,7 @@ impl BlockViewerPane {
         };
         let mut list_state = ListPaneState::new_with_config(WrapMode::Wrap, is_running, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let theme = Theme::current();
         let items = Self::build_execute_items(Some(stdout).filter(|s| !s.is_empty()), &theme);
@@ -991,6 +998,7 @@ impl BlockViewerPane {
         };
         let mut list_state = ListPaneState::new_with_config(WrapMode::Wrap, false, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let theme = Theme::current();
         let title_style = Style::default()
@@ -1226,6 +1234,7 @@ impl BlockViewerPane {
         let mut list_state =
             ListPaneState::new_with_config(WrapMode::Wrap, entry.is_running, config);
         list_state.set_clipboard_provider(Box::new(SystemClipboard));
+        list_state.set_reserve_bottom_divider(true);
 
         let theme = Theme::current();
         let (items, diff_meta) = Self::build_edit_items(edit, &theme, 500, edit_review);

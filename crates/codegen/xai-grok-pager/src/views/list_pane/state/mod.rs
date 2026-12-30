@@ -304,6 +304,10 @@ pub struct ListPaneState {
     /// Feature flags controlling which behaviors are active.
     config: ListPaneConfig,
 
+    /// Reserve 1 extra row above the bottom search/filter bar for an external hairline divider
+    /// (used by BlockViewerPane so the divider never overwrites the last visible content line).
+    reserve_bottom_divider: bool,
+
     /// Active input bar mode, or `None` if the bar is closed.
     input_mode: Option<InputBarMode>,
 

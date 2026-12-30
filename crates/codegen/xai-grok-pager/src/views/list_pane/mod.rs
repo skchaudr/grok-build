@@ -149,19 +149,10 @@ pub trait ListItem {
         if text_area == 0 {
             return 1;
         }
-        // Use the actual word-wrap line count via textwrap, not character-count division. The cheap
-        // ceil(chars/width) estimate underestimates because word-aware wrapping produces more lines when
-        // words can't fit at line boundaries. Uses the same FirstFit options as the rendering pipeline.
-        let flat: String = self
-            .content()
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        let opts = textwrap::Options::new(text_area)
-            .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit)
-            .break_words(true);
-        (textwrap::wrap(&flat, opts).len() as u16).max(1)
+        // Measure with the exact same `word_wrap_line` pipeline used during rendering so blockquote
+        // indents, table rows, and word-wrap rules always match rendered row counts (preventing
+        // clipped bottom lines when `word_wrap_line` produces an extra wrapped row).
+        (crate::render::wrapping::word_wrap_line(self.content(), text_area).len() as u16).max(1)
     }
 
     /// Stable identity that survives insertions, removals, and reordering.
