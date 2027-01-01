@@ -136,6 +136,9 @@ pub(crate) enum Request {
     Stop {
         agent: String,
     },
+    Release {
+        agent: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

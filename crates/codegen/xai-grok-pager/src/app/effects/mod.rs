@@ -1196,6 +1196,30 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::TakeoverPeer {
+            proxy_id,
+            session_id,
+            cwd,
+            socket,
+        } => {
+            tasks.spawn(async move {
+                let call = crate::app::peers::Call {
+                    caller: None,
+                    from: "The user".to_owned(),
+                    from_user: true,
+                    request: crate::app::peers::Request::Release {
+                        agent: session_id.clone(),
+                    },
+                };
+                let result = crate::app::peers::call(socket, call).await.map(|_| ());
+                TaskResult::PeerTakeoverCompleted {
+                    proxy_id,
+                    session_id,
+                    cwd,
+                    result,
+                }
+            });
+        }
         Effect::ResolveSidebarProjects { cwds } => {
             tasks
                 .spawn(async move {

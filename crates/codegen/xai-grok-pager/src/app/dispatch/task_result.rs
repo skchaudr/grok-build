@@ -68,7 +68,7 @@ use crate::app::dispatch::settings;
 use crate::scrollback::block::RenderBlock;
 use crate::scrollback::blocks::MemoryCommandKind;
 use agent_client_protocol as acp;
-pub(super) fn unregister_session_effect(session_id: Option<acp::SessionId>) -> Vec<Effect> {
+pub(in crate::app) fn unregister_session_effect(session_id: Option<acp::SessionId>) -> Vec<Effect> {
     session_id
         .map(|sid| Effect::UnregisterActiveSession { session_id: sid })
         .into_iter()
@@ -813,6 +813,12 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             app.peer_called(agent_id, &text, result);
             vec![]
         }
+        TaskResult::PeerTakeoverCompleted {
+            proxy_id,
+            session_id,
+            cwd,
+            result,
+        } => app.peer_takeover_completed(proxy_id, session_id, cwd, result),
         TaskResult::SidebarProjectsResolved { projects } => {
             app.session_sidebar.projects.extend(projects);
             app.refresh_session_sidebar(true);

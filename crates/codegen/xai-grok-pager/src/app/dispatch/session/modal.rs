@@ -9,7 +9,7 @@ use crate::app::dispatch::task_result::unregister_session_effect;
 use crate::scrollback::block::RenderBlock;
 use agent_client_protocol as acp;
 /// Removes the agent and clears `forked_from` pointers to it on surviving agents.
-pub(in crate::app::dispatch) fn remove_agent_and_cleanup(app: &mut AppView, agent_id: AgentId) {
+pub(in crate::app) fn remove_agent_and_cleanup(app: &mut AppView, agent_id: AgentId) {
     let identity_rebind = super::super::dashboard::WorkspaceIdentityRebind::capture(app);
     if let Some(dashboard) = app.dashboard.as_mut() {
         dashboard.prepare_agent_unbind(

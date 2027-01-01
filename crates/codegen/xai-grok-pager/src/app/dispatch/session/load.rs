@@ -137,7 +137,7 @@ pub(in crate::app::dispatch) fn session_opens_as_chat(app: &AppView, chat_kind: 
     }
     app.chat_mode
 }
-fn dispatch_load_session_ungated(
+pub(in crate::app) fn dispatch_load_session_ungated(
     app: &mut AppView,
     session_id: String,
     session_cwd: Option<std::path::PathBuf>,

@@ -2171,6 +2171,7 @@ fn dispatch_inner(action: Action, app: &mut AppView) -> Vec<Effect> {
             app.set_agent_limit(&input);
             vec![]
         }
+        Action::TakeoverPeer => app.takeover_peer(),
         Action::DashboardConfirmWorktree { label } => {
             dispatch_dashboard_confirm_worktree(app, label)
         }

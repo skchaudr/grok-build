@@ -181,7 +181,7 @@ pub(super) fn reseed_tip_for_new_session(app: &mut AppView) {
 /// Switch to the welcome screen, clearing ephemeral per-visit state. Use for
 /// every return-to-welcome transition so a previously-expanded announcement
 /// can't leak into the freshly-shown screen.
-pub(super) fn show_welcome(app: &mut AppView) {
+pub(in crate::app) fn show_welcome(app: &mut AppView) {
     app.active_view = ActiveView::Welcome;
     app.welcome_announcement = WelcomeAnnouncementState::default();
     // Drop stale welcome workspace one-shot / ACK so a later create/load

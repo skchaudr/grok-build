@@ -199,6 +199,22 @@ impl SlashCommand for AgentLimitCommand {
     }
 }
 
+/// `/takeover`: move the active peer session from its other Grok window into this window.
+pub struct TakeoverCommand;
+
+impl SlashCommand for TakeoverCommand {
+    slash_meta! {
+        name: "takeover",
+        description: "Move this peer session from its other Grok window into this window",
+        usage: "/takeover",
+        takes_args: false,
+    }
+
+    fn run(&self, _ctx: &mut CommandExecCtx, _args: &str) -> CommandResult {
+        CommandResult::Action(Action::TakeoverPeer)
+    }
+}
+
 /// Who asks something of the agents.
 struct Asker {
     id: Option<AgentId>,
@@ -612,10 +628,10 @@ impl AppView {
                     agent.machine_name = Some(if is_readonly {
                         format!("{} · read-only", session.agent)
                     } else {
-                        session.agent.clone()
+                        format!("{} · other window", session.agent)
                     });
                     let mut loaded_full = false;
-                    if is_readonly && session.agent.eq_ignore_ascii_case("claude") {
+                    if session.agent.eq_ignore_ascii_case("claude") {
                         let messages =
                             peers::claude_transcript_messages(&session.cwd, &session.session_id);
                         if !messages.is_empty() {
@@ -635,14 +651,22 @@ impl AppView {
                     if !loaded_full && !session.last_reply.is_empty() {
                         show_reply(agent, &session.last_reply);
                     }
-                    if let PeerRoute::ReadOnly(reason) = peer.route {
-                        if !loaded_full && session.last_reply.is_empty() {
+                    match peer.route {
+                        PeerRoute::ReadOnly(reason) => {
+                            if !loaded_full && session.last_reply.is_empty() {
+                                show_note(
+                                    agent,
+                                    "Read-only · No messages recorded in this terminal session yet. Reply in that terminal.",
+                                );
+                            } else {
+                                show_note(agent, &format!("Read-only · {reason}"));
+                            }
+                        }
+                        PeerRoute::Socket(_) => {
                             show_note(
                                 agent,
-                                "Read-only · No messages recorded in this terminal session yet. Reply in that terminal.",
+                                "Live in another Grok window · Messages forward there (text replies mirror here; live tool traces stay there). Run /takeover to move this session here.",
                             );
-                        } else {
-                            show_note(agent, &format!("Read-only · {reason}"));
                         }
                     }
                 }
@@ -758,6 +782,92 @@ impl AppView {
         }
     }
 
+    /// `/takeover`: ask the owning Grok window to release the active peer session, then resume it locally.
+    pub(crate) fn takeover_peer(&mut self) -> Vec<Effect> {
+        let Some(proxy_id) = self.active_view.agent_id() else {
+            self.show_toast("Open a session from another Grok window first to take it over");
+            return vec![];
+        };
+        let Some((session_id, cwd)) = self.agents.get(&proxy_id).and_then(|agent| {
+            Some((agent.peer.clone()?, agent.location_path().to_path_buf()))
+        }) else {
+            self.show_toast("This session is already running in this window");
+            return vec![];
+        };
+        let Some(peer) = self.peers.find(&session_id).cloned() else {
+            // The owning window already closed or released it; resume it locally right away.
+            return self.peer_takeover_completed(proxy_id, session_id, cwd, Ok(()));
+        };
+        match peer.route {
+            PeerRoute::ReadOnly(reason) => {
+                self.show_toast(reason);
+                vec![]
+            }
+            PeerRoute::Socket(socket) => {
+                let local_kind = kind_name(self.agent_label(None));
+                if !peer.session.agent.eq_ignore_ascii_case(local_kind) {
+                    self.show_toast(&format!(
+                        "Cannot take over a {} session from a {} window",
+                        peer.session.agent, local_kind
+                    ));
+                    return vec![];
+                }
+                if matches!(
+                    peer.session.activity,
+                    PeerActivity::Working | PeerActivity::NeedsInput
+                ) {
+                    self.show_toast(
+                        "That session is currently active in its other window; wait for it to finish",
+                    );
+                    return vec![];
+                }
+                self.show_toast("Moving session to this window…");
+                vec![Effect::TakeoverPeer {
+                    proxy_id,
+                    session_id,
+                    cwd: PathBuf::from(&peer.session.cwd),
+                    socket,
+                }]
+            }
+        }
+    }
+
+    /// Finish `/takeover` once the owning window releases the session.
+    pub(crate) fn peer_takeover_completed(
+        &mut self,
+        proxy_id: AgentId,
+        session_id: String,
+        cwd: PathBuf,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
+        if let Err(reason) = result {
+            self.show_toast(&format!("Could not take over session: {reason}"));
+            return vec![];
+        }
+        self.peers
+            .list
+            .retain(|peer| peer.session.session_id != session_id);
+        self.peers.chats.remove(&proxy_id);
+        let was_viewing_proxy = self.active_view == ActiveView::Agent(proxy_id);
+        if self.agents.contains_key(&proxy_id) {
+            super::dispatch::remove_agent_and_cleanup(self, proxy_id);
+        }
+        if was_viewing_proxy {
+            super::dispatch::show_welcome(self);
+        }
+        let has_cwd = !cwd.as_os_str().is_empty();
+        let mut effects = super::dispatch::dispatch_load_session_ungated(
+            self,
+            session_id,
+            has_cwd.then_some(cwd),
+            false,
+        );
+        effects.push(Effect::FetchPeers);
+        self.refresh_session_sidebar(true);
+        self.show_toast("Session moved to this window");
+        effects
+    }
+
     /// Answer a request of another window or of an agent's tools.
     pub(crate) fn answer_call(&mut self, incoming: Incoming) -> Vec<Effect> {
         let Incoming { call, reply } = incoming;
@@ -791,7 +901,8 @@ impl AppView {
                 let wanted = match &request {
                     Request::Read { agent }
                     | Request::Send { agent, .. }
-                    | Request::Stop { agent } => agent.clone(),
+                    | Request::Stop { agent }
+                    | Request::Release { agent } => agent.clone(),
                     Request::List | Request::Start { .. } => String::new(),
                 };
                 match find(&self.agent_names(), &wanted) {
@@ -942,6 +1053,12 @@ impl AppView {
                 };
                 Ok((json!({ "stopped": true }), vec![effect]))
             }
+            Request::Release { agent } => {
+                if !asker.from_user {
+                    return Err("only the user can move a session to another window".to_owned());
+                }
+                self.release_here(id, &agent)
+            }
             Request::List | Request::Start { .. } => {
                 Err("that is not a question about one agent".to_owned())
             }
@@ -984,6 +1101,7 @@ impl AppView {
             Request::Stop { .. } => {
                 Err("only the agent that started it can stop an agent".to_owned())
             }
+            Request::Release { .. } => Err("that agent is no longer in that window".to_owned()),
             Request::Send { text, .. } => {
                 if let Some(Place::There(session_id)) = place
                     && let Some(peer) = self.peers.find(&session_id)
@@ -997,6 +1115,61 @@ impl AppView {
         }
     }
 
+    /// Release an idle session from this window so another Grok window can resume it locally.
+    fn release_here(&mut self, id: AgentId, wanted: &str) -> Answer {
+        let Some(agent) = self.agents.get(&id) else {
+            return Err(no_agent(wanted));
+        };
+        if agent.session.state.is_busy()
+            || matches!(
+                activity(agent),
+                PeerActivity::Working | PeerActivity::NeedsInput
+            )
+        {
+            return Err(
+                "that session is currently active; wait for its turn to finish before taking it over"
+                    .to_owned(),
+            );
+        }
+        let session_id = agent
+            .session
+            .session_id
+            .clone()
+            .ok_or_else(|| "that session is still starting".to_owned())?;
+        let cwd = agent.location_path().display().to_string();
+        let mut effects = Vec::new();
+        if matches!(self.active_view, ActiveView::Agent(active) if active == id) {
+            let fallback = self
+                .agents
+                .iter()
+                .find(|(other_id, other)| **other_id != id && self.is_real_chat(**other_id, other))
+                .map(|(other_id, _)| *other_id);
+            if let Some(target) = fallback {
+                switch_to_agent(self, target, SwitchCause::Picker);
+                effects.extend(super::dispatch::rebind_pi_session_for(self, target));
+            } else {
+                super::dispatch::show_welcome(self);
+                self.welcome_prompt_focused = true;
+                if self.is_pi_session() {
+                    effects.extend(super::dispatch::dispatch_prewarm_welcome_session(self));
+                } else if self.screen_mode.is_minimal() && !self.is_zdr_blocked() {
+                    effects.extend(super::dispatch::dispatch_new_session(self));
+                }
+            }
+        }
+        effects.extend(super::dispatch::unregister_session_effect(Some(session_id)));
+        super::dispatch::remove_agent_and_cleanup(self, id);
+        if self.peers.host.is_some() {
+            let sessions = self.announced_sessions();
+            if let Some(host) = self.peers.host.as_mut() {
+                host.publish(sessions);
+            }
+        }
+        self.refresh_session_sidebar(true);
+        self.show_toast("Session moved to another window");
+        Ok((json!({ "released": true, "cwd": cwd }), effects))
+    }
+
     /// Give a message to an agent of this window. It never answers a question put to the user.
     fn send_here(
         &mut self,
@@ -1005,7 +1178,11 @@ impl AppView {
         text: &str,
         delivery: Delivery,
     ) -> Answer {
-        let mut message = format!("{} sent a message:\n\n{text}", asker.name);
+        let mut message = if asker.from_user {
+            text.to_owned()
+        } else {
+            format!("{} sent a message:\n\n{text}", asker.name)
+        };
         if !asker.from_user && self.is_pi_agent(id) {
             message.push_str(&format!(
                 "\n\nTo answer, run: {}",

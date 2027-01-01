@@ -176,6 +176,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(acpx::AcpxCommand),
         Arc::new(cd::CdCommand),
         Arc::new(crate::app::peer_hub::AgentLimitCommand),
+        Arc::new(crate::app::peer_hub::TakeoverCommand),
         Arc::new(imagine::ImagineCommand),
         Arc::new(imagine_video::ImagineVideoCommand),
         // Docs, account and one-off maintenance.

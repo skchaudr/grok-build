@@ -152,7 +152,7 @@ pub(in crate::app::dispatch) fn machine_pick_blocks(
         }
     }
 }
-pub(in crate::app::dispatch) fn dispatch_new_session(app: &mut AppView) -> Vec<Effect> {
+pub(in crate::app) fn dispatch_new_session(app: &mut AppView) -> Vec<Effect> {
     use crate::app::app_view::WorktreeMode;
     if !app.session_startup_allowed() {
         app.deferred_startup.new_session = true;

@@ -1175,6 +1175,8 @@ pub enum Action {
     SetAgentLimit {
         input: String,
     },
+    /// `/takeover`: ask the owning Grok window to release the active peer session, then resume it locally.
+    TakeoverPeer,
     /// Confirm the dashboard worktree-label dialog: create the next dashboard agent in a fresh git worktree rooted at `app.cwd`.
     /// `label` names the worktree; `None` auto-generates one.
     /// Any prompt stashed when the dialog opened (a prompt-send) is replayed into the new agent.
@@ -1915,6 +1917,13 @@ pub enum Effect {
         agent_id: AgentId,
         socket: std::path::PathBuf,
         call: crate::app::peers::Call,
+    },
+    /// Ask another Grok window to release `session_id` so this window can resume it locally.
+    TakeoverPeer {
+        proxy_id: AgentId,
+        session_id: String,
+        cwd: std::path::PathBuf,
+        socket: std::path::PathBuf,
     },
     /// Fetch the saved sessions of every project for the session list at the left of the chat.
     FetchSidebarSessions,
@@ -3157,6 +3166,13 @@ pub enum TaskResult {
     PeerCalled {
         agent_id: AgentId,
         text: String,
+        result: Result<(), String>,
+    },
+    /// Result of asking another Grok window to release a peer session for local takeover.
+    PeerTakeoverCompleted {
+        proxy_id: AgentId,
+        session_id: String,
+        cwd: std::path::PathBuf,
         result: Result<(), String>,
     },
     /// Worktree directories and their main repository, `~`-shortened.
